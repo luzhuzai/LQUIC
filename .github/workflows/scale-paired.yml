@@ -2,6 +2,11 @@ name: Paired 10000-connection throughput
 
 on:
   workflow_dispatch:
+    inputs:
+      diagnose_retained:
+        description: Collect throughput despite isolated residual heap failures (never a release check)
+        type: boolean
+        default: false
   push:
     branches: ['codex/verify-v0.4.*', 'codex/production-readiness']
     paths:
@@ -13,6 +18,8 @@ permissions:
 
 jobs:
   compare:
+    env:
+      DIAGNOSTIC: ${{ (github.event_name == 'push' && github.ref_name == 'codex/production-readiness') || inputs.diagnose_retained || false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     defaults:
@@ -37,16 +44,24 @@ jobs:
           set -euo pipefail
           if (( $(ulimit -Sn) < 16384 )); then ulimit -Sn 16384; fi
           out="$RUNNER_TEMP/paired"
+          flags=()
+          if [[ "$DIAGNOSTIC" == true ]]; then flags+=(--diagnose-retained); fi
           python3 -B paired.py "$out" --binary "$RUNNER_TEMP/scale" --formal \
-            --connections 10000 --workers 16 --packet-workers 4 || {
+            --connections 10000 --workers 16 --packet-workers 4 "${flags[@]}" || {
+            if [[ "$DIAGNOSTIC" == true && -f "$out/diagnostics.json" ]]; then
+              python3 -B verify.py diagnostics "$out" --revision "$GITHUB_SHA" --workers 16 --packet-workers 4
+              echo "::error::Diagnostic only. $(jq -c . "$out/diagnostics.json")"
+              exit 1
+            fi
             echo "::error::$(tail -n 1 "$out/trials.jsonl") $(tail -n 1 -q "$out"/*.stderr | tail -c 480)"
             exit 1
           }
+          [[ "$DIAGNOSTIC" != true ]]
           python3 -B verify.py paired "$out" --revision "$GITHUB_SHA" --workers 16 --packet-workers 4
           echo "::notice::$(jq -c . "$out/summary.json")"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: paired-scale-${{ github.run_attempt }}
+          name: ${{ env.DIAGNOSTIC == 'true' && 'diagnostic' || 'paired' }}-scale-${{ github.run_attempt }}
           path: ${{ runner.temp }}/paired
           if-no-files-found: warn

@@ -5,7 +5,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from verify import check_preflight, check_target, row, schedule, settings, summarize
+from verify import check_preflight, check_start, check_target, diagnostics, row, schedule, settings, summarize
 
 
 def run_trial(args, env, i, side, log):
@@ -18,17 +18,16 @@ def run_trial(args, env, i, side, log):
     try:
         with path.open("x") as trial, path.with_suffix(".stderr").open("x") as errors:
             code = subprocess.run(cmd, stdout=trial, stderr=errors, timeout=900).returncode
-        if code:
-            raise ValueError(f"process exited {code}")
-        result = row(path.read_bytes(), env, i, side)
-    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, OverflowError) as exc:
+        stderr = path.with_suffix(".stderr").read_bytes() if env.get("diagnose_retained") else b""
+        result = row(path.read_bytes(), env, i, side, code, stderr)
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, OverflowError, AttributeError) as exc:
         failed = {"case": "scale", "side": side, "round": i, "exit": code, "error": str(exc)}
         if path.exists():
             failed["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
         print(json.dumps(failed), file=log, flush=True)
         raise SystemExit(f"{path}: {exc}; see raw results and stderr") from exc
     print(json.dumps(result), file=log, flush=True)
-    print(i, side, result["req/s"], "verified echoes/s", flush=True)
+    print(i, side, result["req/s"], "verified echoes/s", result.get("error", ""), flush=True)
     return result
 
 
@@ -41,7 +40,11 @@ def main():
     p.add_argument("--packet-workers", type=int, default=0, help="LQUIC packet schedulers only")
     p.add_argument("--seed", type=int, default=9369)
     p.add_argument("--formal", action="store_true", help="10 pairs, clean Linux checkout, 10s warm-up, 60s saturated")
+    p.add_argument("--diagnose-retained", action="store_true",
+                   help="collect all ten 10k pairs across retained heap failures, never certify")
     a = p.parse_args()
+    if a.diagnose_retained and not (a.formal and a.connections == 10000):
+        p.error("--diagnose-retained requires --formal --connections 10000")
     if not (1 <= a.connections <= 10000 and 1 <= a.workers <= 128 and 0 <= a.packet_workers <= 1024):
         p.error("invalid connection or worker count")
     args = [a.binary, "-connections", str(a.connections), "-workers", str(a.workers)]
@@ -60,10 +63,21 @@ def main():
     a.output.mkdir(parents=True)
     (a.output / "environment.json").write_text(json.dumps(env, default=str, indent=2))
     with (a.output / "trials.jsonl").open("x") as log:
-        rows = [run_trial(args, env, i, side, log) for i, side in schedule(a.seed, a.formal)]
+        rows = []
+        previous = None
+        for i, side in schedule(a.seed, a.formal):
+            trial = run_trial(args, env, i, side, log)
+            if a.diagnose_retained:
+                previous = check_start(trial, previous, preflight["Settings"])
+            rows.append(trial)
     if not a.formal:
         print("Smoke only. No performance verdict.")
         return
+    if a.diagnose_retained:
+        report = diagnostics(rows, a.seed)
+        (a.output / "diagnostics.json").write_text(json.dumps(report, indent=2))
+        print(json.dumps(report))
+        raise SystemExit("diagnostic only, no release verdict")
     summary = summarize(rows, a.seed)
     print(summary)
     (a.output / "summary.json").write_text(json.dumps(summary, indent=2))

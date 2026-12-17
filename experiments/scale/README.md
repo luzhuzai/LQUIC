@@ -61,6 +61,23 @@ The runner passes `--packet-workers` only to LQUIC. It preserves each process's 
 
 Use the expected source commit from the build when auditing downloaded evidence. Keep the complete directory with the CI run identifier. SHA-256 receipts detect changes to raw files but cannot authenticate who produced them.
 
+### Diagnosing retained heap failures
+
+Use a separate directory when investigating a teardown failure. The diagnostic runner always exits nonzero, even when all twenty processes succeed. Run the offline audit separately.
+
+```sh
+python3 -B paired.py /tmp/scale-diagnostic --binary /tmp/scale --formal --connections 10000 \
+  --workers 16 --packet-workers 4 --diagnose-retained
+```
+
+```sh
+python3 -B verify.py diagnostics /tmp/scale-diagnostic --revision "$(git rev-parse HEAD)" --workers 16 --packet-workers 4
+```
+
+Both implementations follow the same ten-pair schedule and limits. The runner continues after a failed process only if all measurements passed, the full 15-second recovery period elapsed, and the sole failure was more than 32 MiB of retained heap. The raw counters, final error, stderr and exit status must agree. It preserves failed trials in place. Any other error stops collection.
+
+After all 20 trials, `diagnostics.json` reports each side's retained bytes and failure count, median echo rate, and a paired 95% bootstrap interval for the LQUIC/quic-go throughput ratio. A successful diagnostic audit verifies the recorded data only. The runner never writes `summary.json` in this mode and `verify.py paired` rejects these files. A release still needs a separate passing formal run.
+
 ## Continuous run
 
 The [Linux endurance workflow](../../.github/workflows/endurance.yml) keeps 10,000 distinct connections active on four packet workers. It records a sample every minute, checks the commit, verifies progress on every connection, and checks reclamation after shutdown. It reports cumulative `WorkerQueueDrops` only for LQUIC and rejects a nonzero value in the endurance job. A missing counter in a quic-go report means the measurement is unavailable.
@@ -74,3 +91,5 @@ python3 -B verify.py endurance /tmp/run/results.jsonl --revision "$(git rev-pars
 ```
 
 The verifier checks one setup, warm-up, cumulative measurement sequence and teardown. The workflow must also report a successful process exit. This check does not combine multiple runs or infer a longer duration.
+
+The [paired workflow](../../.github/workflows/scale-paired.yml) uses diagnostic mode for scale changes on the development branch. Verification branches and the default manual dispatch use the formal check. The diagnostic command exits nonzero even when its record is complete. Only the formal command can produce a passing comparison.

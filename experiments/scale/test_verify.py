@@ -145,6 +145,102 @@ class VerifyTest(unittest.TestCase):
         self.assertEqual(json.loads((self.root / "0-Q.jsonl").read_bytes())["Phase"], "failure")
         self.assertFalse((self.root / "summary.json").exists())
 
+    def retained(self, data, amount=(32 << 20) + 1):
+        closed = data[-2]
+        closed["Elapsed"] = 15 * v.SECOND
+        closed["Delta"]["LiveHeap"] = amount
+        closed["Usage"]["LiveHeap"] += amount
+        msg = f"resource recovery outside limits: {{LiveHeap:{amount} Goroutines:0 FDs:0 Sockets:0}}"
+        data[-1] = dict(Phase="failure", Cycle=1, Error=msg)
+        return (msg + "\n").encode()
+
+    def test_diagnostic_exception_is_narrow(self):
+        env = dict(self.env, diagnose_retained=True)
+        data = records()
+        stderr = self.retained(data)
+        raw = lines(data)
+        self.assertEqual(v.row(raw, env, 0, "L", 1, stderr)["exit"], 1)
+        for profile, code, err in ((self.env, 1, stderr), (env, 0, stderr), (env, 2, stderr),
+                                   (env, 1, b""), (env, 1, stderr + b"extra error")):
+            with self.assertRaises(ValueError):
+                v.row(raw, profile, 0, "L", code, err)
+        for index, key, value in ((-2, "Elapsed", 1), (-1, "Error", "joined\n" + data[-1]["Error"]),
+                                  (2, "WorkerQueueDrops", 1), (3, "Verified", 1000001)):
+            invalid = records()
+            err = self.retained(invalid)
+            invalid[index][key] = value
+            with self.assertRaises(ValueError):
+                v.row(lines(invalid), env, 0, "L", 1, err)
+        for key, amount in (("FDs", 3), ("Goroutines", 3), ("Sockets", 1)):
+            invalid = records()
+            err = self.retained(invalid)
+            invalid[-2]["Delta"][key] += amount
+            invalid[-2]["Usage"][key] += amount
+            with self.assertRaisesRegex(ValueError, "recovery outside limits"):
+                v.row(lines(invalid), env, 0, "L", 1, err)
+        data = records()
+        err = self.retained(data, 32 << 20)
+        with self.assertRaises(ValueError):
+            v.row(lines(data), env, 0, "L", 1, err)
+
+    def run_diagnostic(self, fail_side="Q", extra=False):
+        out = self.root / "diagnostic"
+        args = ["paired.py", str(out), "--binary", "scale", "--formal", "--diagnose-retained",
+                "--connections", "10000", "--workers", "16", "--packet-workers", "4"]
+        order = list(v.schedule(9369, True))
+        runs = []
+
+        def trial(cmd, stdout, stderr, **kwargs):
+            index = len(runs)
+            i, side = order[index]
+            self.assertEqual(cmd[cmd.index("-impl")+1], "lquic" if side == "L" else "quic-go")
+            data = records(side, index=index, sweeps=100+i if side == "L" else 100)
+            if side == fail_side:
+                stderr.write(self.retained(data).decode())
+            if extra:
+                data[2]["Connections"] = 9999
+            runs.append(lines(data))
+            stdout.write(runs[-1].decode())
+            return paired.subprocess.CompletedProcess(cmd, int(side == fail_side))
+
+        preflight = [REVISION, json.dumps(self.env["preflight"])]
+        with patch("sys.argv", args), patch("sys.stdout", io.StringIO()), \
+                patch("paired.subprocess.check_output", side_effect=preflight), \
+                patch("paired.subprocess.run", side_effect=trial), self.assertRaises(SystemExit) as stopped:
+            paired.main()
+        self.assertNotEqual(stopped.exception.code, 0)
+        self.assertFalse((out / "summary.json").exists())
+        self.assertEqual(len(runs), 1 if extra else 20)
+        for (i, side), raw in zip(order, runs):
+            self.assertEqual((out / f"{i}-{side}.jsonl").read_bytes(), raw)
+        with self.assertRaisesRegex(ValueError, "wrong evidence mode"):
+            v.check_paired(out, REVISION, 16, 4, 9369)
+        return out
+
+    def test_diagnostics_keep_all_process_exits(self):
+        out = self.run_diagnostic()
+        receipts = [json.loads(line) for line in (out / "trials.jsonl").read_bytes().splitlines()]
+        self.assertEqual([r["exit"] for r in receipts], [int(s == "Q") for _, s in v.schedule(9369, True)])
+        report = v.check_paired(out, REVISION, 16, 4, 9369, diagnostic=True)
+        self.assertFalse(report["release_eligible"])
+        self.assertEqual(report["recovery"]["Q"]["failed"], 10)
+        self.assertEqual(report["recovery"]["L"]["failed"], 0)
+        (out / "0-Q.stderr").write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "stderr"):
+            v.check_paired(out, REVISION, 16, 4, 9369, diagnostic=True)
+
+    def test_clean_diagnostic_is_still_not_formal(self):
+        out = self.run_diagnostic(fail_side=None)
+        report = v.check_paired(out, REVISION, 16, 4, 9369, diagnostic=True)
+        rows = [json.loads(line) for line in (out / "trials.jsonl").read_bytes().splitlines()]
+        expected = v.summarize(rows, 9369)["req/s"]
+        self.assertEqual(report["throughput_ratio"], dict(median=expected["ratio"],
+                         lower95=expected["lower95"], upper95=expected["upper95"]))
+
+    def test_additional_failure_stops_diagnostic(self):
+        out = self.run_diagnostic(fail_side="L", extra=True)
+        self.assertFalse((out / "diagnostics.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

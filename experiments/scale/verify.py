@@ -8,6 +8,7 @@ import random
 import re
 import sys
 from pathlib import Path
+from statistics import median
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
 from compare import intervals
@@ -65,18 +66,17 @@ def delta(record, base):
     return expected
 
 
-def check_run(records, expected, revision, preflight=None):
-    for r in records:
+def check_run(records, expected, revision, preflight=None, *, retained_failure=False):
+    for r in records[:-1] if retained_failure else records:
         if r.get("Phase") == "failure":
             raise ValueError(f"failed run: {r.get('Error', 'no details')}")
     require(len(records) >= 6, "incomplete run")
-    meta, setup, warm, *samples, closed, complete = records
+    meta, setup, warm, *samples, closed, final = records
     check_preflight(meta, expected, revision)
     if preflight:
         require(all(meta.get(k) == preflight.get(k) for k in RUNTIME), "runtime or build changed")
     require(setup["Phase"] == "setup" and warm["Phase"] == "warm" and
             all(r["Phase"] == "measure" for r in samples) and closed["Phase"] == "closed" and
-            complete == {"Cycles": 1, "Phase": "complete"} and
             all(r["Cycle"] == 1 for r in records[1:-1]), "incomplete or out-of-order cycle")
 
     base = meta["Baseline"]
@@ -113,18 +113,41 @@ def check_run(records, expected, revision, preflight=None):
         elapsed, verified = r["Elapsed"], r["Verified"]
     require(elapsed >= duration, "short measurement")
     recovered = delta(closed, base)
-    require(recovered["Sockets"] == 0 and recovered["FDs"] <= 2 and recovered["Goroutines"] <= 2
-            and recovered["LiveHeap"] <= expected["ResidualMiB"] << 20, "resource recovery outside limits")
+    require(recovered["Sockets"] == 0 and recovered["FDs"] <= 2 and recovered["Goroutines"] <= 2,
+            "resource recovery outside limits")
+    limit = expected["ResidualMiB"] << 20
+    if retained_failure:
+        # errors.Join includes every cause. Match the entire terminal error
+        # from recoverResources, including the independently calculated delta.
+        error = ("resource recovery outside limits: {LiveHeap:%d Goroutines:%d FDs:%d Sockets:%d}"
+                 % (recovered["LiveHeap"], recovered["Goroutines"], recovered["FDs"], recovered["Sockets"]))
+        require(recovered["LiveHeap"] > limit and type(closed.get("Elapsed")) is int and
+                closed["Elapsed"] >= expected["Settle"] and
+                final == {"Phase": "failure", "Cycle": 1, "Error": error},
+                "expected only retained heap failure after cleanup")
+    else:
+        require(final == {"Cycles": 1, "Phase": "complete"}, "incomplete cycle")
+        require(recovered["LiveHeap"] <= limit, "resource recovery outside limits")
     return samples[-1]
 
 
-def row(raw, env, i, side):
+def row(raw, env, i, side, code=0, stderr=b""):
+    diagnostic = env.get("diagnose_retained", False)
+    require(type(code) is int and (code == 0 or (diagnostic and code == 1)), f"process exited {code}")
     records = [json.loads(line) for line in raw.splitlines()]
-    r = check_run(records, settings(env, side), env["revision"], env["preflight"])
-    return {"case": "scale", "side": side, "round": i, "exit": 0,
-            "started": records[0]["Started"], "sha256": hashlib.sha256(raw).hexdigest(),
-            "req/s": r["Verified"] * SECOND / r["Elapsed"], "p50": r["P50"] / 1000,
-            "p99": r["P99"] / 1000, "rss": r["Usage"]["PeakRSS"]}
+    r = check_run(records, settings(env, side), env["revision"], env["preflight"],
+                  retained_failure=code == 1)
+    receipt = {"case": "scale", "side": side, "round": i, "exit": code,
+               "started": records[0]["Started"], "sha256": hashlib.sha256(raw).hexdigest(),
+               "req/s": r["Verified"] * SECOND / r["Elapsed"], "p50": r["P50"] / 1000,
+               "p99": r["P99"] / 1000, "rss": r["Usage"]["PeakRSS"]}
+    if diagnostic:
+        receipt["retained_bytes"] = records[-2]["Delta"]["LiveHeap"]
+        if code:
+            receipt["error"] = records[-1]["Error"]
+        expected_stderr = (receipt["error"] + "\n").encode() if code else b""
+        require(stderr == expected_stderr, "unexpected diagnostic stderr")
+    return receipt
 
 
 def summarize(rows, seed):
@@ -136,8 +159,38 @@ def check_target(summary):
     require(summary["req/s"]["lower95"] >= .95, "paired throughput lower bound below 0.95")
 
 
-def check_paired(root, revision, workers, packet_workers, seed):
+def diagnostics(rows, seed):
+    require([(r["round"], r["side"]) for r in rows] == list(schedule(seed, True)), "expected ten pairs")
+    sides = {side: [r for r in rows if r["side"] == side] for side in "LQ"}
+    # Match the first bootstrap metric in compare.intervals. That function
+    # rightly rejects nonzero process exits, so never send it altered receipts.
+    ratios = [left["req/s"] / right["req/s"] for left, right in zip(sides["L"], sides["Q"])]
+    rng = random.Random(seed)
+    boots = sorted(median(rng.choices(ratios, k=len(ratios))) for _ in range(10000))
+    recovery = {side: dict(failed=sum(r["exit"] for r in trials),
+                           retained_bytes=[r["retained_bytes"] for r in trials])
+                for side, trials in sides.items()}
+    return dict(diagnostic_only=True, release_eligible=False, pairs=len(ratios),
+                recovery=recovery, retained_limit_bytes=32 << 20,
+                median_echoes_per_second={k: median(r["req/s"] for r in rs) for k, rs in sides.items()},
+                throughput_ratio=dict(median=median(ratios), lower95=boots[249], upper95=boots[9749]))
+
+
+def check_start(trial, previous, profile):
+    # Go uses UTC RFC3339Nano. Older Python versions reject nanoseconds.
+    require(re.fullmatch(r".{19}(?:[.][0-9]{1,9})?Z", trial["started"]), "invalid start timestamp")
+    started = datetime.datetime.strptime(trial["started"][:19], "%Y-%m-%dT%H:%M:%S")
+    minimum = (profile["Warm"] + profile["Duration"]) / SECOND
+    require(previous is None or (started - previous).total_seconds() >= minimum - 1,
+            "overlapping or out-of-order trials")
+    return started
+
+
+def check_paired(root, revision, workers, packet_workers, seed, *, diagnostic=False):
     env = json.loads((root / "environment.json").read_text())
+    require(env.get("diagnose_retained", False) is diagnostic, "wrong evidence mode")
+    other = "summary.json" if diagnostic else "diagnostics.json"
+    require(not (root / other).exists(), "mixed diagnostic and formal evidence")
     require(env["formal"] is True and env["revision"] == revision and env["connections"] == 10000 and
             env["workers"] == workers and env["packet_workers"] == packet_workers and env["seed"] == seed,
             "wrong comparison profile")
@@ -149,19 +202,18 @@ def check_paired(root, revision, workers, packet_workers, seed):
     require({p.name for p in root.glob("*.jsonl")} == files, "unexpected or missing raw trials")
     rows = []
     profile = env["preflight"]["Settings"]
-    minimum = (profile["Warm"] + profile["Duration"]) / SECOND
     previous = None
     for (i, side), receipt in zip(order, receipts):
         path = root / f"{i}-{side}.jsonl"
-        trial = row(path.read_bytes(), env, i, side)
+        stderr = path.with_suffix(".stderr").read_bytes() if diagnostic else b""
+        trial = row(path.read_bytes(), env, i, side, receipt["exit"], stderr)
         require(trial == receipt, f"{path}: receipt disagrees with raw run")
-        # Go uses UTC RFC3339Nano. Older Python versions reject nanoseconds.
-        require(re.fullmatch(r".{19}(?:[.][0-9]{1,9})?Z", trial["started"]), "invalid start timestamp")
-        started = datetime.datetime.strptime(trial["started"][:19], "%Y-%m-%dT%H:%M:%S")
-        require(previous is None or (started - previous).total_seconds() >= minimum - 1,
-                f"{path}: overlapping or out-of-order trials")
-        previous = started
+        previous = check_start(trial, previous, profile)
         rows.append(trial)
+    if diagnostic:
+        report = diagnostics(rows, seed)
+        require(report == json.loads((root / "diagnostics.json").read_text()), "incorrect diagnostic report")
+        return report
     summary = summarize(rows, seed)
     require(summary == json.loads((root / "summary.json").read_text()), "incorrect summary")
     check_target(summary)
@@ -179,7 +231,7 @@ def check_endurance(path, revision, minutes):
 def main():
     parser = argparse.ArgumentParser()
     modes = parser.add_subparsers(required=True, dest="mode")
-    paired = modes.add_parser("paired")
+    paired = modes.add_parser("paired", aliases=["diagnostics"])
     endurance = modes.add_parser("endurance")
     for p in (paired, endurance):
         p.add_argument("path", type=Path)
@@ -191,13 +243,14 @@ def main():
     a = parser.parse_args()
     try:
         require(re.fullmatch("[0-9a-f]{40}", a.revision), "expected a full commit SHA")
-        if a.mode == "paired":
+        if a.mode in ("paired", "diagnostics"):
             require(1 <= a.workers <= 128 and 0 <= a.packet_workers <= 1024, "invalid workers")
-            result = check_paired(a.path, a.revision, a.workers, a.packet_workers, a.seed)
+            result = check_paired(a.path, a.revision, a.workers, a.packet_workers, a.seed,
+                                  diagnostic=a.mode == "diagnostics")
         else:
             require(1 <= a.minutes <= 168 * 60, "invalid duration")
             result = check_endurance(a.path, a.revision, a.minutes)
-    except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, AttributeError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2))
 
