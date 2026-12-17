@@ -29,6 +29,8 @@ def audit(root):
         missing.add("fewer than 10 paired rounds")
     if args.get("fixed_client") or args.get("fixed_server"):
         missing.add("fixed endpoint diagnostic")
+    if args.get("timerfd"):
+        missing.add("timerfd diagnostic")
     if args["counters"]:
         missing.add("instrumented run")
     expected = {(name, i, side) for name in args["cases"] for i in range(args["rounds"]) for side in "LQ"}

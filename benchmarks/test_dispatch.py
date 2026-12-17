@@ -31,3 +31,24 @@ class DispatchTest(unittest.TestCase):
                         (SAMPLE.pack(0, 100, 300, 200), 1)]:
             with self.assertRaises(ValueError):
                 analyze(data, n, 1000)
+
+    def test_timerfd_cannot_qualify_for_release(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from check import audit
+
+        args = dict(timerfd=True, warm_seconds=10, seconds=60, rounds=10,
+                    rate=9000, samples=False, cases=["rpc"], counters=False, seed=123, histograms=True)
+        with TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "environment.json").write_text(json.dumps({"args": args}))
+            trials = []
+            for i in range(10):
+                for side in "LQ":
+                    trials.append(dict(case="rpc", side=side, n=540001, lag_slope_ns_req=0, lag_change_ns=0,
+                                       elapsed="60s", exit=0,
+                                       **{"round": i, "req/s": 540001 / 60}))
+                    (root / f"{i}-rpc-{side}.csv").write_text("upper_us,count\n100,540001\n")
+            (root / "trials.jsonl").write_text("\n".join(map(json.dumps, trials)))
+            self.assertEqual(audit(root), ({"timerfd diagnostic"}, set()))

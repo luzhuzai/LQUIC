@@ -129,11 +129,10 @@ func run(workers, n, rate int, duration time.Duration, do Request, record bool) 
 	var wg sync.WaitGroup
 	for j := range workers {
 		wg.Go(func() {
-			var timer *time.Timer
+			var timer *slotTimer
 			if rate > 0 {
-				timer = time.NewTimer(time.Hour)
-				timer.Stop()
-				defer timer.Stop()
+				timer = newSlotTimer()
+				defer timer.stop()
 			}
 			for slot := j; ; slot += workers {
 				i := slot
@@ -148,8 +147,7 @@ func run(workers, n, rate int, duration time.Duration, do Request, record bool) 
 					s.Planned = int64(i) * int64(time.Second) / int64(rate)
 					due := start.Add(time.Duration(s.Planned))
 					for remaining := time.Until(due); remaining > 0; remaining = time.Until(due) {
-						timer.Reset(remaining)
-						<-timer.C
+						timer.wait(remaining)
 					}
 				}
 				s.Start = time.Since(start).Nanoseconds()

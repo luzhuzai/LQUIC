@@ -83,7 +83,8 @@ def main():
         parser.error("inconsistent host, build or load settings")
     for endpoints, rows in sorted(groups.items()):
         summary = {k: round(statistics.median(v[k] for v in rows), 2) for k in rows[0]}
-        print(json.dumps(dict(endpoints=endpoints, trials=len(rows), **summary)))
+        clock = "timerfd" if meta["args"].get("timerfd") else "go"
+        print(json.dumps(dict(clock=clock, endpoints=endpoints, trials=len(rows), **summary)))
 
 
 if __name__ == "__main__":
