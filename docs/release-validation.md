@@ -31,6 +31,10 @@ Each milestone builds on the previous one. The following checks require addition
 | v0.5.0 | A report from an independent reviewer identifying the reviewed commit, scope, unresolved findings and retest status, plus an authorized canary report with rollback results. |
 | v1.0.0 | A reviewed public API baseline, documented support and maintenance ownership, repeatable upgrade and rollback results, and evidence from sustained production use. Publish an API stability commitment only after these are in place. |
 
+## Check private evidence
+
+Use the [offline evidence verifier](../tools/assurance/README.md) to reconcile private review, rollout, rollback and production records with the expected candidate. Keep the source reports outside the repository. Review the unresolved findings and the actual service measurements before authorizing a release. The command checks consistency only.
+
 ## Review a canary
 
 Use the service owner's approved traffic cohort, service objectives and rollback boundaries. Record the baseline revision, deployment window, eligible requests, comparison group and who can halt the rollout. Validate that rollback restores traffic to the previous build before increasing exposure.

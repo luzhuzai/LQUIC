@@ -40,6 +40,7 @@ jobs:
           go -C tools/apicheck test -mod=readonly ./...
           go -C tools/apicheck vet -mod=readonly ./...
           bash tools/apicheck/baselines_test.sh
+          python3 -B -m unittest discover -s tools/assurance
       - name: Compare release and change baselines
         env:
           BASE: ${{ inputs.baseline }}
