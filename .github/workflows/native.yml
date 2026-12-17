@@ -92,7 +92,10 @@ jobs:
           "$RUNNER_TEMP/aioquic/bin/python" scripts/test-aioquic.py
 
   xquic:
-    if: github.event_name == 'workflow_dispatch' && inputs.xquic
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.xquic) ||
+      (github.event_name == 'push' &&
+        (startsWith(github.ref, 'refs/heads/codex/verify-v') || github.ref == 'refs/heads/codex/production-readiness'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -103,7 +106,13 @@ jobs:
         with:
           go-version: '1.27.x'
       - name: Run XQUIC interop with native LQUIC endpoints
-        run: bash scripts/test-xquic.sh
+        run: |
+          set -euo pipefail
+          bash scripts/test-xquic.sh 2>&1 | tee "$RUNNER_TEMP/xquic.log" || {
+            echo "::error::$(tail -n 12 "$RUNNER_TEMP/xquic.log" | tr '\n' ' ')"
+            exit 1
+          }
+          echo "::notice::$(grep -E '^--- PASS: TestXQUIC' "$RUNNER_TEMP/xquic.log" | tr '\n' ' ')"
 
   comparison:
     runs-on: ubuntu-latest
