@@ -154,6 +154,23 @@ class VerifyTest(unittest.TestCase):
         data[-1] = dict(Phase="failure", Cycle=1, Error=msg)
         return (msg + "\n").encode()
 
+    def test_diagnostic_preserves_quic_go_udp_warning(self):
+        env = dict(self.env, diagnose_retained=True)
+        warning = (b"2026/12/17 17:47:41 failed to sufficiently increase receive buffer size "
+                   b"(was: 1024 kiB, wanted: 7168 kiB, got: 2048 kiB). See "
+                   b"https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.\n")
+        data = records("Q")
+        error = self.retained(data)
+        raw = lines(data)
+        result = v.row(raw, env, 0, "Q", 1, warning + error)
+        self.assertEqual(result["udp_warning"], warning.decode().strip())
+        self.assertEqual(result["exit"], 1)
+        for stderr in [warning, warning * 2 + error, b"unknown\n" + error, error + warning]:
+            with self.assertRaises(ValueError):
+                v.row(raw, env, 0, "Q", 1, stderr)
+        with self.assertRaises(ValueError):
+            v.row(lines(records()), env, 0, "L", 0, warning)
+
     def test_diagnostic_exception_is_narrow(self):
         env = dict(self.env, diagnose_retained=True)
         data = records()

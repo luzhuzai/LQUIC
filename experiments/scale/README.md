@@ -74,7 +74,7 @@ python3 -B paired.py /tmp/scale-diagnostic --binary /tmp/scale --formal --connec
 python3 -B verify.py diagnostics /tmp/scale-diagnostic --revision "$(git rev-parse HEAD)" --workers 16 --packet-workers 4
 ```
 
-Both implementations follow the same ten-pair schedule and limits. The runner continues after a failed process only if all measurements passed, the full 15-second recovery period elapsed, and the sole failure was more than 32 MiB of retained heap. The raw counters, final error, stderr and exit status must agree. It preserves failed trials in place. Any other error stops collection.
+Both implementations follow the same ten-pair schedule and limits. The runner continues after a failed process only if all measurements passed, the full 15-second recovery period elapsed, and the sole failure was more than 32 MiB of retained heap. The raw counters, final error, stderr and exit status must agree. The diagnostic keeps a quic-go UDP buffer size warning in both stderr and its trial receipt when present. It preserves failed trials in place. Any other error stops collection.
 
 After all 20 trials, `diagnostics.json` reports each side's retained bytes and failure count, median echo rate, and a paired 95% bootstrap interval for the LQUIC/quic-go throughput ratio. A successful diagnostic audit verifies the recorded data only. The runner never writes `summary.json` in this mode and `verify.py paired` rejects these files. A release still needs a separate passing formal run.
 

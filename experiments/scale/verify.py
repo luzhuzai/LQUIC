@@ -146,6 +146,16 @@ def row(raw, env, i, side, code=0, stderr=b""):
         if code:
             receipt["error"] = records[-1]["Error"]
         expected_stderr = (receipt["error"] + "\n").encode() if code else b""
+        # quic-go can log the host UDP socket limit once at process start.
+        # Preserve this observation separately from the exit cause.
+        if side == "Q":
+            warning = re.match(
+                rb"[0-9]{4}/[0-9]{2}/[0-9]{2} [0-9:]{8} failed to sufficiently increase "
+                rb"(receive|send) buffer size \(was: [0-9]+ kiB, wanted: [0-9]+ kiB, got: [0-9]+ kiB\)\. "
+                rb"See https://github\.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details\.\n", stderr)
+            if warning:
+                receipt["udp_warning"] = warning[0].decode().strip()
+                stderr = stderr[warning.end():]
         require(stderr == expected_stderr, "unexpected diagnostic stderr")
     return receipt
 
