@@ -11,6 +11,7 @@ import (
 
 	lquic "github.com/luzhuzai/LQUIC"
 	"github.com/luzhuzai/LQUIC/http3"
+	"github.com/luzhuzai/LQUIC/internal/transport"
 )
 
 func scrape(h http.Handler, method string) *httptest.ResponseRecorder {
@@ -86,12 +87,63 @@ func TestScrape(t *testing.T) {
 		"lquic_quic_keep_alive_probes": "8", "lquic_quic_datagrams_dropped": "4",
 		"lquic_quic_pto_probes": "5", "lquic_quic_authentication_failures": "7",
 		"lquic_quic_in_flight_bytes": "75", "lquic_quic_congestion_window_bytes": "3579",
-		"lquic_quic_rtt_connections": "2", "lquic_quic_mean_smoothed_rtt_seconds": "0.02",
+		"lquic_quic_performance_connections": "0",
+		"lquic_quic_rtt_connections":         "2", "lquic_quic_mean_smoothed_rtt_seconds": "0.02",
 		"lquic_http3_connections": "0", "lquic_http3_active_requests": "0",
 		"lquic_http3_admitted_requests_total": "0", "lquic_http3_rejected_requests_total": "0",
 	}
 	if got := readSample(t, body); !maps.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestPerformanceSample(t *testing.T) {
+	sources := []*transport.PerformanceStats{
+		{QueueHigh: 31, QueueFull: 2, FlowBlocked: 3, CongestionBlocked: 4, PacingBlocked: 5, AmplificationBlocked: 6},
+		nil,
+		{QueueHigh: 7, QueueFull: 11, FlowBlocked: 13, CongestionBlocked: 17, PacingBlocked: 19, AmplificationBlocked: 23},
+		{},
+	}
+	h := NewHandler(func(add func(lquic.ConnectionStats)) {
+		for _, p := range sources {
+			add(lquic.ConnectionStats{Performance: p})
+		}
+	})
+	want := map[string]string{
+		"lquic_quic_peak_pending_frames":          "31",
+		"lquic_quic_send_queue_full_events":       "13",
+		"lquic_quic_flow_control_blocked_events":  "16",
+		"lquic_quic_congestion_blocked_events":    "21",
+		"lquic_quic_pacing_blocked_events":        "24",
+		"lquic_quic_amplification_blocked_events": "29",
+	}
+	got := readSample(t, scrape(h, http.MethodGet).Body.String())
+	if got["lquic_quic_connections"] != "4" || got["lquic_quic_performance_connections"] != "3" {
+		t.Fatalf("unexpected coverage %v", got)
+	}
+	for name, value := range want {
+		if got[name] != value {
+			t.Errorf("%s = %q, want %s", name, got[name], value)
+		}
+	}
+
+	// A measured zero and a disabled sample convey different information.
+	sources = sources[3:]
+	got = readSample(t, scrape(h, http.MethodGet).Body.String())
+	for name := range want {
+		if got[name] != "0" {
+			t.Errorf("%s = %q, want 0", name, got[name])
+		}
+	}
+	sources[0] = nil
+	got = readSample(t, scrape(h, http.MethodGet).Body.String())
+	if got["lquic_quic_performance_connections"] != "0" {
+		t.Fatalf("unexpected coverage %v", got)
+	}
+	for name := range want {
+		if _, ok := got[name]; ok {
+			t.Errorf("%s present without any measurements", name)
+		}
 	}
 }
 
@@ -137,7 +189,9 @@ func TestMethods(t *testing.T) {
 }
 
 func TestParallelScrapes(t *testing.T) {
-	h := NewHandler(func(add func(lquic.ConnectionStats)) { add(lquic.ConnectionStats{PTOProbes: 3}) }, &http3.Server{})
+	h := NewHandler(func(add func(lquic.ConnectionStats)) {
+		add(lquic.ConnectionStats{PTOProbes: 3, Performance: &transport.PerformanceStats{FlowBlocked: 2}})
+	}, &http3.Server{})
 	want := scrape(h, http.MethodGet).Body.String()
 	var group sync.WaitGroup
 	for i := range 8 {

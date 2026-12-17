@@ -20,7 +20,8 @@ import (
 //
 // QUIC metrics are gauges over the current sample. Even sums of lifetime
 // counts can decrease when connections leave. HTTP/3 connections are counted
-// independently by the supplied servers.
+// independently by the supplied servers. Queue and blocking metrics cover
+// only connections with EnablePerformanceStats set at creation.
 func NewHandler(collect func(add func(lquic.ConnectionStats)), servers ...*http3.Server) http.Handler {
 	sources := make(map[*http3.Server]struct{}, len(servers))
 	for _, server := range servers {
@@ -59,6 +60,9 @@ type quicSample struct {
 	connections, packetsSent, packetsReceived, bytesSent, bytesReceived uint64
 	lost, pto, authFailures, inFlight, window, measured                 uint64
 	rttSeconds                                                          float64
+
+	profiled, peakPending, queueFull, flowBlocked          uint64
+	congestionBlocked, pacingBlocked, amplificationBlocked uint64
 }
 
 func (q *quicSample) add(s lquic.ConnectionStats) {
@@ -74,6 +78,15 @@ func (q *quicSample) add(s lquic.ConnectionStats) {
 	q.authFailures += s.AuthenticationFailures
 	q.inFlight += uint64(s.BytesInFlight)
 	q.window += uint64(s.CongestionWindow)
+	if p := s.Performance; p != nil {
+		q.profiled++
+		q.peakPending = max(q.peakPending, uint64(p.QueueHigh))
+		q.queueFull += p.QueueFull
+		q.flowBlocked += p.FlowBlocked
+		q.congestionBlocked += p.CongestionBlocked
+		q.pacingBlocked += p.PacingBlocked
+		q.amplificationBlocked += p.AmplificationBlocked
+	}
 	// SmoothedRTT starts with a prior estimate before any RTT sample.
 	if s.LatestRTT > 0 && s.SmoothedRTT > 0 {
 		q.measured++
@@ -97,6 +110,15 @@ func (q *quicSample) write(w io.Writer) {
 	metric(w, "quic_rtt_connections", "gauge", "Sampled connections with a positive latest and smoothed RTT.", q.measured)
 	if q.measured > 0 {
 		metric(w, "quic_mean_smoothed_rtt_seconds", "gauge", "Mean smoothed RTT across measured control paths.", q.rttSeconds/float64(q.measured))
+	}
+	metric(w, "quic_performance_connections", "gauge", "Sampled connections with performance statistics enabled.", q.profiled)
+	if q.profiled > 0 {
+		metric(w, "quic_peak_pending_frames", "gauge", "Largest recorded pending frame count on any sampled connection with performance statistics.", q.peakPending)
+		metric(w, "quic_send_queue_full_events", "gauge", "Full send queue events recorded on sampled connections.", q.queueFull)
+		metric(w, "quic_flow_control_blocked_events", "gauge", "Flow control blocks recorded on sampled connections.", q.flowBlocked)
+		metric(w, "quic_congestion_blocked_events", "gauge", "Congestion control blocks recorded on sampled connections.", q.congestionBlocked)
+		metric(w, "quic_pacing_blocked_events", "gauge", "Packet pacing blocks recorded on sampled connections.", q.pacingBlocked)
+		metric(w, "quic_amplification_blocked_events", "gauge", "Anti-amplification limit blocks recorded on sampled connections.", q.amplificationBlocked)
 	}
 }
 
