@@ -115,6 +115,24 @@ func (c *Connection) sendPTOProbeLocked(space int) error {
 	if c.keysWrite[level] == nil {
 		return nil
 	}
+	// A loss can move the entire Initial flight back to the send queue
+	// while unacknowledged Handshake packets fill the reduced window.
+	// The peer needs the missing ServerHello bytes to decrypt any of those
+	// packets. Use the second probe allowance for Initial CRYPTO, first
+	// on the wire, and leave ordinary congestion control unchanged.
+	if level == tlsquic.LevelHandshake && c.cfg.Role == Server && c.keysWrite[tlsquic.LevelInitial] != nil {
+		for i, q := range c.pending {
+			if _, ok := q.frame.(wire.CryptoFrame); !ok || q.level != tlsquic.LevelInitial {
+				continue
+			}
+			if err := c.sendPacketLocked(q.level, []wire.Frame{q.frame}, true, c.paths.active, true); err != nil {
+				return err
+			}
+			c.pending = slices.Delete(c.pending, i, i+1)
+			c.stats.PTOProbes++
+			break
+		}
+	}
 	var frame wire.Frame = wire.PingFrame{}
 	if p, ok := c.recovery.ProbePacket(recovery.Space(space)); ok {
 		for _, v := range p.Frames {
