@@ -24,14 +24,26 @@ jobs:
           test "$head" = "$GITHUB_SHA"
           test "$(gh api "$api/commits/$TAG" --jq .sha)" = "$head"
           check_run() {
-            gh api "$api/actions/workflows/$1/runs?head_sha=$head&branch=codex%2Fverify-$TAG&event=push" \
+            gh api "$api/actions/workflows/$1/runs?head_sha=${2:-$head}&branch=codex%2Fverify-$TAG&event=push" \
               --jq '.workflow_runs[0].conclusion' | grep -qx success
           }
           check_run native.yml
           # The preview is backed by same-source local measurements. Later
           # versions must also pass the complete candidate performance matrix.
           if [[ "$TAG" != v0.0.1 ]]; then
-            check_run performance.yml
+            # CI-only fixes to the installer and publisher do not rerun
+            # performance.yml. Require identical sources including benchmarks,
+            # build settings, and the complete performance workflow.
+            tested=$(gh api "$api/actions/workflows/performance.yml/runs?branch=codex%2Fverify-$TAG&event=push&per_page=1" --jq '.workflow_runs[0].head_sha')
+            [[ "$tested" =~ ^[0-9a-f]{40}$ ]]
+            if [[ "$tested" != "$head" ]]; then
+              gh api "$api/compare/$tested...$head" | jq -e '
+                .status == "ahead" and (.files | length) <= 2 and
+                all(.files[]; .status == "modified" and
+                  (.filename == ".github/workflows/native.yml" or
+                   .filename == ".github/workflows/publish.yml"))'
+            fi
+            check_run performance.yml "$tested"
           fi
           gh api "$api/contents/releases/$TAG.md?ref=$head" --jq .content | base64 --decode > notes.md
           test -s notes.md
