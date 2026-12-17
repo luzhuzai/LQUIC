@@ -1,0 +1,50 @@
+name: Verify archived comparison evidence
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: ID of the paired comparison run in this repository
+        required: true
+        type: string
+  push:
+    branches: ['codex/production-readiness']
+    paths: ['.github/workflows/evidence.yml']
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch the results without executing any archived code
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run || '49991612054' }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '.path' | grep -Fx '.github/workflows/performance.yml'
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'paired-*' --dir "$RUNNER_TEMP/audit"
+      - name: Recompute confidence intervals for diagnostics
+        run: |
+          set -euo pipefail
+          count=0
+          while IFS= read -r f; do
+            dir=$(dirname "$f")
+            python3 -B benchmarks/compare.py "$dir" --summary > "$RUNNER_TEMP/stats" || {
+              echo "::warning::Incomplete sample set"
+              continue
+            }
+            python3 -B benchmarks/check.py "$dir" >> "$RUNNER_TEMP/stats" || true
+            grep -E 'req/s|p50|p99|INCOMPLETE|INVALID|BELOW TARGET|checks passed' "$RUNNER_TEMP/stats" > "$RUNNER_TEMP/summary"
+            cat "$RUNNER_TEMP/summary" >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::$(tr '\n' ' ' < "$RUNNER_TEMP/summary")"
+            ((count+=1))
+          done < <(find "$RUNNER_TEMP/audit" -name environment.json -type f | sort)
+          test "$count" -ge 1
