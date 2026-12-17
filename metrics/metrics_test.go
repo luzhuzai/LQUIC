@@ -12,6 +12,7 @@ import (
 	lquic "github.com/luzhuzai/LQUIC"
 	"github.com/luzhuzai/LQUIC/http3"
 	"github.com/luzhuzai/LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 func scrape(h http.Handler, method string) *httptest.ResponseRecorder {
@@ -189,9 +190,9 @@ func TestMethods(t *testing.T) {
 }
 
 func TestParallelScrapes(t *testing.T) {
-	h := NewHandler(func(add func(lquic.ConnectionStats)) {
+	h := NewHandlerWithNativeServers(func(add func(lquic.ConnectionStats)) {
 		add(lquic.ConnectionStats{PTOProbes: 3, Performance: &transport.PerformanceStats{FlowBlocked: 2}})
-	}, &http3.Server{})
+	}, []*server.Server{{}}, &http3.Server{})
 	want := scrape(h, http.MethodGet).Body.String()
 	var group sync.WaitGroup
 	for i := range 8 {

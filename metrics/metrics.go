@@ -10,6 +10,7 @@ import (
 
 	lquic "github.com/luzhuzai/LQUIC"
 	"github.com/luzhuzai/LQUIC/http3"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 // NewHandler serves Prometheus text format 0.0.4. For each GET, collect calls
@@ -23,12 +24,29 @@ import (
 // independently by the supplied servers. Queue and blocking metrics cover
 // only connections with EnablePerformanceStats set at creation.
 func NewHandler(collect func(add func(lquic.ConnectionStats)), servers ...*http3.Server) http.Handler {
-	sources := make(map[*http3.Server]struct{}, len(servers))
-	for _, server := range servers {
-		if server != nil {
-			sources[server] = struct{}{}
+	return NewHandlerWithNativeServers(collect, nil, servers...)
+}
+
+func sourceSet[T any](servers []*T) map[*T]struct{} {
+	if len(servers) == 0 {
+		return nil
+	}
+	sources := make(map[*T]struct{}, len(servers))
+	for _, srv := range servers {
+		if srv != nil {
+			sources[srv] = struct{}{}
 		}
 	}
+	return sources
+}
+
+// NewHandlerWithNativeServers works like NewHandler and also reports worker
+// queue drops for a fixed set of native QUIC servers. Nil entries and duplicate
+// pointers are ignored. Each GET reads the lifetime counts, including those of
+// closed servers. Rebuild the handler to replace a server. A nil collect still
+// allows server metrics. With no native sources the two native series are absent.
+func NewHandlerWithNativeServers(collect func(add func(lquic.ConnectionStats)), native []*server.Server, servers ...*http3.Server) http.Handler {
+	sources, endpoints := sourceSet(servers), sourceSet(native)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
@@ -51,6 +69,14 @@ func NewHandler(collect func(add func(lquic.ConnectionStats)), servers ...*http3
 				h.add(server.Stats())
 			}
 			h.write(w)
+		}
+		if len(endpoints) > 0 {
+			var drops uint64
+			for srv := range endpoints {
+				drops += srv.WorkerQueueDrops()
+			}
+			metric(w, "native_server_sources", "gauge", "Distinct native servers registered with this handler.", uint64(len(endpoints)))
+			metric(w, "native_worker_queue_drops_total", "counter", "Inbound UDP datagrams dropped at worker queue packet or byte limits since server start.", drops)
 		}
 	})
 }

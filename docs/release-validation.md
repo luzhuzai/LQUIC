@@ -40,7 +40,7 @@ Use the [offline evidence verifier](../tools/assurance/README.md) to reconcile p
 Use the service owner's approved traffic cohort, service objectives and rollback boundaries. Record the baseline revision, deployment window, eligible requests, comparison group and who can halt the rollout. Validate that rollback restores traffic to the previous build before increasing exposure.
 
 - Compare handshake failures by stage, HTTP status and application errors, end-to-end latency, request completion, retries and connection churn against the control group.
-- Sample CPU, RSS, open sockets, queue saturation and recovery over the same time window. Register the optional [metrics handler](../metrics/README.md) on a protected diagnostics mux. Track `Server.WorkerQueueDrops()` separately when using multiple packet workers.
+- Sample CPU, RSS, open sockets, queue saturation and recovery over the same time window. Register the optional [metrics handler](../metrics/README.md) on a protected diagnostics mux. Use `metrics.NewHandlerWithNativeServers` to monitor `lquic_native_worker_queue_drops_total` across a fixed set of multi-worker servers. Compare changes over the same observation window.
 - Stop on data corruption, a security concern or a breach of the agreed rollback boundaries. Keep independent review details and private traffic evidence in access-controlled storage. Include only non-sensitive references in release notes.
 
 ## Maintain the API

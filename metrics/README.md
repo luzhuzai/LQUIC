@@ -8,6 +8,21 @@ The [runnable example](example_test.go) also samples a pooled client connection.
 - `lquic_quic_*` gauges describe only the connections supplied by the callback. Sums of packet counts and bytes can decrease as connections leave. Avoid applying `rate()` to these gauges.
 - `lquic_quic_mean_smoothed_rtt_seconds` averages control paths with positive latest and smoothed RTT. When none qualify, the mean is omitted and `lquic_quic_rtt_connections` is zero.
 
+## Monitor native server overload
+
+Use `NewHandlerWithNativeServers` to add counters from existing `github.com/luzhuzai/LQUIC/server` instances. The optional HTTP/3 servers and connection callback work as in `NewHandler`.
+
+```go
+func registerMetrics(mux *http.ServeMux, native *server.Server, h3 *http3.Server) {
+    mux.Handle("/metrics", metrics.NewHandlerWithNativeServers(nil, []*server.Server{native}, h3))
+}
+```
+
+- `lquic_native_server_sources` counts distinct non-nil server pointers retained by the handler, including servers before start and after shutdown. Use a separate health check for availability. With no sources both native series are absent.
+- `lquic_native_worker_queue_drops_total` sums `WorkerQueueDrops()` across those servers. Each GET reads one atomic counter per source without enabling performance statistics. The count starts at zero, stays zero in single-worker mode and remains readable after close. Replace the handler if server instances change and account for counter resets.
+
+Use `rate(lquic_native_worker_queue_drops_total[5m])` to track inbound UDP datagrams discarded at the packet or byte limit of a worker queue. This excludes kernel and network losses. Application DATAGRAM queue drops are reported separately by `lquic_quic_datagrams_dropped`.
+
 ## Investigate send delays
 
 Set `QUICConfig.EnablePerformanceStats` before creating the connections to monitor. This opts into additional per-connection counters and timing histograms. Compare `lquic_quic_performance_connections` with `lquic_quic_connections` to check coverage. When coverage is zero, the six gauges below are absent. An enabled sample with no blocking reports zero events.
@@ -21,4 +36,4 @@ Set `QUICConfig.EnablePerformanceStats` before creating the connections to monit
 | `lquic_quic_pacing_blocked_events` | The pacer deferred a packet. |
 | `lquic_quic_amplification_blocked_events` | The anti-amplification limit prevented transmission. |
 
-The event gauges sum recorded occurrences over the lifetimes of the sampled connections. Retries may record multiple events for the same write. Compare cohorts with similar connection ages and sampling coverage. Track native `server.Server.WorkerQueueDrops()` separately for inbound datagrams dropped by saturated packet workers.
+The event gauges sum recorded occurrences over the lifetimes of the sampled connections. Retries may record multiple events for the same write. Compare cohorts with similar connection ages and sampling coverage.
