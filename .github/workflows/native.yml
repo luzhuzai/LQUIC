@@ -111,18 +111,22 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version: '1.27.x'
+          go-version: '1.27.5'
           cache-dependency-path: benchmarks/go.sum
       - name: Verify downloaded comparison dependencies
         run: |
+          set -euo pipefail
           # The preview uses a local-only module name. Verify its own
           # dependencies in the native job, and all external peers here.
           work=$(mktemp -d)
           cp go.mod go.sum "$work"
           cd "$work"
           go mod edit -droprequire=LQUIC -dropreplace=LQUIC
-          go mod download
-          go mod verify
+          go version
+          (go mod download && go mod verify) 2>&1 | tee "$RUNNER_TEMP/dependencies.log" || {
+            echo "::error::$(tail -n 4 "$RUNNER_TEMP/dependencies.log" | tr '\n' ' ')"
+            exit 1
+          }
       - run: go test -mod=readonly -count=1 -v ./...
       - run: go vet -mod=readonly ./...
       - run: python3 -B -m unittest test_compare
