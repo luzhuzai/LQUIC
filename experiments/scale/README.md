@@ -1,0 +1,50 @@
+# QUIC connection scale and endurance
+
+This standalone module starts a verified QUIC v1 server on `127.0.0.1:0` and connects local clients to its ephemeral port. There is no remote target option. A short-lived certificate and its trust store stay in memory. The process never changes host limits or network settings. Both endpoints and the load generator share a process and a heap.
+
+## Local checks
+
+Run from `experiments/scale` on Linux or macOS with Go 1.27.5 or later. Keep binaries and evidence outside the checkout.
+
+```sh
+go test -mod=readonly -race ./...
+go vet -mod=readonly ./...
+go build -mod=readonly -buildvcs=true -o /tmp/scale .
+/tmp/scale
+/tmp/scale -impl quic-go -cycles 2
+```
+
+Defaults are four connections and four workers, a one-second warm-up, two seconds of measurement and a 100 ms pause between sweeps. A sweep opens a fresh bidirectional stream on **every original connection**. The client verifies the exact 64-byte echo with its connection and sweep numbers and checks the FIN. Errors abort the run. No reconnect or failed operation is counted as success.
+
+## Planning a large run
+
+```sh
+/tmp/scale -connections 10000 -preflight
+```
+
+Preflight opens no sockets. It checks the process soft FD limit against the current FD count, one listener, one socket per client and 64 spare descriptors. Linux also checks the width of the configured ephemeral port range. This check cannot guarantee that all ports are free or that there is enough RAM. Measure 100 and 1,000 clients first on an isolated machine and review heap, RSS and kernel socket memory. Allocate the machine and any process limits separately.
+
+Start the following resource-intensive examples only on a provisioned test host. Use a fresh file for each run. Estimate the echo rate and the desired load before picking the pause.
+
+```sh
+/tmp/scale -connections 10000 -workers 32 -warm 10s -duration 60s -cycles 3 > /tmp/scale-10k.jsonl
+/tmp/scale -connections 1000 -workers 16 -warm 1m -duration 24h -sample 1m -pause 1s > /tmp/scale-24h.jsonl
+```
+
+Each cycle runs setup, warm-up, measurement and teardown. Each phase waits for a complete sweep. The endpoints use a 30-minute idle timeout. An operation deadline defaults to 10 seconds. Use `-duration 72h` for longer tests. Change `GOMAXPROCS` externally to study scheduler parallelism and keep the compared runs identical.
+
+## Reading the JSON lines
+
+- Require exit status zero and a final `complete` record. A `failure` record describes the first error. A missing final record means the run is incomplete.
+- `Verified`, `Elapsed`, `PerSecond`, `P50` and `P99` are cumulative for the current phase. Setup includes connection establishment and a first verified echo. Latencies measure individual operations. Throughput includes pauses, sweep barriers and periodic resource sampling. Percentiles are histogram upper bounds with less than 3.125% rounding overhead. Durations are nanoseconds.
+- `Usage` reports live Go heap and objects after forced GC, stack bytes, goroutines, descriptors, sockets, cumulative process CPU time and peak RSS in bytes. Peak RSS is a high-water mark. Heap samples happen between sweeps.
+- During measurement, `Delta` is relative to the end of warm-up. Elsewhere it is relative to the process baseline. Default guardrails allow 128 MiB measured live heap growth (`-growth-mib`) and 32 MiB retained after closing (`-retained-mib`). After teardown, the process must also return to baseline socket count with no more than two extra FDs and two extra goroutines within `-settle` (15 seconds by default). Check trends across samples and cycles even if all guardrails pass. A wall-clock discontinuity over one second invalidates a timed phase.
+
+## Paired comparison
+
+```sh
+python3 -B paired.py /tmp/scale-smoke --binary /tmp/scale
+python3 -B paired.py /tmp/scale-formal --binary /tmp/scale --formal --connections 10000 --workers 32
+```
+
+Only `--formal` runs ten randomized pairs with 10 seconds of warm-up and 60 seconds of closed-loop measurement per implementation, without inter-sweep pauses. It requires a clean Linux build of the current commit. The script retains the raw JSON lines, compares LQUIC to quic-go v0.66.0 and requires a **95% paired bootstrap lower bound of at least 0.95 for the throughput ratio**. Summary latency units are microseconds. These latencies describe saturated throughput, not an equal offered request rate. This experiment alone cannot establish release eligibility.

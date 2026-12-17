@@ -142,7 +142,7 @@ func (s *Server) receiveBatch(ctx context.Context, in udpInput, input <-chan udp
 
 func (s *Server) flushPeer(key string, entry peerConn) {
 	// Shutdown can race the packet loop. Only serialize a peer with itself.
-	if entry.sendMu != nil {
+	if entry.peerState != nil {
 		entry.sendMu.Lock()
 		defer entry.sendMu.Unlock()
 	}
@@ -155,7 +155,7 @@ func (s *Server) flushPeer(key string, entry peerConn) {
 		entry.udp = socket.UDPConn
 		entry.addr = net.UDPAddrFromAddrPort(active.Remote)
 		s.mu.Lock()
-		if _, live := s.active[key]; live {
+		if current, live := s.active[key]; live && current.peerState == entry.peerState {
 			s.active[key] = entry
 		}
 		s.mu.Unlock()
@@ -196,6 +196,6 @@ func (s *Server) flushPeer(key string, entry peerConn) {
 		packets = packets[len(group):]
 	}
 	if state, _ := s.scheduler.Finish(entry.conn, batch); state == transport.StateClosed {
-		s.removeConnection(key)
+		s.removeConnection(entry.peerState)
 	}
 }

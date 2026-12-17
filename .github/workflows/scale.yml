@@ -1,0 +1,70 @@
+name: Linux connection scale rehearsal
+on:
+  push:
+    branches: ['codex/production-readiness']
+    paths:
+      - 'experiments/scale/**'
+      - 'server/**'
+      - 'internal/**'
+      - '.github/workflows/scale.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  loopback:
+    name: 10000 verified connections (${{ matrix.impl }})
+    strategy:
+      fail-fast: false
+      matrix:
+        impl: [lquic, quic-go]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: experiments/scale
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: experiments/scale/go.sum
+      - name: Build and test the loopback harness
+        run: |
+          go mod verify
+          go test -mod=readonly -race ./...
+          go vet -mod=readonly ./...
+          go build -mod=readonly -buildvcs=true -o "$RUNNER_TEMP/scale" .
+      - name: Check resources, handshake, echo and reclamation
+        env:
+          IMPL: ${{ matrix.impl }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/scale-data"
+          cd "$RUNNER_TEMP/scale-data"
+          if (( $(ulimit -Sn) < 16384 )); then ulimit -Sn 16384; fi
+          "$RUNNER_TEMP/scale" -connections 10000 -preflight | tee limits.json
+          for n in 100 1000 10000; do
+            duration=2s
+            if (( n == 10000 )); then duration=60s; fi
+            "$RUNNER_TEMP/scale" -impl "$IMPL" -workers 16 -connections "$n" \
+              -duration "$duration" -sample 15s -cycles 2 2>&1 | tee "$n.jsonl" || {
+              echo "::error::$(tail -n 2 "$n.jsonl" | tr '\n' ' ')"
+              exit 1
+            }
+            jq -e -s --argjson n "$n" '
+              last.Phase == "complete" and last.Cycles == 2 and
+              ([.[] | select(.Phase=="closed" and .Delta.Sockets==0)] | length) == 2 and
+              ([.[] | select(.Phase=="measure" and .Connections==$n and .Verified>=$n)] | group_by(.Cycle) | length) == 2
+            ' "$n.jsonl"
+          done
+          echo "::notice::$(jq -sc '[.[] | select(.Phase=="measure")] | group_by(.Cycle) | map(last | {Cycle,Connections,Verified,Elapsed,Usage})' 10000.jsonl)"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: scale-${{ matrix.impl }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/scale-data
+          if-no-files-found: error
