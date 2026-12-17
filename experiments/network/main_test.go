@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -102,5 +104,29 @@ func TestRelay(t *testing.T) {
 	}
 	if stats, err := finish(); err != nil || stats.Upstream != 1 || stats.Dropped != 0 || stats.Forwarded != 1 || stats.Downstream != 1 || stats.MinDelay < cfg.delay {
 		t.Fatalf("stats=%v err=%v", stats, err)
+	}
+}
+
+func TestHandshakeTrace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "endpoint.sqlog")
+	trace, err := newTrace(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := trace.recorder.StartTrace(true)
+	h.State("handshake_completed")
+	if err := trace.finish(); err != nil {
+		t.Fatal(err)
+	}
+	h.State("post_handshake")
+	if err := trace.finish(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(b, []byte("handshake_completed")) || bytes.Contains(b, []byte("post_handshake")) {
+		t.Fatalf("trace contents %q err %v", b, err)
+	}
+	if _, err := newTrace(path); err == nil {
+		t.Fatal("replaced an existing file")
 	}
 }

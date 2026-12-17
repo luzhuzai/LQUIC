@@ -71,6 +71,7 @@ type result struct {
 }
 
 type config struct {
+	traceFile                      string
 	side, peer, cc, name           string
 	addr                           netip.AddrPort
 	version                        uint32
@@ -86,6 +87,7 @@ func main() {
 	key := flag.String("key", "", "server private key (PEM)")
 	version := flag.Int("version", 1, "pin QUIC 1 or 2 (default 1 on sender, both on receiver)")
 	var cfg config
+	flag.StringVar(&cfg.traceFile, "handshake-qlog", "", "capture the first LQUIC handshake during a diagnostic run")
 	flag.StringVar(&cfg.side, "side", "L", "L for LQUIC, Q for quic-go")
 	flag.StringVar(&cfg.peer, "peer", "", "receiver L or Q, defaults to -side")
 	flag.StringVar(&cfg.name, "name", "localhost", "server certificate name")
@@ -111,6 +113,9 @@ func main() {
 	if *version != 1 && *version != 2 || cfg.side != "L" && cfg.side != "Q" || cfg.warm <= 0 || cfg.duration <= 0 ||
 		cfg.warm >= cfg.timeout || cfg.duration >= cfg.timeout-cfg.warm || !(cfg.loss >= 0 && cfg.loss < 1) || cfg.delay < 0 || cfg.delay > time.Second {
 		log.Fatal("invalid version, implementation, durations or loss")
+	}
+	if cfg.traceFile != "" && cfg.side != "L" {
+		log.Fatal("handshake-qlog requires an LQUIC endpoint")
 	}
 	cfg.version = map[int]uint32{1: l.QUICVersion1, 2: l.QUICVersion2}[*version]
 	tc := &tls.Config{NextProtos: []string{"netprobe-" + cfg.peer + "-1"}, MinVersion: tls.VersionTLS13}
@@ -157,7 +162,12 @@ func listen(cfg config, tc *tls.Config) error {
 	host := identity()
 	var accept func() (streamFunc, func(), error)
 	if cfg.side == "L" {
-		conf := &l.QUICConfig{}
+		trace, err := newTrace(cfg.traceFile)
+		if err != nil {
+			return err
+		}
+		defer trace.finish()
+		conf := &l.QUICConfig{QLog: trace.recorder}
 		if cfg.version != 0 {
 			if err := l.ConfigureVersions(conf, cfg.version); err != nil {
 				return err
@@ -177,7 +187,7 @@ func listen(cfg config, tc *tls.Config) error {
 				return nil, nil, e
 			}
 			return func(ctx context.Context) (io.ReadWriteCloser, error) {
-				if e := l.AwaitHandshake(ctx, c); e != nil {
+				if e := errors.Join(l.AwaitHandshake(ctx, c), trace.finish()); e != nil {
 					return nil, e
 				}
 				return c.AcceptStream(ctx)
@@ -256,7 +266,12 @@ func dial(ctx context.Context, cfg config, tc *tls.Config) (streamFunc, func() s
 			return stats{s.PacketsSent, s.PacketsLost, s.CongestionWindow, s.SmoothedRTT, uint32(c.ConnectionState().Version)}
 		}, func() { _ = c.CloseWithError(0, "") }, nil
 	}
-	conf := &l.QUICConfig{CongestionControl: cfg.cc}
+	trace, err := newTrace(cfg.traceFile)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer trace.finish()
+	conf := &l.QUICConfig{CongestionControl: cfg.cc, QLog: trace.recorder}
 	if cfg.delay > 0 || cfg.loss > 0 {
 		// A loopback MTU probe cannot measure the relay's outer path.
 		conf.MaxDatagramSize = 1200
@@ -268,7 +283,7 @@ func dial(ctx context.Context, cfg config, tc *tls.Config) (streamFunc, func() s
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if err = cl.ConnectContext(ctx); err != nil {
+	if err = errors.Join(cl.ConnectContext(ctx), trace.finish()); err != nil {
 		cl.Close()
 		return nil, nil, nil, err
 	}

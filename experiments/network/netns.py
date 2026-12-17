@@ -102,9 +102,11 @@ def trial(args, case, cert, key):
         a, b = topology(stack)
         log = args.out / (name + ".log")
         out = stack.enter_context(log.open("x"))
-        process = subprocess.Popen(probe(b, 60, args.binary, cert, args.version) +
-                                   ["-serve", "-key", str(key), "-side", receiver],
-                                   stdout=out, stderr=subprocess.STDOUT)
+        listener = probe(b, 60, args.binary, cert, args.version) + [
+            "-serve", "-key", str(key), "-side", receiver]
+        if receiver == "L":
+            listener += ["-handshake-qlog", str(args.out / (name + "-server.sqlog"))]
+        process = subprocess.Popen(listener, stdout=out, stderr=subprocess.STDOUT)
         stack.callback(stop_listener, b, process)
         deadline = time.monotonic()+5
         while "listening on " not in log.read_text():
@@ -119,7 +121,7 @@ def trial(args, case, cert, key):
             "-side", sender, "-peer", receiver, "-name", "probe.test",
             "-warm=1s", "-duration=5s", "-timeout=40s"]
         if sender == "L":
-            cmd += ["-cc", cc]
+            cmd += ["-cc", cc, "-handshake-qlog", str(args.out / (name + "-client.sqlog"))]
         before = snapshot()
         result = subprocess.run(cmd, capture_output=True, text=True)
         after = snapshot()
