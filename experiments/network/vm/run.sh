@@ -48,8 +48,9 @@ pack server
 rm "$root/key"
 python3 -B smoke.py > "$root/uploads"
 pack client
-accel=(-accel tcg -cpu max)
-if [[ -w /dev/kvm && -r /dev/kvm ]]; then accel=(-accel kvm -cpu host); fi
+# Some runners recreate /dev/kvm when the first guest starts. A second
+# guest must be able to fall back to emulation without broader permissions.
+accel=(-machine accel=kvm:tcg -cpu max)
 echo "Guests on the same host. Kernel $kernel. ${accel[*]}" | tee "$out/platform.txt"
 vm=(qemu-system-x86_64 -no-user-config -nodefaults -display none -no-reboot
     -m 768 -smp 2 "${accel[@]}" -kernel "$RUNNER_TEMP/kernel"

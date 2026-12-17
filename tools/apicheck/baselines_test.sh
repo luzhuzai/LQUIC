@@ -32,6 +32,11 @@ $parent" "" "" "$before"
 git tag v0.1.0 "$release"
 check "$release
 $parent" "" "$parent" ""
+git tag -a v0.2.0 "$before" -m second
+git tag v0.3.0 "$head"
+check "$release
+$before
+$parent" "" "" ""
 git tag -a v1.9.0 "$before" -m baseline
 git tag v1.10.0 "$head"
 check "$before

@@ -20,7 +20,7 @@ while read -r tag; do
   [[ "$tag" =~ ^v1\.[0-9]+\.[0-9]+$ ]] || continue
   sha=$(git rev-parse --verify "refs/tags/$tag^{commit}")
   if [[ "$sha" != "$head" ]]; then
-    release=$sha
+    release="refs/tags/$tag"
     break
   fi
 done <<< "$tags"
@@ -34,6 +34,18 @@ if [[ -z "$release" ]]; then
 fi
 
 include "$release"
+# Until the first stable release, also check the newest published development
+# version on the candidate's ancestry. The canonical module began at v0.1.0.
+if [[ "$release" != refs/tags/v1.* ]]; then
+  while read -r tag; do
+    [[ "$tag" =~ ^v0\.[1-9][0-9]*\.[0-9]+$ ]] || continue
+    sha=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+    if [[ "$sha" != "$head" ]]; then
+      include "$sha"
+      break
+    fi
+  done <<< "$tags"
+fi
 if [[ -n "${BASE:-}" ]]; then include "$BASE"; fi
 if [[ -n "${PR_BASE:-}" ]]; then include "$PR_BASE"; fi
 # A push can contain several commits. New branches have a zero before SHA.

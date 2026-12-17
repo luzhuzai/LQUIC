@@ -40,12 +40,15 @@ jobs:
           test -n "$kernel"
           sudo install -m 644 "/boot/$kernel" "$RUNNER_TEMP/kernel"
           echo "KERNEL=${kernel#vmlinuz-}" >> "$GITHUB_ENV"
-          if [[ -c /dev/kvm ]]; then sudo setfacl -m "u:$USER:rw" /dev/kvm; fi
       - name: Boot two isolated guests and check 40 uploads
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/guest-logs"
-          vm/run.sh "$RUNNER_TEMP/netprobe" "$out" "$KERNEL" 2>&1 | tee "$RUNNER_TEMP/vm.log" || {
+          launch=()
+          if [[ -c /dev/kvm && $(stat -c %G /dev/kvm) == kvm ]]; then
+            launch=(sudo -u "$USER" -g kvm env "RUNNER_TEMP=$RUNNER_TEMP")
+          fi
+          "${launch[@]}" vm/run.sh "$RUNNER_TEMP/netprobe" "$out" "$KERNEL" 2>&1 | tee "$RUNNER_TEMP/vm.log" || {
             echo "::error::$(tail -c 600 "$RUNNER_TEMP/vm.log" | tr '\r\n' ' ') $(head -n 2 "$out/server.log" | tr '\r\n' ' ') $(tail -c 650 "$out"/*.log | tr '\r\n' ' ')"
             exit 1
           }
