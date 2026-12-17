@@ -16,6 +16,10 @@ A candidate is identified by its full Git commit. A branch under `codex/` is a d
 
 Report CPU per operation and resident memory separately. At a fixed rate, a delayed dispatch contributes to latency. The diagnostic `start_p99` and `internal_p99` measure different distributions. Do not add their percentiles or remove scheduling time. Keep OS and hardware results separate.
 
+## Recheck an archived run
+
+Use the [evidence workflow](../.github/workflows/evidence.yml) with the ID of a completed comparison. For an offline check, unpack all five artifacts into separate subdirectories of one directory. Run `python3 -B benchmarks/check_matrix.py DIRECTORY --sha COMMIT` with the full tested SHA. The check matches the five workloads, build metadata, peer order and payload sizes, recomputes request rates and both latency percentiles, and applies the interval checks to every scenario. Verify artifact provenance and digests separately. A passing archive covers only the performance requirements for that revision.
+
 ## Additional evidence by milestone
 
 Each milestone builds on the previous one. The following checks require additional evidence beyond successful loopback comparisons.

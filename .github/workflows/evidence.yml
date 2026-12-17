@@ -26,7 +26,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '.path' | grep -Fx '.github/workflows/performance.yml'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > "$RUNNER_TEMP/run.json"
+          jq -e '.path == ".github/workflows/performance.yml" and .status == "completed"' "$RUNNER_TEMP/run.json"
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'paired-*' --dir "$RUNNER_TEMP/audit"
       - name: Recompute confidence intervals for diagnostics
         run: |
@@ -56,4 +57,9 @@ jobs:
             echo "::notice::$(tr '\n' ' ' < "$RUNNER_TEMP/summary")"
             ((count+=1))
           done < <(find "$RUNNER_TEMP/audit" -name environment.json -type f | sort)
-          test "$count" -ge 1
+          test "$count" -eq 5
+      - name: Check workload coverage, raw histograms and every interval
+        run: |
+          set -euo pipefail
+          sha=$(jq -er '.head_sha' "$RUNNER_TEMP/run.json")
+          python3 -B benchmarks/check_matrix.py "$RUNNER_TEMP/audit" --sha "$sha"
