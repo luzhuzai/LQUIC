@@ -404,7 +404,12 @@ func NewConnection(cfg ConnConfig) (*Connection, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Connection{cfg: cfg, state: StateInitial, tls: tc, streamManager: streams.NewManager(cfg.Streams), recovery: cc, datagrams: make(chan []byte, 64), bidiStreamAvailable: make(chan struct{}, 1), uniStreamAvailable: make(chan struct{}, 1), handshakeDone: make(chan struct{}), closed: make(chan struct{}), lastPacketReceived: time.Now(), addressValidated: cfg.AddressValidated, reapedIncoming: make(map[uint64]*streams.Stream)}
+	c := &Connection{cfg: cfg, state: StateInitial, tls: tc, streamManager: streams.NewManager(cfg.Streams), recovery: cc, bidiStreamAvailable: make(chan struct{}, 1), uniStreamAvailable: make(chan struct{}, 1), handshakeDone: make(chan struct{}), closed: make(chan struct{}), lastPacketReceived: time.Now(), addressValidated: cfg.AddressValidated, reapedIncoming: make(map[uint64]*streams.Stream)}
+	// The local receive limit is fixed before the handshake. Allocate the
+	// queue for 0-RTT too, even before the peer's parameters are known.
+	if p.MaxDatagramFrameSize > 0 {
+		c.datagrams = make(chan []byte, 64)
+	}
 	if cfg.EnablePerformanceStats {
 		c.perf = new(PerformanceStats)
 	}
