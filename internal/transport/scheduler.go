@@ -148,7 +148,9 @@ func (s *Scheduler) Next(now time.Time) (*Connection, string, <-chan time.Time) 
 		return nil, "", nil
 	}
 	j := s.queue[0]
-	if !now.Before(j.at) {
+	// A producer may have queued work after the caller sampled now
+	// but before Next acquired the lock. Such work needs no timer.
+	if j.ready || !now.Before(j.at) {
 		s.sleeping = false
 		heap.Pop(&s.queue)
 		return j.conn, j.key, nil
