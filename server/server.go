@@ -10,11 +10,13 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"net"
 	"net/netip"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	lquic "github.com/luzhuzai/LQUIC"
@@ -49,6 +51,11 @@ type ConnectionIDGenerator interface {
 // connection internally, independently of the client's Initial DCID.
 type Config struct {
 	Addr string
+	// PacketWorkers selects independent packet-processing loops on the same
+	// UDP listener. Zero or one uses one loop. Values up to 1024 partition
+	// connections across loops, so callbacks can run concurrently. In this
+	// mode a full worker queue drops new datagrams for that worker only.
+	PacketWorkers int
 	// Optional unicast listeners advertised in the preferred_address TLS
 	// parameter. Use port 0 to have the system allocate a port.
 	PreferredIPv4, PreferredIPv6 string
@@ -74,18 +81,20 @@ type acceptResult struct {
 	err  error
 }
 type peerConn struct {
-	sendMu *sync.Mutex
-	udp    *net.UDPConn
-	conn   *transport.Connection
-	addr   *net.UDPAddr
+	*peerState
+	udp  *net.UDPConn
+	conn *transport.Connection
+	addr *net.UDPAddr
 }
 
 // Server owns its primary and preferred UDP sockets and shares a single
 // connection routing table across them.
 type Server struct {
-	indexMACs sync.Pool
-	scheduler *transport.Scheduler
-	stopping  bool
+	indexMACs   sync.Pool
+	workers     []packetWorker
+	workerSeed  maphash.Seed
+	workerDrops atomic.Uint64
+	stopping    bool
 
 	config                 Config
 	mu                     sync.Mutex
@@ -100,7 +109,7 @@ type Server struct {
 	routes                 map[string]string // CID alias -> stable active connection key
 	cidLen                 int
 	resetKey, indexKey     [32]byte
-	resetRoutes            map[[16]byte]map[string]struct{}
+	resetRoutes            map[[16]byte]resetOwners
 	retryTokens            *retryTokenManager
 	accepted               chan acceptResult
 	done                   chan struct{}
@@ -111,6 +120,9 @@ type Server struct {
 func New(config Config) (*Server, error) {
 	if strings.TrimSpace(config.Addr) == "" {
 		return nil, errors.New("lquic server: Addr is required")
+	}
+	if config.PacketWorkers < 0 || config.PacketWorkers > 1024 {
+		return nil, fmt.Errorf("%w: PacketWorkers must be between 0 and 1024", lquic.ErrInvalidConfig)
 	}
 	if config.TLSConfig == nil {
 		return nil, errors.New("lquic server: TLSConfig is required")
@@ -137,7 +149,7 @@ func New(config Config) (*Server, error) {
 		config.MaxConnections = 1000
 	}
 	server := &Server{config: config, active: make(map[string]peerConn), routes: make(map[string]string), accepted: make(chan acceptResult, min(config.MaxConnections, 128)), done: make(chan struct{})}
-	server.resetRoutes = make(map[[16]byte]map[string]struct{})
+	server.resetRoutes = make(map[[16]byte]resetOwners)
 	if config.StatelessResetKey != nil {
 		server.resetKey = *config.StatelessResetKey
 	} else if _, err := rand.Read(server.resetKey[:]); err != nil {
@@ -207,17 +219,21 @@ func (s *Server) Start() error {
 			}
 		}
 	}
-	s.scheduler = transport.NewScheduler()
+	s.initWorkers()
 	s.started = true
 	go s.packetLoop(s.ctx)
 	return nil
 }
 
 func (s *Server) handleDatagram(data []byte, addr *net.UDPAddr) {
-	s.handleDatagramOn(s.udp, data, addr, 0)
+	var worker *packetWorker
+	if len(s.workers) != 0 {
+		worker = s.workerFor(data)
+	}
+	s.handleDatagramOn(worker, s.udp, data, addr, 0)
 }
 
-func (s *Server) handleDatagramOn(udp *net.UDPConn, data []byte, addr *net.UDPAddr, ecn uint8) {
+func (s *Server) handleDatagramOn(worker *packetWorker, udp *net.UDPConn, data []byte, addr *net.UDPAddr, ecn uint8) {
 	// Preferred addresses are only valid for the connection that supplied
 	// them. Never accept a new Initial or offer VN on these listeners.
 	if udp != s.udp && (len(data) == 0 || data[0]&0x80 != 0) {
@@ -256,6 +272,11 @@ func (s *Server) handleDatagramOn(udp *net.UDPConn, data []byte, addr *net.UDPAd
 	primary, routed := s.routes[key]
 	entry, ok := s.active[primary]
 	isNew := !routed || !ok
+	if !isNew && (entry.peerState == nil || entry.worker != worker) {
+		// A queued datagram lost its route or the alias was reassigned.
+		s.mu.Unlock()
+		return
+	}
 	if isNew {
 		if s.stopping || s.closed {
 			s.mu.Unlock()
@@ -271,7 +292,7 @@ func (s *Server) handleDatagramOn(udp *net.UDPConn, data []byte, addr *net.UDPAd
 			}
 			return
 		}
-		if h.Form != wire.LongHeader || h.Type != wire.PacketInitial || s.closed || len(s.active) >= s.config.MaxConnections {
+		if worker == nil || h.Form != wire.LongHeader || h.Type != wire.PacketInitial || s.closed || len(s.active) >= s.config.MaxConnections {
 			s.mu.Unlock()
 			return
 		}
@@ -325,36 +346,17 @@ func (s *Server) handleDatagramOn(udp *net.UDPConn, data []byte, addr *net.UDPAd
 		primary = stableKey
 		cfg.EnableECN = s.sockets[localEndpoint(udp)].CanECN()
 		cfg.EnablePerformanceStats = s.config.QUICConfig.EnablePerformanceStats
+		cfg.StreamTrace = s.config.QUICConfig.StreamTrace
 		cfg.SocketBuffers = s.sockets[localEndpoint(udp)].Buffers
 		cfg.DiscoverMTU = true
 		for _, sock := range s.sockets {
 			cfg.DiscoverMTU = cfg.DiscoverMTU && sock.Discovery
 		}
 		cfg.StatelessResetToken = s.resetToken
-		cfg.OnPeerResetToken = func(token []byte, active bool) {
-			s.indexPeerToken(token, stableKey, active)
-		}
-		// Allocate and reserve aliases under the routing lock. This keeps an
-		// accidental collision out of the NEW_CONNECTION_ID frame.
-		cfg.GenerateConnectionID = func() ([]byte, error) {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			cid, err := s.newCIDLocked(wire.Header{})
-			if err == nil {
-				s.routes[string(cid)] = stableKey
-			}
-			return cid, err
-		}
-		cfg.OnLocalCID = func(cid []byte, active bool) {
-			if active {
-				return
-			} // reserved by GenerateConnectionID
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			if s.routes[string(cid)] == stableKey {
-				delete(s.routes, string(cid))
-			}
-		}
+		state := &peerState{server: s, primary: stableKey, worker: worker}
+		cfg.OnPeerResetToken = state.indexPeerToken
+		cfg.GenerateConnectionID = state.generateConnectionID
+		cfg.OnLocalCID = state.onLocalCID
 		if retryClaims != nil {
 			cfg.OriginalDestinationCID = append([]byte(nil), retryClaims.OriginalDestinationCID...)
 			cfg.HasOriginalDestinationCID = true
@@ -402,15 +404,13 @@ func (s *Server) handleDatagramOn(udp *net.UDPConn, data []byte, addr *net.UDPAd
 			s.mu.Unlock()
 			return
 		}
-		entry = peerConn{sendMu: new(sync.Mutex), conn: conn, addr: cloneUDPAddr(addr), udp: udp}
+		entry = peerConn{peerState: state, conn: conn, addr: cloneUDPAddr(addr), udp: udp}
 		s.active[stableKey] = entry
-		if s.scheduler != nil {
-			s.scheduler.Attach(conn, stableKey)
-		}
-		s.routes[key] = stableKey
-		s.routes[stableKey] = stableKey
+		worker.scheduler.Attach(conn, stableKey)
+		state.addAliasLocked(key)
+		state.addAliasLocked(stableKey)
 		if preferredCID != nil {
-			s.routes[string(preferredCID)] = stableKey
+			state.addAliasLocked(string(preferredCID))
 		}
 	}
 	s.mu.Unlock()
@@ -425,44 +425,19 @@ func (s *Server) handleDatagramOn(udp *net.UDPConn, data []byte, addr *net.UDPAd
 		// A parseable header alone is insufficient for application admission.
 		if !entry.conn.ReceivedInitial() || entry.conn.State() >= transport.StateClosing {
 			s.flushPeer(primary, entry)
-			s.removeConnection(primary)
+			s.removeConnection(entry.peerState)
 			entry.conn.Close(errors.New("lquic server: invalid Initial"))
 			return
 		}
 		select {
 		case s.accepted <- acceptResult{conn: entry.conn}:
 		default:
-			s.removeConnection(primary)
+			s.removeConnection(entry.peerState)
 			entry.conn.Close(errors.New("lquic server: accept queue full"))
 			return
 		}
 	}
 	s.flushPeer(primary, entry)
-}
-
-func (s *Server) removeConnection(primary string) {
-	s.mu.Lock()
-	e := s.active[primary]
-	delete(s.active, primary)
-	s.deleteRoutesForLocked(primary)
-	s.mu.Unlock()
-	if e.conn != nil && s.scheduler != nil {
-		s.scheduler.Detach(e.conn)
-	}
-}
-
-func (s *Server) deleteRoutesForLocked(primary string) {
-	for index, peers := range s.resetRoutes {
-		delete(peers, primary)
-		if len(peers) == 0 {
-			delete(s.resetRoutes, index)
-		}
-	}
-	for alias, key := range s.routes {
-		if key == primary {
-			delete(s.routes, alias)
-		}
-	}
 }
 
 func sameUDPAddr(a, b *net.UDPAddr) bool {
@@ -590,11 +565,15 @@ func (s *Server) Close() error {
 		}
 		for _, e := range entries {
 			e.conn.Close(errors.New("server closed"))
-			if s.scheduler != nil {
-				s.scheduler.Detach(e.conn)
+			if e.worker != nil {
+				e.worker.scheduler.Detach(e.conn)
 			}
 		}
 		s.mu.Lock()
+		for _, e := range s.active {
+			e.aliases = nil
+			e.resetKeys = nil
+		}
 		clear(s.active)
 		clear(s.routes)
 		clear(s.resetRoutes)

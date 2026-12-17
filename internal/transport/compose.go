@@ -148,6 +148,9 @@ func (c *Connection) flushPendingLocked() error {
 			}
 			err := c.sendFramesLocked(q.level, frames, pad)
 			if err != nil {
+				if c.cfg.StreamTrace != nil && errors.Is(err, errPacingBlocked) {
+					c.tracePacingBlocked(frames)
+				}
 				if p := c.perf; p != nil {
 					switch {
 					case errors.Is(err, errAmplificationBlocked):

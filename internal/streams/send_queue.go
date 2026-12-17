@@ -1,0 +1,266 @@
+package streams
+
+import (
+	"errors"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/luzhuzai/LQUIC/internal/wire"
+)
+
+// SendQueue joins many producers to one connection engine. Writers own the
+// stream lock while reserving credit and copying. Only an empty -> nonempty
+// transition takes the ready-list lock. No writer calls into the connection
+// with either lock held. The engine detaches the list before touching streams.
+type SendQueue struct {
+	mu           sync.Mutex
+	ready, spare []*Stream
+	wake         func()
+	since        time.Time
+	timing       bool
+	onQueue      func(uint64, int, time.Duration)
+
+	tracing     atomic.Bool
+	waiting     atomic.Bool
+	payload     atomic.Int32 // zero until 1-RTT keys and the engine are available
+	occupied    atomic.Int32 // reserved, buffered and pending frames
+	limit       int
+	transferred int // engine only, already counted towards occupied
+}
+
+// Start and Stop are serialized by the connection engine. wake may take
+// the scheduler lock but must never take the connection lock.
+func (q *SendQueue) Start(limit, payload int, timing bool, wake func(), onQueue func(uint64, int, time.Duration)) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.limit == 0 {
+		q.limit = limit
+	}
+	q.timing, q.wake, q.onQueue = timing, wake, onQueue
+	q.tracing.Store(onQueue != nil)
+	q.UpdatePayload(payload)
+}
+
+func (q *SendQueue) Stop() {
+	q.mu.Lock()
+	q.payload.Store(0)
+	q.wake = nil
+	q.mu.Unlock()
+}
+
+func (q *SendQueue) UpdatePayload(payload int) {
+	if q.payload.Load() != int32(payload) {
+		q.payload.Store(int32(payload))
+	}
+}
+func (q *SendQueue) Enabled() bool { return q.payload.Load() > 0 }
+
+// SetPending reconciles queue slots after composition, including losses,
+// control frames, MTU splits, obsolete frames and reliable reset trimming.
+func (q *SendQueue) SetPending(n int) {
+	if delta := n - q.transferred; delta != 0 {
+		q.occupied.Add(int32(delta))
+		q.transferred = n
+	}
+}
+
+func (q *SendQueue) reserve(want int) int {
+	for {
+		used := q.occupied.Load()
+		n := min(want, q.limit-int(used))
+		if n <= 0 {
+			q.waiting.Store(true)
+			if int(q.occupied.Load()) >= q.limit {
+				return 0
+			}
+			continue
+		}
+		if q.occupied.CompareAndSwap(used, used+int32(n)) {
+			return n
+		}
+	}
+}
+
+// Reservations can fill the queue before any writer publishes a stream.
+// If credit or a deadline rejects the write, there may be no ready job
+// to wake a competing writer. Never wait for a future packet to do so.
+func (q *SendQueue) rollback(slots int) {
+	used := int(q.occupied.Add(-int32(slots)))
+	if used < q.limit && used+slots >= q.limit && q.waiting.Swap(false) {
+		q.mu.Lock()
+		if q.wake != nil {
+			q.wake()
+		}
+		q.mu.Unlock()
+	}
+}
+
+var ErrSendQueueFull = errors.New("QUIC stream send queue is full")
+
+// BufferWrite admits at most one bounded burst. Existing tail room costs
+// no new slot. A standalone FIN can still be submitted at zero credit.
+func (s *Stream) BufferWrite(q *SendQueue, p []byte, fin bool, waited time.Duration) (n int, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	size := int(q.payload.Load()) - wire.VarIntLen(s.id)
+	if size <= 0 {
+		return 0, ErrStreamClosed
+	}
+	// Terminal state wins over queue backpressure, including a second
+	// Write after FIN while all slots are occupied by the first one.
+	if err := s.checkWriteLocked(len(p)); err != nil {
+		return 0, err
+	}
+	queued := len(s.sending)
+	room := 0
+	if queued > 0 {
+		room = max(0, size-len(s.sending[queued-1].Data))
+	}
+	requested := len(p)
+	slots := 0
+	if requested > room {
+		slots = q.reserve(min(16, 1+(requested-room-1)/size))
+		p = p[:min(requested, room+size*slots)]
+		if len(p) == 0 {
+			return 0, ErrSendQueueFull
+		}
+	}
+	off, n, err := s.reserveWriteLocked(len(p), fin && len(p) == requested)
+	if err != nil || (n == 0 && !fin) {
+		if slots > 0 {
+			q.rollback(slots)
+		}
+		return 0, err
+	}
+	needed := 0
+	if n > room {
+		needed = 1 + (n-room-1)/size
+	}
+	if n == 0 && queued == 0 {
+		needed = 1
+	}
+	if needed < slots {
+		q.rollback(slots - needed)
+	} else if needed > slots {
+		q.occupied.Add(1) // standalone FIN
+	}
+
+	data := p[:n]
+	if room > 0 && len(data) > 0 {
+		k := min(room, len(data))
+		s.sending[queued-1].ExtendOwned(data[:k])
+		off += uint64(k)
+		data = data[k:]
+	}
+	if cap(s.sending) < queued+needed {
+		next := acquireFrames(max(queued+needed, 2*queued))
+		copy(next[:queued], s.sending)
+		releaseFrames(s.sending)
+		s.sending = next[:queued]
+	}
+	for range needed {
+		k := min(size, len(data))
+		frame := wire.StreamFrame{StreamID: s.id, Offset: off, Length: true}
+		frame.OwnData(data[:k])
+		s.sending = append(s.sending, frame)
+		off += uint64(k)
+		data = data[k:]
+	}
+	if fin && n == requested {
+		s.sending[len(s.sending)-1].Fin = true
+	}
+	if queued == 0 {
+		q.mu.Lock()
+		if q.wake == nil {
+			// Shutdown won the race with publication.
+			q.mu.Unlock()
+			q.occupied.Add(-int32(needed))
+			for i := range s.sending {
+				s.sending[i].ReleaseData()
+			}
+			releaseFrames(s.sending)
+			s.sending = nil
+			return n, ErrStreamClosed
+		}
+		q.ready = append(q.ready, s)
+		depth := len(q.ready)
+		if q.onQueue != nil {
+			q.onQueue(s.id, depth, waited)
+		}
+		if depth == 1 {
+			if q.timing {
+				q.since = time.Now()
+			}
+			q.wake()
+		}
+		q.mu.Unlock()
+	} else if q.tracing.Load() {
+		q.mu.Lock()
+		if q.onQueue != nil {
+			q.onQueue(s.id, len(q.ready), waited)
+		}
+		q.mu.Unlock()
+	}
+	return n, nil
+}
+
+// Drain transfers ownership of each frame to the engine. A concurrent
+// append either joins this pass under s.mu or schedules the next pass.
+func (q *SendQueue) Drain(emit func(wire.StreamFrame)) (depth int, since time.Time) {
+	q.mu.Lock()
+	work := q.ready
+	if len(work) == 0 {
+		q.mu.Unlock()
+		return 0, time.Time{}
+	}
+	since = q.since
+	q.ready, q.spare = q.spare, nil
+	q.mu.Unlock()
+	for _, s := range work {
+		s.mu.Lock()
+		q.transferred += len(s.sending)
+		for _, f := range s.sending {
+			emit(f)
+		}
+		if s.sendClosed || cap(s.sending) > 32 {
+			releaseFrames(s.sending)
+			s.sending = nil
+		} else {
+			clear(s.sending)
+			s.sending = s.sending[:0]
+		}
+		s.mu.Unlock()
+	}
+	clear(work)
+	q.spare = work[:0]
+	return len(work), since
+}
+
+// Keep descriptor storage lazy even for read-only streams. Recycle the
+// common single-frame and bulk sizes independently of the payload blocks
+// owned by recovery. Larger batches are short lived.
+var singleFrames = sync.Pool{New: func() any { return new([1]wire.StreamFrame) }}
+var bulkFrames = sync.Pool{New: func() any { return new([16]wire.StreamFrame) }}
+
+func acquireFrames(n int) []wire.StreamFrame {
+	switch {
+	case n == 1:
+		return singleFrames.Get().(*[1]wire.StreamFrame)[:]
+	case n <= 16:
+		return bulkFrames.Get().(*[16]wire.StreamFrame)[:]
+	default:
+		return make([]wire.StreamFrame, n)
+	}
+}
+
+func releaseFrames(frames []wire.StreamFrame) {
+	switch cap(frames) {
+	case 1:
+		clear(frames)
+		singleFrames.Put((*[1]wire.StreamFrame)(frames[:1]))
+	case 16:
+		clear(frames)
+		bulkFrames.Put((*[16]wire.StreamFrame)(frames[:16]))
+	}
+}

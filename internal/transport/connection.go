@@ -45,6 +45,10 @@ const (
 // packet's SCID; OriginalDestinationCID retains the DCID from the first Initial.
 type ConnConfig struct {
 	EnablePerformanceStats bool
+	// StreamTrace enables local per-stream timing. The callback can run
+	// concurrently and under protocol locks. It must not block or call back
+	// into LQUIC. StreamSent is reported by managed UDP endpoints only.
+	StreamTrace func(StreamEvent)
 	// AutoTuneReceiveWindow allows sustained consumption to grow receive
 	// windows up to the configured connection and stream buffer budgets.
 	AutoTuneReceiveWindow bool
@@ -124,6 +128,8 @@ var (
 )
 
 type Connection struct {
+	writes                                        streams.SendQueue
+	receiveLockWait                               time.Duration
 	connWindow                                    receiveWindow
 	streamWindows                                 map[uint64]*receiveWindow
 	perf                                          *PerformanceStats
@@ -462,8 +468,9 @@ func (c *Connection) HandleDatagram(datagram []byte) error {
 }
 
 func (c *Connection) HandleDatagramFrom(datagram []byte, path Path, ecn uint8) error {
-	c.mu.Lock()
+	wait := c.lockForStream()
 	defer c.mu.Unlock()
+	c.receiveLockWait = wait
 	return c.handleInputLocked(datagram, path, ecn, false)
 }
 
@@ -471,8 +478,9 @@ func (c *Connection) HandleDatagramFrom(datagram []byte, path Path, ecn uint8) e
 // allows the router to check the original bytes for another peer's reset.
 // The owner runs RunDue before returning to its event loop.
 func (s *Scheduler) Receive(c *Connection, datagram []byte, path Path, ecn uint8) (bool, error) {
-	c.mu.Lock()
+	wait := c.lockForStream()
 	defer c.mu.Unlock()
+	c.receiveLockWait = wait
 	before := c.stats.PacketsReceived
 	err := c.handleInputLocked(datagram, path, ecn, true)
 	return c.stats.PacketsReceived != before, err
@@ -655,9 +663,7 @@ func (c *Connection) OnTimer(now time.Time) error {
 		if now.Sub(start) >= max(timeout, multiplyDuration(c.currentPTO(), 3)) {
 			// RFC 9000 section 10.1 requires silent discard on idle timeout.
 			c.closeErr = ErrIdleTimeout
-			if c.streamManager != nil {
-				c.streamManager.AbortReads()
-			}
+			c.abortStreamsLocked()
 			if c.tls != nil {
 				_ = c.tls.Close()
 			}
@@ -912,11 +918,19 @@ func (c *Connection) handleFrameLocked(level tlsquic.EncryptionLevel, space int,
 		if level == tlsquic.LevelEarly {
 			st.MarkEarlyData()
 		}
+		var receivedAt time.Time
+		if c.cfg.StreamTrace != nil {
+			receivedAt = time.Now()
+		}
 		if err := st.Receive(x.Offset, x.Data, x.Fin); err != nil {
 			if errors.Is(err, streams.ErrStreamReset) {
 				return nil
 			}
 			return err
+		}
+		if c.cfg.StreamTrace != nil {
+			c.cfg.StreamTrace(StreamEvent{Kind: StreamReceived, Conn: c, StreamID: x.StreamID, At: receivedAt, LockWait: c.receiveLockWait})
+			c.receiveLockWait = 0 // charge once per UDP input
 		}
 		// Receiving bytes does not return credit until the application
 		// consumes them. A canceled read discards incoming bytes immediately.
@@ -1450,6 +1464,11 @@ func (c *Connection) sendEarlyRequestsLocked() error {
 func (c *Connection) flushLocked() error {
 	c.more = false
 	c.pacingDue = time.Time{}
+	if c.writes.Enabled() {
+		c.drainWritesLocked()
+		c.writes.UpdatePayload(c.streamPayloadBase())
+		defer func() { c.writes.SetPending(len(c.pending)) }()
+	}
 	if !c.driving && len(c.pending) > 0 {
 		c.wakeLocked()
 	}
@@ -1766,9 +1785,12 @@ func (c *Connection) sendOnRouteLocked(level tlsquic.EncryptionLevel, frames []w
 		}
 		c.wakeLocked()
 	}
-	c.out = append(c.out, OutboundDatagram{Path: path, Data: packet, ECN: uint8(mark)})
+	c.out = append(c.out, OutboundDatagram{Path: path, Data: packet, ECN: uint8(mark), closing: c.state == StateClosing})
 	if candidate != nil {
 		candidate.sent += uint64(len(packet))
+	}
+	if c.cfg.StreamTrace != nil {
+		c.tracePacket(&c.out[len(c.out)-1], frames)
 	}
 	c.stats.PacketsSent++
 	if c.perf != nil {
@@ -2063,19 +2085,19 @@ func (c *Connection) localStreamReceiveLimit(id uint64) uint64 {
 	return c.cfg.TransportParameters.InitialMaxStreamDataBidiRemote
 }
 
-// SendStream reserves flow-control credit and emits one protected 1-RTT STREAM
-// packet. If flow control accepts only a prefix, n reports that prefix and the
+// SendStream reserves flow-control credit and submits up to one packet of
+// 1-RTT stream data. If flow control accepts only a prefix, n reports that prefix and the
 // caller may retry the remaining bytes. fin is applied only when all data was
 // accepted.
 func (c *Connection) SendStream(streamID uint64, data []byte, fin bool) (n int, err error) {
-	c.mu.Lock()
+	waited := c.lockForStream()
 	defer c.mu.Unlock()
-	return c.sendStreamLocked(streamID, data, fin)
+	return c.sendStreamLocked(streamID, data, fin, waited)
 }
 
 const maxPending = 128
 
-func (c *Connection) sendStreamLocked(streamID uint64, data []byte, fin bool) (n int, err error) {
+func (c *Connection) sendStreamLocked(streamID uint64, data []byte, fin bool, waited time.Duration) (n int, err error) {
 	if c.state != StateEstablished {
 		return 0, errors.New("transport: 1-RTT application data is not available")
 	}
@@ -2088,13 +2110,23 @@ func (c *Connection) sendStreamLocked(streamID uint64, data []byte, fin bool) (n
 	}
 	// Submitted requests own the send half through FIN, including periods
 	// when a smaller 1-RTT window is blocking the remainder of a replay.
-	if c.cfg.Role == Client && streamID%4 == 0 && streamID/4 < uint64(c.earlyCount) {
+	if c.earlySubmission(streamID) {
 		return 0, streams.ErrStreamClosed
 	}
 	requestedLen := len(data)
 	// Reserve the longest legal DCID and packet number for migration.
 	if size := c.streamPayload(streamID); len(data) > size {
 		data = data[:size]
+	}
+	if c.writes.Enabled() {
+		n, err := c.bufferLocked(st, data, fin && len(data) == requestedLen, waited)
+		if err == nil && n < len(data) {
+			// A nonblocking caller need not retry the unsent suffix.
+			if c.notifyBlockedLocked(streamID) && c.perf != nil {
+				c.perf.FlowBlocked++
+			}
+		}
+		return n, err
 	}
 	if len(data) > 0 && len(c.pending) >= maxPending {
 		if c.perf != nil {
@@ -2116,22 +2148,16 @@ func (c *Connection) sendStreamLocked(streamID uint64, data []byte, fin bool) (n
 	if n == 0 && !sendFin {
 		return 0, err
 	}
+	if trace := c.cfg.StreamTrace; trace != nil {
+		defer func() {
+			trace(StreamEvent{Kind: StreamQueued, Conn: c, StreamID: streamID, At: time.Now(), LockWait: waited})
+		}()
+	}
 	// A newly queued FIN still needs delivery confirmation. Its ACK or a
 	// later reset will perform the terminal stream check.
-	if n == 0 && sendFin {
-		for i := len(c.pending) - 1; i >= 0; i-- {
-			prev, ok := c.pending[i].frame.(wire.StreamFrame)
-			if !ok || prev.StreamID != streamID {
-				continue
-			}
-			if c.pending[i].level == tlsquic.LevelApplication && !prev.Fin && prev.Offset+uint64(len(prev.Data)) == off {
-				prev.Fin = true
-				c.pending[i].frame = prev
-				c.wakeLocked()
-				return n, err
-			}
-			break
-		}
+	if n == 0 && sendFin && c.mergeFINLocked(streamID, off) {
+		c.wakeLocked()
+		return n, err
 	}
 	if n > 0 && len(c.pending) > 0 {
 		tail := &c.pending[len(c.pending)-1]
@@ -2184,9 +2210,7 @@ func (c *Connection) Close(err error) {
 		return
 	}
 	c.closeErr = err
-	if c.streamManager != nil {
-		c.streamManager.AbortReads()
-	}
+	c.abortStreamsLocked()
 	c.state = StateClosed
 	c.closeOnce.Do(func() { close(c.closed) })
 	c.signalActivityLocked()
@@ -2325,33 +2349,70 @@ func (s *Stream) AfterAbort(f func()) func() { return s.inner.AfterAbort(f) }
 func (s *Stream) ReadAborted() <-chan struct{} { return s.inner.ReadAborted() }
 
 // Write implements io.Writer. SendStream remains the single-packet API.
-func (s *Stream) Write(p []byte) (int, error) {
-	total := 0
-	for len(p) > 0 {
-		s.conn.mu.Lock()
-		var n int
-		var err error
-		// Bound lock ownership while amortizing admission over consecutive
-		// packet-sized pieces of a large Write.
-		for i := 0; i < 16 && n < len(p); i++ {
-			part := p[n:]
-			// Use spare space in the last queued STREAM for the start of
-			// a following Write. sendStreamLocked rechecks offset, FIN,
-			// encryption level and flow credit before combining any bytes.
-			if i == 0 && len(part) > 1024 && len(s.conn.pending) > 0 {
-				last := s.conn.pending[len(s.conn.pending)-1]
-				if prev, ok := last.frame.(wire.StreamFrame); ok && prev.StreamID == s.ID() && !prev.Fin && last.level == tlsquic.LevelApplication {
-					if room := s.conn.streamPayload(s.ID()) - len(prev.Data); room > 0 && room < len(part) {
-						part = part[:room]
-					}
+func (s *Stream) Write(p []byte) (int, error) { return s.write(p, false) }
+
+// WriteFinal writes p and submits FIN with its last byte. A short write
+// returns an error and leaves FIN unsubmitted. An empty p acts like Close.
+func (s *Stream) WriteFinal(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, s.Close()
+	}
+	return s.write(p, true)
+}
+
+func (s *Stream) writeDirectLocked(p []byte, final bool, waited time.Duration) (n int, err error) {
+	// Bound lock ownership while amortizing admission over consecutive
+	// packet-sized pieces of a large Write.
+	for i := 0; i < 16 && n < len(p); i++ {
+		part := p[n:]
+		// Use spare space in the last queued STREAM for the start of
+		// a following Write. sendStreamLocked rechecks offset, FIN,
+		// encryption level and flow credit before combining any bytes.
+		if i == 0 && len(part) > 1024 && len(s.conn.pending) > 0 {
+			last := s.conn.pending[len(s.conn.pending)-1]
+			if prev, ok := last.frame.(wire.StreamFrame); ok && prev.StreamID == s.ID() && !prev.Fin && last.level == tlsquic.LevelApplication {
+				if room := s.conn.streamPayload(s.ID()) - len(prev.Data); room > 0 && room < len(part) {
+					part = part[:room]
 				}
 			}
-			k, e := s.conn.sendStreamLocked(s.ID(), part, false)
-			n += k
-			if e != nil || k == 0 {
-				err = e
-				break
+		}
+		k, e := s.conn.sendStreamLocked(s.ID(), part, final && n+len(part) == len(p), waited)
+		waited = 0
+		n += k
+		if e != nil || k == 0 {
+			err = e
+			break
+		}
+	}
+	return n, err
+}
+
+func (s *Stream) write(p []byte, final bool) (int, error) {
+	if len(p) > 0 && s.conn.earlySubmission(s.ID()) {
+		return 0, streams.ErrStreamClosed
+	}
+	total := 0
+	var waited time.Duration
+	for len(p) > 0 {
+		if s.conn.writes.Enabled() {
+			n, err := s.inner.BufferWrite(&s.conn.writes, p, final, waited)
+			if err != streams.ErrWouldBlock && err != streams.ErrSendQueueFull {
+				total += n
+				if err != nil {
+					return total, err
+				}
+				p = p[n:]
+				waited = 0
+				continue
 			}
+		}
+		waited += s.conn.lockForStream()
+		var n int
+		var err error
+		if s.conn.writes.Enabled() {
+			n, err = s.conn.bufferLocked(s.inner, p, final, waited)
+		} else {
+			n, err = s.writeDirectLocked(p, final, waited)
 		}
 		var wait chan struct{}
 		if n == 0 && errors.Is(err, streams.ErrWouldBlock) {
@@ -2367,6 +2428,7 @@ func (s *Stream) Write(p []byte) (int, error) {
 			return total, err
 		}
 		if n != 0 {
+			waited = 0
 			continue
 		}
 		changed, at, deadlineErr := s.inner.WriteWait()
@@ -2402,6 +2464,10 @@ func (s *Stream) Write(p []byte) (int, error) {
 
 // Close ends the stream's sending direction with FIN.
 func (s *Stream) Close() error {
+	if s.conn.writes.Enabled() && !s.conn.earlySubmission(s.ID()) {
+		_, err := s.inner.BufferWrite(&s.conn.writes, nil, true, 0)
+		return err
+	}
 	_, err := s.conn.SendStream(s.inner.ID(), nil, true)
 	return err
 }
@@ -2643,7 +2709,7 @@ func (s *Stream) TryWrite(p []byte) (int, error) {
 		return 0, nil
 	}
 	defer s.conn.mu.Unlock()
-	n, err := s.conn.sendStreamLocked(s.ID(), p, false)
+	n, err := s.conn.sendStreamLocked(s.ID(), p, false, 0)
 	if errors.Is(err, streams.ErrWouldBlock) {
 		err = nil
 	}

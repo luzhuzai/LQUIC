@@ -231,6 +231,8 @@ func Echo(ctx context.Context, addr, name string, roots *x509.CertPool, body []b
 }
 ```
 
+如果最后一段数据已经就绪，可以用一次 `st.WriteFinal(body)` 写入并结束发送。它和 `Write` 遵守相同的流控与写截止时间，只有全部字节被接受时才提交 FIN。成功后无需再调用 `Close`。
+
 在共享连接上取消单条流时，使用 `st.CancelRead(code)`、`st.CancelWrite(code)`。可用 `ResetCode()` 和 `StopCode()` 查询对端的应用错误码。
 
 </details>
@@ -265,6 +267,7 @@ func Echo(ctx context.Context, addr, name string, roots *x509.CertPool, body []b
 - **流调度**　`lquic.SetStreamPriority(st, urgency, incremental)` 接受 0 到 7 的紧急度，0 最高。同级增量流轮转发送。
 - **连接迁移与路由**　使用 `cl.Migrate(ctx, nil)` 切换本地端口，`cl.MigrateToPreferredAddress(ctx)` 切换到服务端首选地址，`conn.RotateConnectionID()` 轮换连接 ID。服务端可以通过 `ConnectionIDGenerator` 接入 [routingcid](routingcid)，通过 `RequireAddressValidation` 开启 Retry。参见[地址验证与连接 ID 测试](client/cid_integration_test.go)。
 - **HTTP/3 限制**　`MaxConcurrentRequests` 限制跨连接的在途请求数，`ReadHeaderTimeout` 限制接收请求头的时间。用 `http3.DefaultQPACKConfig()` 取得默认配置，再修改动态表容量或 `NeverIndex` 字段。
+- **逐请求追踪**　可选的 `QUICConfig.StreamTrace` 记录流创建、数据入队、UDP 写成功、接收 STREAM 帧、HTTP/3 处理完成和 pacing 阻塞。回调可能并发执行或持有协议锁，须快速返回，避免调用连接或流方法。[独立延迟实验](experiments/latency/README.md) 带有高精度定时、T0 至 T9 分段统计与逐请求 CSV。正式验收继续使用[原有基准](benchmarks/README.md)。
 - **观测**　[`conn.Stats()`](internal/transport/stats.go) 提供 RTT、拥塞窗口、收发字节、判丢包数、PTO 和 MTU 探测统计。`EnablePerformanceStats` 可增加队列计数和等待时间直方图。用 `tr.ConnectionStats("127.0.0.1:4433")` 查询池中连接的状态，用 [`srv.Stats()`](http3/shutdown.go) 查询 HTTP/3 在途请求数、峰值和拒绝次数。
 
 ### 会话恢复与 0-RTT

@@ -75,12 +75,14 @@ func (h *DurationHistogram) record(d time.Duration) {
 }
 
 // PerformanceStats is collected only when enabled at connection creation.
-// Wait counts reflect actual blocking or unsuccessful admission attempts.
+// StreamLockWait includes uncontended acquisitions for opening, writing and
+// receiving. ReadyHigh counts distinct streams in a managed ready batch.
+// QueueHigh counts pending frames, including control frames.
 // QueueDelay measures the first pending application frame until composition.
 type PerformanceStats struct {
-	StreamCreditWait                                                               DurationHistogram
+	StreamLockWait, StreamCreditWait                                               DurationHistogram
 	QueueDelay, AlarmDelay, WriteWait, ReadWait, SocketWrite                       DurationHistogram
-	QueueHigh, MaxOutputBatch                                                      int
+	ReadyHigh, QueueHigh, MaxOutputBatch                                           int
 	QueueFull, FlowBlocked, CongestionBlocked, PacingBlocked, AmplificationBlocked uint64
 	Frames, ACKOnly, EmptyFIN, StreamBytes, RetransmitQueuedBytes                  uint64
 }

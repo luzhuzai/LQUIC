@@ -36,7 +36,10 @@ func (f *StreamFrame) ExtendOwned(b []byte) {
 		f.Data = append(f.Data, b...)
 		return
 	}
-	dst, pooled := streamStorage(n)
+	// Once a tiny write is followed by another, leave room for more.
+	// Avoid copying the entire prefix for every small append.
+	dst, pooled := streamStorage(max(512, n))
+	dst = dst[:n]
 	copy(dst, f.Data)
 	copy(dst[len(f.Data):], b)
 	f.ReleaseData()

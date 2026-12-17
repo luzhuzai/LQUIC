@@ -68,11 +68,9 @@ func (c *Connection) initiateCloseLocked(frame wire.ConnectionCloseFrame, err er
 	frame.Reason = safeCloseReason(frame.Reason, c.cfg.MaxDatagramSize/2)
 	c.closeErr = err
 	c.state = StateClosing
+	c.abortStreamsLocked()
 	if c.closed != nil {
 		c.closeOnce.Do(func() { close(c.closed) })
-	}
-	if c.streamManager != nil {
-		c.streamManager.AbortReads()
 	}
 	c.closeFrame = &frame
 	c.closeLevel = level
@@ -160,11 +158,9 @@ func (c *Connection) enterDrainingLocked(now time.Time) {
 	}
 	wasClosing := c.state == StateClosing
 	c.state = StateDraining
+	c.abortStreamsLocked()
 	if c.closed != nil {
 		c.closeOnce.Do(func() { close(c.closed) })
-	}
-	if c.streamManager != nil {
-		c.streamManager.AbortReads()
 	}
 	c.closeFrame = nil
 	c.pending = nil
@@ -201,4 +197,16 @@ func multiplyDuration(d time.Duration, n int64) time.Duration {
 		return time.Duration(1<<63 - 1)
 	}
 	return d * time.Duration(n)
+}
+
+// Stop admission before Done closes or a stream abort callback can start.
+// Discard staged data without adding it to pending during teardown.
+func (c *Connection) abortStreamsLocked() {
+	if c.writes.Enabled() {
+		c.writes.Stop()
+		c.writes.Drain(func(f wire.StreamFrame) { f.ReleaseData() })
+	}
+	if c.streamManager != nil {
+		c.streamManager.AbortReads()
+	}
 }

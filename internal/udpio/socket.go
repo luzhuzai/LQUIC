@@ -7,6 +7,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"syscall"
 )
 
 // Socket wraps a UDP connection. It must remain with the same connection for
@@ -14,6 +15,7 @@ import (
 // Concurrent writes are safe. Use a single reader.
 type Socket struct {
 	rx        receiver
+	raw       syscall.RawConn
 	noVector  atomic.Bool
 	Discovery bool
 	*net.UDPConn
@@ -86,8 +88,8 @@ func (s *Socket) ReadFromUDP(dst []byte) (int, *net.UDPAddr, uint8, error) {
 	}
 	buf := dst
 	if s.gro && len(dst) < 65535 {
-		// Keep the GRO fallback off every blocked reader's stack. Only
-		// one reader owns the socket, and pending segments are copied.
+		// Keep one private receive buffer so pending GRO segments can
+		// borrow it until consumed, even when dst belongs to the caller.
 		if s.scratch == nil {
 			s.scratch = make([]byte, 65535)
 		}
@@ -98,7 +100,13 @@ func (s *Socket) ReadFromUDP(dst []byte) (int, *net.UDPAddr, uint8, error) {
 		return 0, addr, 0, err
 	}
 	if seg > 0 && n > seg {
-		s.pending = append(s.pending[:0], buf[seg:n]...)
+		if s.scratch == nil {
+			s.scratch = make([]byte, 65535)
+		}
+		s.pending = s.scratch[seg:n]
+		if &buf[0] != &s.scratch[0] {
+			copy(s.pending, buf[seg:n])
+		}
 		s.pendingAddr, s.pendingMark, s.segment = addr, mark, seg
 		n = seg
 	}
@@ -124,12 +132,19 @@ func (s *Socket) nextSegment(dst []byte) (int, *net.UDPAddr, uint8, error) {
 // WriteToUDP sends one datagram. Pass nil as the destination on a connected
 // socket. QUIC senders may originate ECT(0) or ECT(1), never CE.
 func (s *Socket) WriteToUDP(payload []byte, addr *net.UDPAddr, ecn uint8) (int, error) {
+	return s.writeToUDP(payload, addr, ecn, false)
+}
+
+func (s *Socket) writeToUDP(payload []byte, addr *net.UDPAddr, ecn uint8, try bool) (int, error) {
 	if len(payload) > 0 && ecn != 0 && ecn < 3 && s.CanECN() {
-		n, err := s.writeMsg(payload, addr, ecn, 0)
+		n, err := s.writeMsg(payload, addr, ecn, 0, try)
 		if n > 0 || err == nil || !unsupported(err) {
 			return n, err
 		}
 		s.ecn.Store(false)
+	}
+	if try && s.raw != nil {
+		return s.writeMsg(payload, addr, 0, 0, true)
 	}
 	if addr == nil {
 		return s.UDPConn.Write(payload)
@@ -140,12 +155,23 @@ func (s *Socket) WriteToUDP(payload []byte, addr *net.UDPAddr, ecn uint8) (int, 
 // WriteBatch preserves input order, the destination, and ECN marking. The
 // result counts complete datagrams so a caller can retry an unsent tail.
 func (s *Socket) WriteBatch(packets [][]byte, addr *net.UDPAddr, ecn uint8) (int, error) {
+	return s.WriteBatchObserved(packets, addr, ecn, false, nil)
+}
+
+// WriteBatchObserved calls sent(start, end) for each successful syscall.
+// With try set, a Unix socket can return EAGAIN and the exact prefix sent.
+// The caller transfers only the unsent tail to its asynchronous writer.
+func (s *Socket) WriteBatchObserved(packets [][]byte, addr *net.UDPAddr, ecn uint8, try bool, sent func(int, int)) (int, error) {
 	if !s.CanECN() || ecn >= 3 {
 		ecn = 0
 	}
 	for done := 0; done < len(packets); {
 		tail := packets[done:]
-		if n, err := s.writeVector(tail, addr, ecn); err != nil {
+		n, err := s.writeVector(tail, addr, ecn, try)
+		if n > 0 && sent != nil {
+			sent(done, done+n)
+		}
+		if err != nil {
 			return done + n, err
 		} else if n > 0 {
 			done += n
@@ -159,9 +185,12 @@ func (s *Socket) WriteBatch(packets [][]byte, addr *net.UDPAddr, ecn uint8) (int
 				for _, packet := range tail[:count] {
 					buf = append(buf, packet...)
 				}
-				n, err := s.writeMsg(buf, addr, ecn, uint16(len(tail[0])))
+				n, err := s.writeMsg(buf, addr, ecn, uint16(len(tail[0])), try)
 				buffers.Put(scratch)
 				if err == nil && n == size {
+					if sent != nil {
+						sent(done, done+count)
+					}
 					done += count
 					continue
 				}
@@ -174,12 +203,15 @@ func (s *Socket) WriteBatch(packets [][]byte, addr *net.UDPAddr, ecn uint8) (int
 				s.gso.Store(false)
 			}
 		}
-		n, err := s.WriteToUDP(tail[0], addr, ecn)
+		n, err = s.writeToUDP(tail[0], addr, ecn, try)
 		if err != nil {
 			return done, err
 		}
 		if n != len(tail[0]) {
 			return done, io.ErrShortWrite
+		}
+		if sent != nil {
+			sent(done, done+1)
 		}
 		done++
 	}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"syscall"
 	"time"
 
 	"github.com/luzhuzai/LQUIC/internal/transport"
@@ -128,48 +127,28 @@ func (c *Client) migrateTo(ctx context.Context, local, remote *net.UDPAddr) erro
 
 // One reader per live path. Serializing queue drain with writes preserves
 // packet order even during the overlap between old and new sockets.
-func (c *Client) flush(conn *transport.Connection) error {
+func (c *Client) flush(conn *transport.Connection) {
 	c.writer.Lock()
 	defer c.writer.Unlock()
-	packets := conn.DrainPathDatagrams()
-	defer transport.ReleaseBatch(conn, packets)
-	return c.writeBatch(conn, packets)
+	batch := c.sender.Submit(conn, writeRoute{c}, conn.DrainPathDatagrams())
+	transport.ReleaseBatch(conn, batch)
+	c.sender.Stop()
 }
 
-func (c *Client) writeBatch(conn *transport.Connection, packets []transport.OutboundDatagram) error {
-	for len(packets) > 0 {
-		path, ecn := packets[0].Path, packets[0].ECN
-		var storage [32][]byte
-		group := storage[:1]
-		group[0] = packets[0].Data
-		for i := 1; i < len(packets) && packets[i].Path == path && packets[i].ECN == ecn; i++ {
-			group = append(group, packets[i].Data)
-		}
-		c.mu.Lock()
-		socket := c.sockets[path]
-		c.mu.Unlock()
-		if socket != nil {
-			var start time.Time
-			if conn.PerformanceEnabled() {
-				start = time.Now()
-			}
-			done, err := socket.WriteBatch(group, nil, ecn)
-			if !start.IsZero() {
-				conn.RecordSocketWrite(time.Since(start))
-			}
-			if err != nil {
-				if errors.Is(err, syscall.EMSGSIZE) && done < len(group) && conn.PacketTooLarge(path, len(group[done])) {
-					packets = packets[done+1:]
-					continue
-				}
-				if !retireBrokenSocket(conn, path) {
-					return fmt.Errorf("lquic client: UDP write: %w", err)
-				}
-			}
-		}
-		packets = packets[len(group):]
+type writeRoute struct{ *Client }
+
+func (r writeRoute) Destination(path transport.Path) (*udpio.Socket, *net.UDPAddr, error) {
+	r.mu.Lock()
+	socket := r.sockets[path]
+	r.mu.Unlock()
+	return socket, nil, nil
+}
+
+func (writeRoute) WriteError(conn *transport.Connection, path transport.Path, err error) error {
+	if retireBrokenSocket(conn, path) {
+		return nil
 	}
-	return nil
+	return fmt.Errorf("lquic client: UDP write: %w", err)
 }
 
 type udpInput struct {
@@ -259,14 +238,13 @@ func (c *Client) drive(ctx context.Context, conn *transport.Connection) {
 			}
 		}
 		c.writer.Lock()
-		batch := conn.DrainPathDatagrams()
-		err := c.writeBatch(conn, batch)
-		state, mp := sched.Finish(conn, batch)
-		c.writer.Unlock()
-		if err != nil {
-			conn.Close(err)
+		if ctx.Err() != nil {
+			c.writer.Unlock()
 			return
 		}
+		batch := c.sender.Submit(conn, writeRoute{c}, conn.DrainPathDatagrams())
+		state, mp := sched.Finish(conn, batch)
+		c.writer.Unlock()
 		if state == transport.StateClosed {
 			return
 		}

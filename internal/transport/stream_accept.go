@@ -158,7 +158,7 @@ func (c *Connection) openStreamSync(ctx context.Context, uni bool) (*Stream, err
 	if uni {
 		i = 1
 	}
-	c.mu.Lock()
+	wait := c.lockForStream()
 	defer c.mu.Unlock()
 	for {
 		if err := ctx.Err(); err != nil {
@@ -168,6 +168,9 @@ func (c *Connection) openStreamSync(ctx context.Context, uni bool) (*Stream, err
 		id, err := c.openStreamLocked(uni)
 		if err == nil {
 			st, _ := c.streamManager.Get(id)
+			if trace := c.cfg.StreamTrace; trace != nil {
+				trace(StreamEvent{Kind: StreamOpened, Conn: c, StreamID: id, Context: ctx, At: time.Now(), LockWait: wait})
+			}
 			return &Stream{conn: c, inner: st}, nil
 		}
 		if !errors.Is(err, ErrPeerStreamLimit) {
@@ -190,7 +193,7 @@ func (c *Connection) openStreamSync(ctx context.Context, uni bool) (*Stream, err
 		case <-c.closed:
 		case <-w.ready:
 		}
-		c.mu.Lock()
+		wait += c.lockForStream()
 		if c.perf != nil {
 			c.perf.StreamCreditWait.record(time.Since(start))
 		}

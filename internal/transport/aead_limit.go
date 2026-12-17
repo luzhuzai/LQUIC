@@ -50,9 +50,7 @@ func (c *Connection) failedOpenLocked(keys *packetprotection.Keys) error {
 // At the hard limit even an encrypted CONNECTION_CLOSE is unsafe.
 func (c *Connection) exhaustAEADLocked() error {
 	c.closeErr = ErrAEADLimit
-	if c.streamManager != nil {
-		c.streamManager.AbortReads()
-	}
+	c.abortStreamsLocked()
 	if c.tls != nil {
 		_ = c.tls.Close()
 	}

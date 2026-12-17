@@ -15,8 +15,8 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
-// responseWriter streams response frames directly and snapshots the header
-// map at commit time. Trailer values are collected when the handler returns.
+// responseWriter snapshots headers at commit time. A complete short write
+// can wait for finish to include FIN. Flush and streaming writes stay live.
 type responseWriter struct {
 	neverIndex        neverIndexSet
 	peer              *peerControlState
@@ -24,6 +24,7 @@ type responseWriter struct {
 	req               *http.Request
 	header            http.Header
 	trailers          http.Header
+	pending           *frameBuffer
 	status            int
 	expected, written int64
 	err               error
@@ -106,10 +107,10 @@ func tunnelHeaders(h http.Header) http.Header {
 }
 
 func (w *responseWriter) WriteHeader(status int) {
-	w.writeHeader(status, nil)
+	w.writeHeader(status, nil, false)
 }
 
-func (w *responseWriter) writeHeader(status int, first []byte) {
+func (w *responseWriter) writeHeader(status int, first []byte, finishing bool) {
 	if w.err = w.writeDeadline.err(w.err); w.err != nil {
 		return
 	}
@@ -134,7 +135,8 @@ func (w *responseWriter) writeHeader(status int, first []byte) {
 		return
 	}
 	h := w.header
-	if !trailersAllowed(status) || isTunnel(w.req, status) || !canEncodeDirectly(h) {
+	direct := trailersAllowed(status) && !isTunnel(w.req, status) && canEncodeDirectly(h)
+	if !direct {
 		h = responseSnapshot(h)
 	}
 	if w.err = checkCapsuleHeaders(w.req, h, status); w.err != nil {
@@ -162,26 +164,55 @@ func (w *responseWriter) writeHeader(status int, first []byte) {
 			return
 		}
 	}
-	if len(first) > 0 && len(first) <= 1024 && status == http.StatusOK && w.req.Method != http.MethodHead && w.req.Method != http.MethodConnect && (w.expected < 0 || int64(len(first)) <= w.expected) {
-		block, err := w.peer.encodeResponse(w.stream, h, status, w.neverIndex)
-		if err != nil {
-			w.err = err
-			return
-		}
-		w.err = writeResponseStart(w.stream, block, first)
-		if w.err == nil {
-			w.written = int64(len(first))
-		}
+	if (!finishing && len(first) == 0) || len(first) > maxInlineBody || status != http.StatusOK ||
+		w.req.Method == http.MethodHead || w.req.Method == http.MethodConnect ||
+		(w.expected >= 0 && int64(len(first)) > w.expected) {
+		w.err = w.peer.writeMarkedResponse(w.stream, h, status, w.neverIndex)
 		return
 	}
-	w.err = w.peer.writeMarkedResponse(w.stream, h, status, w.neverIndex)
+	block, err := w.peer.encodeResponse(w.stream, h, status, w.neverIndex)
+	if err != nil {
+		w.err = err
+		return
+	}
+	// Content-Length alone does not preclude a late TrailerPrefix
+	// field. Wait for the handler to return before committing FIN.
+	complete := int64(len(first)) == w.expected || finishing && w.expected < 0
+	if direct && complete && w.expect == nil && !w.push && len(block)+len(first) <= maxInlineMessage {
+		var payload []byte
+		w.pending, payload = prepareMessage(block, len(first))
+		copy(payload, first)
+	} else if len(first) == 0 {
+		w.err = writeFrame(w.stream, frameHeaders, block)
+	} else {
+		w.err = writeResponseStart(w.stream, block, first)
+	}
+	if w.err == nil {
+		w.written = int64(len(first))
+	}
+}
+
+func (w *responseWriter) flushPending(final bool) error {
+	if err := w.writeDeadline.err(w.err); err != nil {
+		return err
+	}
+	if b := w.pending; b != nil {
+		if final {
+			_, w.err = w.stream.WriteFinal(b.data[:b.n])
+		} else {
+			w.err = writeAllHTTP3(w.stream, b.data[:b.n])
+		}
+		inlineFrames.Put(b)
+		w.pending = nil
+	}
+	return w.writeDeadline.err(w.err)
 }
 
 func (w *responseWriter) FlushError() error {
 	if w.status == 0 {
 		w.WriteHeader(http.StatusOK)
 	}
-	return w.writeDeadline.err(w.err)
+	return w.flushPending(false)
 }
 func (w *responseWriter) Flush() { _ = w.FlushError() }
 
@@ -193,7 +224,7 @@ func (w *responseWriter) Write(data []byte) (int, error) {
 		if _, ok := w.header["Content-Type"]; !ok && w.header.Get("Content-Encoding") == "" && len(data) > 0 && w.req.Method != http.MethodConnect {
 			w.header.Set("Content-Type", http.DetectContentType(data))
 		}
-		w.writeHeader(http.StatusOK, data)
+		w.writeHeader(http.StatusOK, data, false)
 		if w.written > 0 {
 			return len(data), nil
 		}
@@ -222,7 +253,10 @@ func (w *responseWriter) Write(data []byte) (int, error) {
 }
 
 func (w *responseWriter) finish() error {
-	if err := w.FlushError(); err != nil {
+	if w.status == 0 {
+		w.writeHeader(http.StatusOK, nil, true)
+	}
+	if err := w.writeDeadline.err(w.err); err != nil {
 		return err
 	}
 	if w.req.Method != http.MethodHead && bodyAllowed(w.status) && w.expected >= 0 && w.expected != w.written {
@@ -245,6 +279,12 @@ func (w *responseWriter) finish() error {
 		key := http.CanonicalHeaderKey(name)
 		if _, declared := w.trailers[key]; declared {
 			w.trailers[key] = append(w.trailers[key], values...)
+		}
+	}
+	if w.pending != nil {
+		final := len(w.trailers) == 0
+		if err := w.flushPending(final); err != nil || final {
+			return err
 		}
 	}
 	if err := w.peer.writeTrailers(w.stream, w.trailers); err != nil {
@@ -273,6 +313,9 @@ func (s *Server) runHandler(stream *transport.Stream, req *http.Request, peer *p
 		_ = w.SetWriteDeadline(time.Now().Add(s.WriteTimeout))
 	}
 	defer func() {
+		if w.pending != nil {
+			inlineFrames.Put(w.pending)
+		}
 		if recover() != nil {
 			_ = stream.CancelWrite(errInternal)
 		}
@@ -283,6 +326,7 @@ func (s *Server) runHandler(stream *transport.Stream, req *http.Request, peer *p
 	}
 	if w.prepareContinue(req) {
 		handler.ServeHTTP(w, req.WithContext(ctx))
+		transport.TraceHandlerDone(stream)
 	}
 	if err := w.finish(); err != nil {
 		_ = stream.CancelWrite(errInternal)

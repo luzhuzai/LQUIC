@@ -4,7 +4,7 @@ import "github.com/luzhuzai/LQUIC/internal/wire"
 
 // A partial write can exhaust both limits in a single operation. Advertise
 // each once per limit so retrying a blocked Write does not flood the peer.
-func (c *Connection) notifyBlockedLocked(id uint64) {
+func (c *Connection) notifyBlockedLocked(id uint64) bool {
 	conn, stream, reportConn, reportStream := c.streamManager.NewlyBlocked(id)
 	if reportConn {
 		c.queueAppLocked(wire.DataBlockedFrame{Limit: conn})
@@ -12,6 +12,7 @@ func (c *Connection) notifyBlockedLocked(id uint64) {
 	if reportStream {
 		c.queueAppLocked(wire.StreamDataBlockedFrame{StreamID: id, Limit: stream})
 	}
+	return reportConn || reportStream
 }
 
 // A lost copy or a queued probe can outlive the stream state that caused

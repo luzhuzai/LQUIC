@@ -34,23 +34,6 @@ func (s *Server) resetIndex(token []byte) [16]byte {
 	return [16]byte(sum[:16])
 }
 
-func (s *Server) indexPeerToken(token []byte, primary string, active bool) {
-	key := s.resetIndex(token)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if active {
-		if s.resetRoutes[key] == nil {
-			s.resetRoutes[key] = make(map[string]struct{})
-		}
-		s.resetRoutes[key][primary] = struct{}{}
-	} else {
-		delete(s.resetRoutes[key], primary)
-		if len(s.resetRoutes[key]) == 0 {
-			delete(s.resetRoutes, key)
-		}
-	}
-}
-
 // A stateless reset uses a random prefix, so CID routing alone cannot find
 // the connection. Only a token in use on this source address can match.
 func (s *Server) detectResetOn(udp *net.UDPConn, data []byte, addr *net.UDPAddr) bool {
@@ -59,16 +42,30 @@ func (s *Server) detectResetOn(udp *net.UDPConn, data []byte, addr *net.UDPAddr)
 	}
 	key := s.resetIndex(data[len(data)-16:])
 	s.mu.Lock()
-	var matches []peerConn
-	for primary := range s.resetRoutes[key] {
-		if entry, ok := s.active[primary]; ok && entry.conn != nil {
-			matches = append(matches, entry)
+	owners, ok := s.resetRoutes[key]
+	if !ok {
+		s.mu.Unlock()
+		return false
+	}
+	// The transport can call back into the routing table. Snapshot the
+	// candidates under the server lock, then validate tokens without it.
+	var matches []*transport.Connection
+	add := func(p *peerState) {
+		if entry := s.active[p.primary]; entry.peerState == p && entry.conn != nil {
+			matches = append(matches, entry.conn)
+		}
+	}
+	if owners.single != nil {
+		add(owners.single)
+	} else {
+		for p := range owners.shared {
+			add(p)
 		}
 	}
 	s.mu.Unlock()
 	path := transport.Path{Local: localEndpoint(udp), Remote: addrPort(addr)}
-	for _, entry := range matches {
-		if entry.conn.HandleStatelessResetFrom(data, path) {
+	for _, conn := range matches {
+		if conn.HandleStatelessResetFrom(data, path) {
 			return true
 		}
 	}

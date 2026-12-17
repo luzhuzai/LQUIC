@@ -1,0 +1,101 @@
+package transport
+
+import (
+	"time"
+
+	"github.com/luzhuzai/LQUIC/internal/streams"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
+)
+
+// Managed endpoints have a single scheduling owner. Caller-driven packet
+// loops continue to submit directly to pending, including before Attach.
+func (c *Connection) enableWritesLocked() {
+	s := c.scheduler
+	if s == nil || c.writes.Enabled() || c.state != StateEstablished || c.keysWrite[tlsquic.LevelApplication] == nil {
+		return
+	}
+	var onQueue func(uint64, int, time.Duration)
+	if trace := c.cfg.StreamTrace; trace != nil {
+		onQueue = func(id uint64, depth int, waited time.Duration) {
+			trace(StreamEvent{Kind: StreamQueued, Conn: c, StreamID: id, At: time.Now(), ReadyDepth: depth, LockWait: waited})
+		}
+	}
+	c.writes.SetPending(len(c.pending))
+	c.writes.Start(maxPending, c.streamPayloadBase(), c.perf != nil, func() { s.wakeJob(&c.job) }, onQueue)
+}
+
+// Preserve the connection's single priority scheduler. Only the engine
+// sees pending and handles packetization, path limits, pacing and recovery.
+func (c *Connection) drainWritesLocked() {
+	depth, since := c.writes.Drain(func(f wire.StreamFrame) {
+		if c.state >= StateClosing {
+			f.ReleaseData()
+			return
+		}
+		if f.Fin && len(f.Data) == 0 && c.mergeFINLocked(f.StreamID, f.Offset) {
+			return
+		}
+		c.pending = append(c.pending, queuedFrame{level: tlsquic.LevelApplication, frame: f})
+	})
+	if depth > 0 && c.perf != nil {
+		c.perf.ReadyHigh = max(c.perf.ReadyHigh, depth)
+		c.perf.QueueHigh = max(c.perf.QueueHigh, len(c.pending))
+		if c.queuedAt.IsZero() || since.Before(c.queuedAt) {
+			c.queuedAt = since
+		}
+	}
+}
+
+func (c *Connection) mergeFINLocked(id, off uint64) bool {
+	for i := len(c.pending) - 1; i >= 0; i-- {
+		prev, ok := c.pending[i].frame.(wire.StreamFrame)
+		if !ok || prev.StreamID != id {
+			continue
+		}
+		if c.pending[i].level == tlsquic.LevelApplication && !prev.Fin && prev.Offset+uint64(len(prev.Data)) == off {
+			prev.Fin = true
+			c.pending[i].frame = prev
+			return true
+		}
+		break
+	}
+	return false
+}
+
+// Retry under the engine lock before subscribing to activity. Credit may
+// already have arrived since the optimistic attempt.
+func (c *Connection) bufferLocked(st *streams.Stream, p []byte, final bool, waited time.Duration) (int, error) {
+	n, err := st.BufferWrite(&c.writes, p, final, waited)
+	switch err {
+	case streams.ErrSendQueueFull:
+		if c.perf != nil {
+			c.perf.QueueFull++
+		}
+		return 0, streams.ErrWouldBlock
+	case streams.ErrWouldBlock:
+		if c.perf != nil {
+			c.perf.FlowBlocked++
+		}
+		c.notifyBlockedLocked(st.ID())
+	}
+	return n, err
+}
+
+func (c *Connection) earlySubmission(id uint64) bool {
+	return c.cfg.Role == Client && id%4 == 0 && id/4 < uint64(c.earlyCount)
+}
+
+// TryWriteFinal lets HTTP/3 deliver an in-memory message on the request
+// goroutine when the entire message fits. It never waits for queue space
+// or flow control. Retry a short write with WriteFinal on just the suffix.
+func TryWriteFinal(s *Stream, p []byte) (int, error) {
+	if !s.conn.writes.Enabled() || s.conn.earlySubmission(s.ID()) {
+		return 0, nil
+	}
+	n, err := s.inner.BufferWrite(&s.conn.writes, p, true, 0)
+	if err == streams.ErrWouldBlock || err == streams.ErrSendQueueFull {
+		return 0, nil
+	}
+	return n, err
+}

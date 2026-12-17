@@ -54,14 +54,19 @@ func (s *Scheduler) Attach(c *Connection, key string) {
 	defer c.mu.Unlock()
 	c.scheduler = s
 	c.job = job{conn: c, key: key, index: -1}
+	c.enableWritesLocked()
 	c.wakeLocked()
 }
 func (s *Scheduler) Detach(c *Connection) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if c.scheduler == s {
+		if c.writes.Enabled() {
+			c.writes.Stop()
+			c.drainWritesLocked()
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
 		if c.job.index >= 0 {
 			heap.Remove(&s.queue, c.job.index)
 		}
@@ -73,9 +78,12 @@ func (c *Connection) wakeLocked() {
 	if s == nil || c.driving {
 		return
 	}
+	s.wakeJob(&c.job)
+}
+
+func (s *Scheduler) wakeJob(j *job) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	j := &c.job
 	if j.index >= 0 && j.ready {
 		return
 	}
@@ -164,6 +172,7 @@ func (s *Scheduler) Next(now time.Time) (*Connection, string, <-chan time.Time) 
 
 func (c *Connection) HandshakeDone() <-chan struct{} { return c.handshakeDone }
 func (c *Connection) signalHandshakeLocked() {
+	c.enableWritesLocked()
 	if c.handshakeDone != nil && !c.handshakeSignaled {
 		close(c.handshakeDone)
 		c.handshakeSignaled = true
