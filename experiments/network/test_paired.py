@@ -13,12 +13,14 @@ class EvidenceTests(unittest.TestCase):
                         Relay=dict(Upstream=100, Forwarded=99, Dropped=1, Downstream=10,
                                    MinDelay=50_000_000))
         for i, host in enumerate(("Server", "Client")):
-            self.row[host] = dict(OS="linux", Dirty=False, Revision="abc", BootHash=str(i)*64)
+            self.row[host] = dict(OS="linux", Arch="amd64", Go="go1.27.5", Procs=2,
+                                  Dirty=False, Revision="abc", BootHash=str(i)*64)
 
     def test_controls(self):
         paired.check(self.row, "abc", False)
         for changes in (dict(BootHash="1"*64), dict(OS="darwin"), dict(Dirty=True),
-                        dict(Revision="other"), dict(BootHash="")):
+                        dict(Revision="other"), dict(BootHash=""), dict(Go=""),
+                        dict(Procs=0), dict(Arch="")):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 paired.check(dict(self.row, Server={**self.row["Server"], **changes}), "abc", False)
 

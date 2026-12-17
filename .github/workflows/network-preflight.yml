@@ -40,8 +40,31 @@ jobs:
           go mod verify
           go test -mod=readonly -race -count=1 ./...
           go vet -mod=readonly ./...
-          python3 -B -m unittest test_paired test_netns
+          python3 -B -m unittest test_paired test_netns test_matrix
           go build -mod=readonly -buildvcs=true -o "$RUNNER_TEMP/netprobe" .
+      - name: Check both dual-version receivers and the matrix CLI on loopback
+        if: matrix.version == 1
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/network-smoke.XXXXXXXX")
+          probe="$RUNNER_TEMP/netprobe"
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=probe.test \
+            -addext subjectAltName=DNS:probe.test -keyout "$dir/key" -out "$dir/cert"
+          "$probe" -serve -side L -addr 127.0.0.1:4433 -cert "$dir/cert" -key "$dir/key" >"$dir/L.log" 2>&1 &
+          l=$!
+          "$probe" -serve -side Q -addr 127.0.0.1:4434 -cert "$dir/cert" -key "$dir/key" >"$dir/Q.log" 2>&1 &
+          q=$!
+          trap 'kill "$l" "$q" 2>/dev/null || true; rm -f "$dir/key"' EXIT
+          for side in L Q; do
+            for attempt in {1..50}; do
+              if grep -q 'listening on' "$dir/$side.log"; then break; fi
+              sleep 0.1
+            done
+            grep 'listening on' "$dir/$side.log" || { cat "$dir/$side.log"; exit 1; }
+          done
+          python3 -B matrix.py run "$dir/out" --binary "$probe" --host 127.0.0.1 \
+            --name probe.test --cert "$dir/cert" --smoke
+          test ! -e "$dir/out/summary.json"
       - name: Prepare Linux network tools
         run: |
           if ! command -v ethtool || ! command -v tc; then

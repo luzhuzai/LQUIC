@@ -8,7 +8,7 @@ Use the same clean commit on each host. From `experiments/network`, run with Go 
 
 ```sh
 go test -mod=readonly -race ./...
-python3 -B -m unittest test_paired test_netns
+python3 -B -m unittest test_paired test_netns test_matrix
 go build -mod=readonly -buildvcs=true -o /tmp/netprobe .
 ```
 
@@ -32,6 +32,21 @@ python3 -B paired.py /tmp/weak-v2 --binary /tmp/netprobe --host 192.0.2.2 --name
 
 Add `--smoke` to run one short pair, including on loopback. This checks connectivity and data integrity only. It writes no performance verdict.
 
+## Full two-host matrix
+
+Keep both dual-version receivers running on host B. On host A, run the following with a new output directory, the address of B, and the name and trust anchor for its certificate.
+
+```sh
+python3 -B matrix.py run /tmp/network-matrix --binary /tmp/netprobe --host 192.0.2.2 --name receiver.example --cert /tmp/ca.pem
+python3 -B matrix.py audit /tmp/network-matrix --revision "$(git rev-parse HEAD)"
+```
+
+The matrix runs QUIC v1 and v2 on both the direct path and an impaired path with 25 ms upload delay and 1% upload loss. Override both positive values with `--delay-ms` and `--loss`. For each version and path it verifies one LQUIC Cubic upload to quic-go and one quic-go upload to LQUIC, then runs ten paired rounds of each of the four LQUIC controllers against quic-go. Both senders run on A, with the receiver selected by its UDP port on B. Cross-implementation uploads check interoperability only and do not enter the performance comparisons.
+
+Allow at least 6 hours 23 minutes for 328 sequential uploads plus setup, handshakes and receipt processing. Plan for sustained network use. Keep the evidence directory intact. An incomplete trial stops the run. The final report evaluates all 16 paired scenarios individually, and a throughput miss in any scenario produces a nonzero exit. The offline audit recomputes goodput and intervals from the raw records for the specified commit, checks the seeded trial order, settings and endpoint identities across the matrix, and ignores any saved verdict. These consistency checks assume the raw records are trusted.
+
+For a connectivity check, add `--smoke` to `matrix.py run`. This produces 40 short uploads and no performance summary. The audit rejects smoke records. The GitHub preflight exercises this mode on loopback and separately tests isolated namespaces. Formal measurements need two authorized, independently provisioned Linux hosts with a working UDP route.
+
 ## Evidence and limits
 
 - Each connection sends one warm-up stream and one timed stream. Each stream carries numbered 32 KiB chunks. The receiver returns the byte count and SHA-256 digest after EOF. Goodput includes hashing and waiting for the verified receipt. The handshake is timed separately.
@@ -50,7 +65,7 @@ python3 -B netns.py --version 1 --binary /tmp/netprobe /tmp/preflight-v1
 
 Each trial creates two fresh network namespaces joined by a private veth pair. There is no default route. The runner configures 5 ms delay and 2% random loss on each direction. Network setup uses sudo. Both probe processes run under the invoking user's UID and GID with supplementary groups cleared. Temporary keys stay outside the results directory. Cleanup removes the namespaces created by the trial.
 
-For each QUIC version the script runs LQUIC uploads using each of the four controllers with an LQUIC receiver. It also runs LQUIC Cubic to quic-go and quic-go to LQUIC. Both endpoints explicitly pin the tested version. A direct quic-go v0.66.0 client connection to a default dual-version LQUIC server can fail on v2 when the peer omits `version_information`. A pinned v2 test does not exercise that negotiation path.
+For each QUIC version the script runs LQUIC uploads using each of the four controllers with an LQUIC receiver. It also runs LQUIC Cubic to quic-go and quic-go to LQUIC. Both endpoints explicitly pin the tested version. The additional loopback smoke test exercises both default dual-version receivers with clients pinned to v1 and v2.
 
 Each trial requires both verified receipts, at least 1 second of warm-up and 5 seconds of measurement, a matching wire version, a smoothed RTT of at least 8 ms, a positive congestion window, a declared sender loss and increases in packet and drop counters for both netem queues. The delay check allows 20% timing tolerance. A run with no observed drops fails. Queue counters describe the entire trial, including handshake traffic. Kernel drops and QUIC declared losses need not match. Keep the raw JSON and logs from the workflow artifact.
 

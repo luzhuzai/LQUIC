@@ -1,0 +1,104 @@
+"""Exercise the two-host QUIC upload matrix or audit an archived run offline."""
+import argparse
+import ipaddress
+import json
+import random
+import re
+from pathlib import Path
+
+import paired
+
+
+def cases(delay_ms, loss):
+    if type(delay_ms) is not int or not 0 < delay_ms <= 1000 or not 0 < loss < 1:
+        raise ValueError("the impaired path requires both delay and loss")
+    for version in (1, 2):
+        for path, delay, rate in (("direct", 0, 0.0), ("impaired", delay_ms, loss)):
+            # Check the cross-implementation paths before timing each controller.
+            for name in ("interop", "newreno", "cubic", "bbr", "bbr2"):
+                interop = name == "interop"
+                yield f"v{version}-{path}-{name}", interop, dict(
+                    version=version, delay_ms=delay, loss=rate, cc="cubic" if interop else name)
+
+
+def audit(out, revision):
+    """Use raw receipts, never previously recorded goodput or pass/fail summaries."""
+    meta = json.loads((out / "environment.json").read_text())
+    if (meta["smoke"] is not False or meta["revision"] != revision
+            or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision)):
+        raise ValueError("need a formal run of the specified commit")
+    host = ipaddress.ip_address(meta["host"])
+    host = getattr(host, "ipv4_mapped", None) or host
+    if host.is_loopback or host.is_unspecified or host.is_multicast:
+        raise ValueError("invalid two-host address")
+    endpoints, scenarios, interop_count = None, {}, 0
+    for label, interop, settings in cases(meta["delay_ms"], meta["loss"]):
+        folder = out / label
+        config = json.loads((folder / "environment.json").read_text())
+        for key, value in dict(meta, **settings, interop=interop).items():
+            # Output paths may change when a run is archived.
+            if key != "out" and config[key] != value:
+                raise ValueError(f"{label}: unexpected {key}")
+        rows = [json.loads(line) for line in (folder / "trials.jsonl").read_text().splitlines()]
+        rounds = 1 if interop else 10
+        if len(rows) != 2 * rounds:
+            raise ValueError(f"{label}: incomplete or duplicate evidence")
+        rng = random.Random(meta["seed"])
+        for i in range(rounds):
+            for j, side in enumerate(rng.sample("LQ", 2)):
+                row = rows[2*i+j]
+                expected = dict(settings, seed=meta["seed"]+i, round=i, side=side, exit=0,
+                                case="interop" if interop else "up", timing_interrupted=False)
+                if any(type(row[k]) is not type(v) or row[k] != v for k, v in expected.items()):
+                    raise ValueError(f"{label}: wrong trial settings, order or status")
+                paired.check(row, revision, False, interop=interop)
+                machines = row["Client"], row["Server"]
+                if endpoints is None:
+                    endpoints = machines
+                if endpoints != machines:
+                    raise ValueError(f"{label}: endpoint or runtime configuration changed")
+                row["mbps"] = row["Bytes"] * 8000 / row["Elapsed"]
+        if interop:
+            interop_count += len(rows)
+        else:
+            scenarios[label] = paired.summarize(rows, meta["seed"])
+    return dict(revision=revision, verified_interop_uploads=interop_count, scenarios=scenarios,
+                passes_upload_matrix=all(s["passes_5pct_margin"] for s in scenarios.values()))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    commands = p.add_subparsers(dest="command", required=True)
+    paired.add_options(commands.add_parser("run"), delay_ms=25, loss=.01)
+    verify = commands.add_parser("audit")
+    verify.add_argument("out", type=Path)
+    verify.add_argument("--revision", required=True, help="expected full Git commit")
+    args = p.parse_args()
+    if args.command == "run":
+        args, revision = paired.prepare(p, args)
+        if args.delay_ms == 0 or args.loss == 0:
+            p.error("both delay and loss are required for the impaired path")
+        plan = list(cases(args.delay_ms, args.loss))
+        args.out.mkdir(parents=True)
+        meta = dict(vars(args), revision=revision)
+        (args.out / "environment.json").write_text(json.dumps(meta, default=str, indent=2))
+        for label, interop, settings in plan:
+            print(label, flush=True)
+            case = argparse.Namespace(**dict(vars(args), **settings, out=args.out / label))
+            paired.run(case, revision, interop=interop)
+        if args.smoke:
+            print("Smoke only. No performance verdict.")
+            return
+    else:
+        revision = args.revision
+    summary = audit(args.out, revision)
+    encoded = json.dumps(summary, allow_nan=False, indent=2)
+    if args.command == "run":
+        (args.out / "summary.json").write_text(encoded)
+    print(encoded)
+    if not summary["passes_upload_matrix"]:
+        raise SystemExit("at least one paired upload lower bound is below 0.95")
+
+
+if __name__ == "__main__":
+    main()
