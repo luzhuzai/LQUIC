@@ -17,37 +17,40 @@ type udpInput struct {
 	buffer []byte
 	remote *net.UDPAddr
 	ecn    uint8
-	err    error
 }
 
-func readPackets(ctx context.Context, socket *udpio.Socket, input chan<- udpInput) {
-	for {
+func (s *Server) readPackets(ctx context.Context, socket *udpio.Socket) {
+	for ctx.Err() == nil {
 		buf, remote, ecn, err := socket.ReadDatagram()
+		if err != nil {
+			udpio.ReleaseDatagram(buf)
+			if ctx.Err() == nil {
+				s.mu.Lock()
+				s.readErr = fmt.Errorf("lquic server: UDP read: %w", err)
+				s.mu.Unlock()
+				_ = s.Close()
+			}
+			return
+		}
+		in := udpInput{socket, buf, remote, ecn}
+		if len(s.workers) > 1 {
+			s.dispatch(in)
+			continue
+		}
 		select {
-		case input <- udpInput{socket, buf, remote, ecn, err}:
+		case s.workers[0].input <- in:
 		case <-ctx.Done():
 			udpio.ReleaseDatagram(buf)
 			return
 		}
-		if err != nil {
-			return
-		}
 	}
 }
 
-// One worker owns packet processing, timers, and path changes for all bound
-// sockets. A busy socket cannot delay application writes on idle connections.
-func (s *Server) packetLoop(ctx context.Context) {
-	defer close(s.done)
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	input := make(chan udpInput, 64)
-	for _, socket := range s.sockets {
-		go readPackets(ctx, socket, input)
-	}
-	defer s.scheduler.Stop()
+func (s *Server) runWorker(ctx context.Context, w *packetWorker) {
+	input := w.input
+	defer w.scheduler.Stop()
 	for ctx.Err() == nil {
-		conn, key, timer := s.scheduler.Next(time.Now())
+		conn, key, timer := w.scheduler.Next(time.Now())
 		if conn != nil {
 			s.mu.Lock()
 			e := s.active[key]
@@ -59,8 +62,8 @@ func (s *Server) packetLoop(ctx context.Context) {
 				conn.Close(err)
 			}
 			s.flushPeer(key, e)
-			if len(input) > 0 && !s.receiveBatch(ctx, <-input, input) {
-				return
+			if len(input) > 0 {
+				s.receiveBatch(w, <-input)
 			}
 			continue
 		}
@@ -69,17 +72,16 @@ func (s *Server) packetLoop(ctx context.Context) {
 			return
 		case <-timer:
 			continue
-		case <-s.scheduler.Wake():
+		case <-w.scheduler.Wake():
 			continue
 		case in := <-input:
-			if !s.receiveBatch(ctx, in, input) {
-				return
-			}
+			s.receiveBatch(w, in)
 		}
 	}
 }
 
-func (s *Server) receiveBatch(ctx context.Context, in udpInput, input <-chan udpInput) bool {
+func (s *Server) receiveBatch(w *packetWorker, in udpInput) {
+	input := w.input
 	var current peerConn
 	var key string
 	flush := func() {
@@ -94,16 +96,6 @@ func (s *Server) receiveBatch(ctx context.Context, in udpInput, input <-chan udp
 	}
 	start := time.Now()
 	for count := 1; ; count++ {
-		if in.err != nil {
-			udpio.ReleaseDatagram(in.buffer)
-			if ctx.Err() == nil {
-				s.mu.Lock()
-				s.readErr = fmt.Errorf("lquic server: UDP read: %w", in.err)
-				s.mu.Unlock()
-				_ = s.Close()
-			}
-			return false
-		}
 		data := in.buffer
 		var peer peerConn
 		var primary string
@@ -118,11 +110,12 @@ func (s *Server) receiveBatch(ctx context.Context, in udpInput, input <-chan udp
 			flush()
 		}
 		if peer.conn == nil {
-			s.handleDatagramOn(in.socket.UDPConn, data, in.remote, in.ecn)
-		} else {
+			s.handleDatagramOn(w, in.socket.UDPConn, data, in.remote, in.ecn)
+		} else if peer.worker == w {
+			// Drop stale packets if a CID was reassigned to another worker.
 			key, current = primary, peer
 			path := transport.Path{Local: localEndpoint(in.socket.UDPConn), Remote: addrPort(in.remote)}
-			received, err := s.scheduler.Receive(peer.conn, data, path, in.ecn)
+			received, err := w.scheduler.Receive(peer.conn, data, path, in.ecn)
 			if !received {
 				s.detectResetOn(in.socket.UDPConn, data, in.remote)
 			}
@@ -137,7 +130,6 @@ func (s *Server) receiveBatch(ctx context.Context, in udpInput, input <-chan udp
 		in = <-input
 	}
 	flush()
-	return true
 }
 
 func (s *Server) flushPeer(key string, entry peerConn) {
@@ -148,7 +140,7 @@ func (s *Server) flushPeer(key string, entry peerConn) {
 	}
 	// Only the transport can promote a path, after checking the peer's
 	// PATH_RESPONSE and the packet numbers of non-probing traffic.
-	active, packets := s.scheduler.Drain(entry.conn)
+	active, packets := entry.worker.scheduler.Drain(entry.conn)
 	batch := packets
 	if socket := s.sockets[active.Local]; socket != nil && active.Remote.IsValid() &&
 		(entry.udp != socket.UDPConn || addrPort(entry.addr) != active.Remote) {
@@ -195,7 +187,7 @@ func (s *Server) flushPeer(key string, entry peerConn) {
 		}
 		packets = packets[len(group):]
 	}
-	if state, _ := s.scheduler.Finish(entry.conn, batch); state == transport.StateClosed {
+	if state, _ := entry.worker.scheduler.Finish(entry.conn, batch); state == transport.StateClosed {
 		s.removeConnection(entry.peerState)
 	}
 }

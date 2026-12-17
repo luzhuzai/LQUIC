@@ -21,7 +21,7 @@ import (
 
 type settings struct {
 	Impl                                            string
-	Connections, Workers, Cycles                    int
+	Connections, Workers, PacketWorkers, Cycles     int
 	Warm, Duration, Pause, Sample, Deadline, Settle time.Duration
 	ResidualMiB, GrowthMiB                          int64
 	PreflightOnly                                   bool
@@ -37,6 +37,8 @@ func (c settings) validate() error {
 	switch {
 	case c.Impl != "lquic" && c.Impl != "quic-go":
 		return errors.New("choose lquic or quic-go")
+	case c.PacketWorkers < 0 || c.PacketWorkers > 1024 || (c.Impl != "lquic" && c.PacketWorkers != 0):
+		return errors.New("packet-workers is an LQUIC-only option in 0..1024")
 	case c.Connections < 1 || c.Connections > 10000 || c.Workers < 1 || c.Workers > 128 || c.Cycles < 1 || c.Cycles > 1000:
 		return errors.New("invalid connection, worker or cycle count")
 	case c.Duration <= 0 || c.Duration > 168*time.Hour || c.Warm <= 0 || c.Warm > time.Hour || c.Deadline <= 0 || c.Deadline > time.Minute ||
@@ -53,6 +55,7 @@ func main() {
 	flag.StringVar(&c.Impl, "impl", c.Impl, "lquic or quic-go")
 	flag.IntVar(&c.Connections, "connections", c.Connections, "simultaneous connections on 127.0.0.1 (1..10000)")
 	flag.IntVar(&c.Workers, "workers", c.Workers, "concurrent client operations (1..128)")
+	flag.IntVar(&c.PacketWorkers, "packet-workers", 0, "LQUIC server packet workers (0 selects the default)")
 	flag.IntVar(&c.Cycles, "cycles", c.Cycles, "full setup/measurement/close cycles (1..1000)")
 	flag.DurationVar(&c.Warm, "warm", c.Warm, "minimum warm-up after setup")
 	flag.DurationVar(&c.Duration, "duration", c.Duration, "minimum measured duration per cycle (up to 168h)")

@@ -104,7 +104,7 @@ func start(cfg settings) (*endpoints, error) {
 		if err = l.ConfigureVersions(qc, l.QUICVersion1); err != nil {
 			return nil, err
 		}
-		listener, err := server.New(server.Config{Addr: loopback, TLSConfig: st, QUICConfig: qc, MaxConnections: cfg.Connections})
+		listener, err := server.New(server.Config{Addr: loopback, TLSConfig: st, QUICConfig: qc, MaxConnections: cfg.Connections, PacketWorkers: cfg.PacketWorkers})
 		if err != nil {
 			return nil, err
 		}

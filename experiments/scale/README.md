@@ -40,6 +40,10 @@ Each cycle runs setup, warm-up, measurement and teardown. Each phase waits for a
 - `Usage` reports live Go heap and objects after forced GC, stack bytes, goroutines, descriptors, sockets, cumulative process CPU time and peak RSS in bytes. Peak RSS is a high-water mark. Heap samples happen between sweeps.
 - During measurement, `Delta` is relative to the end of warm-up. Elsewhere it is relative to the process baseline. Default guardrails allow 128 MiB measured live heap growth (`-growth-mib`) and 32 MiB retained after closing (`-retained-mib`). After teardown, the process must also return to baseline socket count with no more than two extra FDs and two extra goroutines within `-settle` (15 seconds by default). Check trends across samples and cycles even if all guardrails pass. A wall-clock discontinuity over one second invalidates a timed phase.
 
+## Server workers
+
+Pass `-packet-workers 4` to measure four LQUIC packet schedulers on a single UDP port. The default is one. This differs from `-workers`, which controls the client workload. Compare the two server settings with the same CPU budget, connection count and workload. Multiple workers isolate busy queues and keep a connection on the same scheduler across address changes. A full queue drops new datagrams for that worker. Read `server.WorkerQueueDrops()` on the server to distinguish this from network loss.
+
 ## Paired comparison
 
 ```sh

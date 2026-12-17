@@ -13,6 +13,7 @@ import (
 // The server mutex protects both reverse indexes, not sendMu.
 type peerState struct {
 	server  *Server
+	worker  *packetWorker
 	primary string
 	sendMu  sync.Mutex
 
@@ -136,7 +137,7 @@ func (s *Server) removeConnection(p *peerState) {
 	p.aliases = nil
 	p.resetKeys = nil
 	s.mu.Unlock()
-	if e.conn != nil && s.scheduler != nil {
-		s.scheduler.Detach(e.conn)
+	if e.conn != nil && e.worker != nil {
+		e.worker.scheduler.Detach(e.conn)
 	}
 }

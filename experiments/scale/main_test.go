@@ -57,6 +57,9 @@ func TestSmallLoopback(t *testing.T) {
 		t.Run(impl, func(t *testing.T) {
 			c := defaults()
 			c.Impl = impl
+			if impl == "lquic" {
+				c.PacketWorkers = 2
+			}
 			c.Cycles = 2
 			c.Connections, c.Workers = 2, 2
 			c.Duration, c.Warm, c.Pause = 15*time.Millisecond, 10*time.Millisecond, 5*time.Millisecond

@@ -14,11 +14,14 @@ permissions:
 
 jobs:
   loopback:
-    name: 10000 verified connections (${{ matrix.impl }})
+    name: 10000 verified connections (${{ matrix.impl }}, packet workers ${{ matrix.workers }})
     strategy:
       fail-fast: false
       matrix:
-        impl: [lquic, quic-go]
+        include:
+          - {impl: lquic, workers: 0}
+          - {impl: lquic, workers: 4}
+          - {impl: quic-go, workers: 0}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
@@ -40,6 +43,7 @@ jobs:
           go build -mod=readonly -buildvcs=true -o "$RUNNER_TEMP/scale" .
       - name: Check resources, handshake, echo and reclamation
         env:
+          PACKET_WORKERS: ${{ matrix.workers }}
           IMPL: ${{ matrix.impl }}
         run: |
           set -euo pipefail
@@ -50,7 +54,7 @@ jobs:
           for n in 100 1000 10000; do
             duration=2s
             if (( n == 10000 )); then duration=60s; fi
-            "$RUNNER_TEMP/scale" -impl "$IMPL" -workers 16 -connections "$n" \
+            "$RUNNER_TEMP/scale" -impl "$IMPL" -packet-workers "$PACKET_WORKERS" -workers 16 -connections "$n" \
               -duration "$duration" -sample 15s -cycles 2 2> "$n.stderr" | tee "$n.jsonl" || {
               echo "::error::$(tail -n 2 "$n.jsonl" "$n.stderr" | tr '\n' ' ')"
               exit 1
@@ -68,6 +72,6 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: scale-${{ matrix.impl }}-${{ github.run_attempt }}
+          name: scale-${{ matrix.impl }}-${{ matrix.workers }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/scale-data
           if-no-files-found: error
