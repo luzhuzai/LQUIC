@@ -134,9 +134,6 @@ jobs:
           cache: false
       - name: Install the pushed revision from a separate module
         if: github.event_name == 'push'
-        env:
-          GONOPROXY: github.com/luzhuzai/LQUIC
-          GONOSUMDB: github.com/luzhuzai/LQUIC
         run: |
           set -euo pipefail
           log="$RUNNER_TEMP/consumer.log"
@@ -145,11 +142,19 @@ jobs:
           mkdir consumer
           cd consumer
           go mod init example.org/lquic-consumer 2>&1 | tee "$log"
-          # Resolve this module once before go get probes parent paths.
-          # Concurrent shallow fetches can race while discovering tags.
+          # Use the same Go proxy and checksum database as an ordinary
+          # external consumer. Allow for propagation of a just-pushed SHA.
           module=github.com/luzhuzai/LQUIC
-          go mod download -json "$module@$GITHUB_SHA" | tee -a "$log" > "$RUNNER_TEMP/module.json"
-          version=$(jq -er --arg sha "$GITHUB_SHA" 'select(.Origin.Hash == $sha) | .Version' "$RUNNER_TEMP/module.json")
+          for delay in 0 10 30; do
+            sleep "$delay"
+            if go mod download -json "$module@$GITHUB_SHA" > "$RUNNER_TEMP/module.json"; then
+              break
+            fi
+            jq -r '.Error // "module download failed"' "$RUNNER_TEMP/module.json" | tee -a "$log"
+          done
+          version=$(jq -er --arg sha "$GITHUB_SHA" '
+            select(.Error == null and (.Origin.Hash == null or .Origin.Hash == $sha)) |
+            .Version // empty' "$RUNNER_TEMP/module.json")
           go get "$module@$version" 2>&1 | tee -a "$log"
           cat > main.go <<'GO'
           package main
