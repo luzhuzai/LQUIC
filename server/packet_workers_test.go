@@ -371,3 +371,92 @@ func TestShutdownObservesCancellationWhileWriterBusy(t *testing.T) {
 		t.Fatal("shutdown waited on busy writer despite cancellation")
 	}
 }
+
+func TestPacketWorkerInputBounds(t *testing.T) {
+	if got := workerInputCapacity(10000, 1); got != 64 {
+		t.Fatalf("single worker buffer changed: %d", got)
+	}
+	for n := 2; n <= 1024; n++ {
+		slots := workerInputCapacity(int(^uint(0)>>1), n)
+		if slots <= 0 || slots > maxWorkerSlots || n*slots > maxServerSlots {
+			t.Fatalf("%d workers with %d slots each", n, slots)
+		}
+	}
+}
+
+func TestPacketWorkerBurst(t *testing.T) {
+	s := routeTestServer(t)
+	s.config.MaxConnections = 10000
+	s.config.PacketWorkers = 4
+	s.initWorkers()
+	for i := range s.workers {
+		defer s.workers[i].scheduler.Stop()
+	}
+	w := &s.workers[0]
+	addTestPeer(s, "server00").worker = w
+	// A synchronized burst with 20% skew can arrive before this worker runs.
+	const size = 3000
+	for i := range size {
+		s.dispatch(udpInput{buffer: append([]byte("@server00"), byte(i>>8), byte(i))})
+	}
+	if s.WorkerQueueDrops() != 0 || len(w.input) != size {
+		t.Fatalf("dropped %d, queued %d", s.WorkerQueueDrops(), len(w.input))
+	}
+	for i := range size {
+		in := <-w.input
+		if got := int(in.buffer[9])<<8 | int(in.buffer[10]); got != i {
+			t.Fatalf("packet %d arrived at %d", got, i)
+		}
+		w.release(in)
+	}
+}
+
+func TestPacketWorkerByteBudgetAndShutdown(t *testing.T) {
+	s := routeTestServer(t)
+	s.config.MaxConnections = 1
+	s.config.PacketWorkers = 4
+	s.initWorkers()
+	busy, other := &s.workers[0], &s.workers[1]
+	addTestPeer(s, "server00").worker = busy
+	addTestPeer(s, "server01").worker = other
+	const capacity = 65536
+	send := func(cid string) {
+		buf := make([]byte, len(cid), capacity)
+		copy(buf, cid)
+		s.dispatch(udpInput{buffer: buf})
+	}
+	n := int(busy.extraLimit / (capacity - smallDatagram))
+	for range n + 1 {
+		send("@server00")
+	}
+	s.dispatch(udpInput{buffer: []byte("@server00")})
+	send("@server01")
+	if n == 0 || s.WorkerQueueDrops() != 1 || len(busy.input) != n+1 || len(other.input) != 1 {
+		t.Fatalf("drops=%d busy=%d other=%d", s.WorkerQueueDrops(), len(busy.input), len(other.input))
+	}
+	// Ordinary dequeue restores room for another large datagram.
+	busy.release(<-busy.input)
+	send("@server00")
+	if s.WorkerQueueDrops() != 1 {
+		t.Fatal("dequeue did not release byte budget")
+	}
+	// A packet rejected by a full channel must roll back its reservation.
+	for len(other.input) < cap(other.input) {
+		s.dispatch(udpInput{buffer: []byte("@server01")})
+	}
+	used := other.extraBytes.Load()
+	send("@server01")
+	if s.WorkerQueueDrops() != 2 || other.extraBytes.Load() != used {
+		t.Fatal("full channel retained a reservation")
+	}
+	// Stopping before any worker runs must release every queued buffer.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	s.packetLoop(ctx)
+	for i := range s.workers {
+		w := &s.workers[i]
+		if len(w.input) != 0 || w.extraBytes.Load() != 0 {
+			t.Fatalf("worker %d retained input or byte budget", i)
+		}
+	}
+}

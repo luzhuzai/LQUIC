@@ -97,6 +97,12 @@ func (s *Server) receiveBatch(w *packetWorker, in udpInput) {
 		s.flushPeer(key, current)
 		current = peerConn{}
 	}
+	// Under pressure drain more already queued input per scheduler turn.
+	// Retain the wall-clock cap so timers and application writes get a turn.
+	limit := 16
+	if len(s.workers) > 1 && len(input) >= cap(input)/2 {
+		limit = 64
+	}
 	start := time.Now()
 	for count := 1; ; count++ {
 		data := in.buffer
@@ -126,8 +132,8 @@ func (s *Server) receiveBatch(w *packetWorker, in udpInput) {
 				peer.conn.Close(err)
 			}
 		}
-		udpio.ReleaseDatagram(in.buffer)
-		if count >= 16 || len(input) == 0 || time.Since(start) >= 100*time.Microsecond {
+		w.release(in)
+		if count >= limit || len(input) == 0 || time.Since(start) >= 100*time.Microsecond {
 			break
 		}
 		in = <-input

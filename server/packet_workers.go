@@ -4,6 +4,7 @@ import (
 	"context"
 	"hash/maphash"
 	"sync"
+	"sync/atomic"
 
 	"github.com/luzhuzai/LQUIC/internal/transport"
 	"github.com/luzhuzai/LQUIC/internal/udpio"
@@ -13,10 +14,30 @@ import (
 // A connection stays on its original worker across CID rotations, preferred
 // addresses, NAT rebinding and multipath. Only this worker calls Next.
 type packetWorker struct {
-	sendMu    sync.Mutex // Shutdown can also flush while the worker is active.
-	sender    transport.UDPSender[writeRoute]
-	scheduler *transport.Scheduler
-	input     chan udpInput
+	sendMu     sync.Mutex // Shutdown can also flush while the worker is active.
+	sender     transport.UDPSender[writeRoute]
+	scheduler  *transport.Scheduler
+	input      chan udpInput
+	extraBytes atomic.Int64 // queued capacity above the small-datagram allowance
+	extraLimit int64
+}
+
+const (
+	smallDatagram  = 2 << 10
+	maxWorkerSlots = 4096
+	maxServerSlots = 16384
+)
+
+// In multi-worker mode the socket reader may run for a whole burst before
+// another worker gets a turn. Budget one input per expected connection plus
+// headroom for hash skew and handshake packets. Cap per-worker and total
+// capacity even when the configured connection limit is very large.
+func workerInputCapacity(connections, workers int) int {
+	if workers <= 1 {
+		return 64 // single worker applies backpressure at the reader
+	}
+	peers := min(maxWorkerSlots, connections/workers)
+	return min(maxWorkerSlots, maxServerSlots/workers, max(128, peers+peers/4+64))
 }
 
 func (s *Server) initWorkers() {
@@ -24,8 +45,14 @@ func (s *Server) initWorkers() {
 	if len(s.workers) > 1 {
 		s.workerSeed = maphash.MakeSeed()
 	}
+	slots := workerInputCapacity(s.config.MaxConnections, len(s.workers))
 	for i := range s.workers {
-		s.workers[i] = packetWorker{scheduler: transport.NewScheduler(), input: make(chan udpInput, 64)}
+		w := &s.workers[i]
+		w.scheduler = transport.NewScheduler()
+		w.input = make(chan udpInput, slots)
+		if len(s.workers) > 1 {
+			w.extraLimit = int64(max(64<<10, slots*smallDatagram))
+		}
 	}
 }
 
@@ -75,17 +102,43 @@ func (s *Server) workerFor(data []byte) *packetWorker {
 	return &s.workers[maphash.Bytes(s.workerSeed, cid)%uint64(len(s.workers))]
 }
 
-// WorkerQueueDrops counts datagrams discarded by full worker queues since
-// Start. It excludes socket and network losses and is zero in single-worker mode.
+// Reserve only the excess over a small datagram, so the common path has no
+// atomic byte accounting. The backing array, not the UDP length, owns memory.
+// The largest legal packet still fits on a worker with very few slots.
+func (w *packetWorker) enqueue(in udpInput) bool {
+	extra := int64(cap(in.buffer) - smallDatagram)
+	if extra > 0 && w.extraBytes.Add(extra) > w.extraLimit {
+		w.extraBytes.Add(-extra)
+		return false
+	}
+	select {
+	case w.input <- in:
+		return true
+	default:
+		if extra > 0 {
+			w.extraBytes.Add(-extra)
+		}
+		return false
+	}
+}
+
+func (w *packetWorker) release(in udpInput) {
+	if extra := cap(in.buffer) - smallDatagram; extra > 0 && w.extraLimit > 0 {
+		w.extraBytes.Add(-int64(extra))
+	}
+	udpio.ReleaseDatagram(in.buffer)
+}
+
+// WorkerQueueDrops counts datagrams discarded when a worker reaches its packet
+// or byte limit since Start. It excludes socket and network losses and is
+// zero in single-worker mode.
 func (s *Server) WorkerQueueDrops() uint64 { return s.workerDrops.Load() }
 
 // A blocked TLS callback or a hot connection on one worker must not stop
 // the socket reader from serving the other workers. Keep FIFO order among
 // the accepted packets. The reader retains the buffer only on a drop.
 func (s *Server) dispatch(in udpInput) {
-	select {
-	case s.workerFor(in.buffer).input <- in:
-	default:
+	if !s.workerFor(in.buffer).enqueue(in) {
 		s.workerDrops.Add(1)
 		udpio.ReleaseDatagram(in.buffer)
 	}
@@ -109,7 +162,7 @@ func (s *Server) packetLoop(ctx context.Context) {
 		input := s.workers[i].input
 		close(input)
 		for in := range input {
-			udpio.ReleaseDatagram(in.buffer)
+			s.workers[i].release(in)
 		}
 	}
 }

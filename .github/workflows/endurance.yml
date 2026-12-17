@@ -2,7 +2,11 @@ name: Linux 10000-connection endurance
 on:
   push:
     branches: ['codex/production-readiness']
-    paths: ['.github/workflows/endurance.yml']
+    paths:
+      - '.github/workflows/endurance.yml'
+      - 'experiments/scale/**'
+      - 'server/packet_*.go'
+      - 'internal/transport/stream_history.go'
   workflow_dispatch:
     inputs:
       minutes:
@@ -50,11 +54,14 @@ jobs:
           jq -es --arg sha "$GITHUB_SHA" --argjson mins "$MINUTES" '
             [.[] | select(.Phase == "measure")] as $m |
             .[0]["vcs.revision"] == $sha and .[0]["vcs.modified"] == "false" and
+            .[0].OS == "linux" and .[0].Settings.Connections == 10000 and
+            .[0].Settings.PacketWorkers == 4 and .[0].Settings.Duration == $mins * 60e9 and
             last.Phase == "complete" and last.Cycles == 1 and
             .[-2].Phase == "closed" and .[-2].Delta.Sockets == 0 and
             ($m | length) >= ($mins - 1) and $m[-1].Elapsed >= $mins * 60e9 and
             all($m[]; .Connections == 10000 and .Verified >= 10000 and
-              .Verified % 10000 == 0 and .WorkerQueueDrops == 0) and
+              .Verified % 10000 == 0 and .WorkerQueueDrops == 0 and
+              (.Delta.LiveHeap | type) == "number" and .Delta.LiveHeap <= 134217728) and
             all(range(1; $m | length); . as $i |
               $m[$i].Verified > $m[$i-1].Verified and $m[$i].Elapsed > $m[$i-1].Elapsed)
           ' results.jsonl
