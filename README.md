@@ -35,11 +35,12 @@ go test -count=1 -v -run '^TestStreamingDuplexAndTrailers$' ./http3
 The module path is `github.com/luzhuzai/LQUIC` and the root package is `lquic`. From the root of the clone, create a sibling module for the HTTP/3 example.
 
 ```sh
+revision=$(git rev-parse HEAD)
 cd ..
 mkdir lquic-demo
 cd lquic-demo
 go mod init example.com/lquic-demo
-go get github.com/luzhuzai/LQUIC@v0.2.0
+go get "github.com/luzhuzai/LQUIC@$revision"
 mkdir server client
 ```
 
@@ -328,6 +329,11 @@ Run these checks from the repository root. The [benchmark module](benchmarks/go.
 The [LQUIC client configuration for XQUIC tests](xquic_interop_test.go) includes a P-256 key share for the sample server. The library uses Go's default TLS groups.
 
 ## Development
+
+This branch contains unreleased work. The example above installs the exact checked-out revision once it is available on GitHub. See [release validation](docs/release-validation.md) for the performance criteria and the external evidence needed before promotion.
+
+- Set `server.Config.PacketWorkers` to run multiple packet schedulers on a single UDP port. Zero and one select the default single worker. Watch `srv.WorkerQueueDrops()` for full queues in multi-worker mode. See [scale tests](experiments/scale/README.md).
+- Use [network tests](experiments/network/README.md) for loss, delay, congestion control and interoperability. Expose [aggregate metrics](metrics/README.md) only on a private diagnostics endpoint.
 
 [CI](.github/workflows/native.yml) runs the native tests on Linux, macOS and Windows with Go 1.27.x and also checks Go 1.26.x on Linux.
 

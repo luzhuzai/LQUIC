@@ -35,11 +35,12 @@ go test -count=1 -v -run '^TestStreamingDuplexAndTrailers$' ./http3
 模块路径为 `github.com/luzhuzai/LQUIC`，根包名为 `lquic`。从仓库根目录开始，在同级目录创建 HTTP/3 示例项目。
 
 ```sh
+revision=$(git rev-parse HEAD)
 cd ..
 mkdir lquic-demo
 cd lquic-demo
 go mod init example.com/lquic-demo
-go get github.com/luzhuzai/LQUIC@v0.2.0
+go get "github.com/luzhuzai/LQUIC@$revision"
 mkdir server client
 ```
 
@@ -328,6 +329,11 @@ Go 标准库 `crypto/tls.QUICConn` 负责 TLS 1.3 握手和密钥事件。LQUIC 
 [与 XQUIC 互通时](xquic_interop_test.go)，LQUIC 测试客户端为适配示例服务端显式提供 P-256 密钥份额。主库沿用 Go 的默认 TLS 组配置。
 
 ## 开发
+
+此分支包含尚未发布的功能。前面的安装示例使用当前检出且已推送到 GitHub 的提交。[发布验收说明](docs/release-validation.md)列出了性能标准和各阶段所需的外部证据。
+
+- 设置 `server.Config.PacketWorkers` 可在同一个 UDP 端口上启用多个调度器。零和一均使用默认单工作协程。多工作协程模式下，用 `srv.WorkerQueueDrops()` 观察队列溢出。详见[规模测试](experiments/scale/README.md)。
+- 通过[网络测试](experiments/network/README.md)验证丢包、延迟、拥塞控制与互通。[聚合监控指标](metrics/README.md)只应开放在受保护的内部诊断端点。
 
 [持续集成](.github/workflows/native.yml) 在 Linux、macOS 和 Windows 上运行 Go 1.27.x 测试，并在 Linux 上检查 Go 1.26.x 兼容性。
 

@@ -1,0 +1,42 @@
+# Release validation
+
+A candidate is identified by its full Git commit. A branch under `codex/` is a development snapshot. Only published [GitHub releases](https://github.com/luzhuzai/LQUIC/releases) identify completed milestones.
+
+## Reproduce a candidate
+
+1. Use a clean checkout. Record the SHA, Go version, runner type, CPU budget, network topology, configured limits and peer versions. Keep credentials and raw application traffic out of the repository.
+2. Run the [native workflow](../.github/workflows/native.yml), including installation from an unrelated Go module, the browser exchange, QUIC interop, race detector, fuzz smoke tests, static analysis and dependency checks. Investigate every failure. Retain the original reports when repeating a run.
+3. Run the [comparison workflow](../.github/workflows/performance.yml) on the same revision. It compares LQUIC with quic-go v0.66.0. Each cell uses separate client and server processes, two Go processors per process, 16 concurrent workers, ten randomized pairs, 10 seconds of warm-up and 60 seconds of measurement per implementation per pair.
+4. Review [the evidence checker](../benchmarks/check.py) and raw artifacts for missing trials, interrupted clocks, starvation, achieved rates and incomplete histograms. A missing or invalid sample blocks the performance decision. A median alone cannot pass the gate.
+
+| Workload | Metric | Required 95% paired bootstrap interval for LQUIC / quic-go |
+| --- | --- | --- |
+| HTTP/3 1 KiB and 64 KiB echoes, native QUIC 64 KiB echoes | Saturated requests per second | Lower bound at least 0.95 in each case |
+| HTTP/3 1 KiB at 9,000 requests/s and 64 KiB at 480 requests/s | Scheduled start to completion, p50 and p99 | Upper bound at most 1.05 for both percentiles in both cases |
+
+Report CPU per operation and resident memory separately. At a fixed rate, a delayed dispatch contributes to latency. The diagnostic `start_p99` and `internal_p99` measure different distributions. Do not add their percentiles or remove scheduling time. Keep OS and hardware results separate.
+
+## Additional evidence by milestone
+
+Each milestone builds on the previous one. The following checks require additional evidence beyond successful loopback comparisons.
+
+| Milestone | Evidence to retain |
+| --- | --- |
+| v0.3.0 | [Linux network experiments](../experiments/network/README.md) on two independently provisioned hosts, both QUIC versions, bidirectional interop, direct and impaired paths, congestion control settings, byte counts and verified stream receipts. A single-kernel namespace run exercises the tooling only. |
+| v0.4.0 | [Scale and endurance](../experiments/scale/README.md) with 10,000 distinct established connections, verified traffic on every connection, worker configuration, throughput, loss, heap and socket recovery. Retain the full soak time series. Two one-minute sweeps do not establish long-term stability. |
+| v0.5.0 | A report from an independent reviewer identifying the reviewed commit, scope, unresolved findings and retest status, plus an authorized canary report with rollback results. |
+| v1.0.0 | A reviewed public API baseline, documented support and maintenance ownership, repeatable upgrade and rollback results, and evidence from sustained production use. Publish an API stability commitment only after these are in place. |
+
+## Review a canary
+
+Use the service owner's approved traffic cohort, service objectives and rollback boundaries. Record the baseline revision, deployment window, eligible requests, comparison group and who can halt the rollout. Validate that rollback restores traffic to the previous build before increasing exposure.
+
+- Compare handshake failures by stage, HTTP status and application errors, end-to-end latency, request completion, retries and connection churn against the control group.
+- Sample CPU, RSS, open sockets, queue saturation and recovery over the same time window. Register the optional [metrics handler](../metrics/README.md) on a protected diagnostics mux. Track `Server.WorkerQueueDrops()` separately when using multiple packet workers.
+- Stop on data corruption, a security concern or a breach of the agreed rollback boundaries. Keep independent review details and private traffic evidence in access-controlled storage. Include only non-sensitive references in release notes.
+
+## Maintain the API
+
+Run the [compatibility check](../.github/workflows/api.yml) against both the latest supported baseline and the change's parent. From a clone containing both revisions, run `GOWORK=off go -C tools/apicheck run -mod=readonly . BASE HEAD` with the baseline tag or commit in place of `BASE`. The tool includes public methods on aliases to internal types. It covers the current Go platform and build tags. Exercise protocol behavior and downstream source builds separately.
+
+Before each release, triage open defects and security reports using [SECURITY.md](../SECURITY.md), check supported Go versions and dependency updates, and document changes in defaults, API removals, operational limits and migration steps. After release, reconcile the release branch, tag and published release with the tested commit. Retain the verified previous build for rollback. Never move an existing release tag to a new implementation.
