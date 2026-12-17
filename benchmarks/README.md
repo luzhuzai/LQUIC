@@ -1,6 +1,6 @@
 # 本机 QUIC 和 HTTP/3 基准
 
-本目录是单独的 Go 模块。L 通过 `replace LQUIC => ..` 使用工作区，Q 固定到 quic-go v0.66.0。主库不依赖 quic-go。需要 Go 1.27.5、Python 3 和 macOS 或 Linux。以下命令从仓库根目录执行。每次测量使用新建目录，避免追加到旧结果。
+本目录是单独的 Go 模块。L 通过 `replace github.com/luzhuzai/LQUIC => ..` 使用工作区，Q 固定到 quic-go v0.66.0。主库不依赖 quic-go。需要 Go 1.27.5、Python 3 和 macOS 或 Linux。以下命令从仓库根目录执行。每次测量使用新建目录，避免追加到旧结果。
 
 ## 快速复测
 
