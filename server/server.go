@@ -346,6 +346,7 @@ func (s *Server) handleDatagramOn(worker *packetWorker, udp *net.UDPConn, data [
 		primary = stableKey
 		cfg.EnableECN = s.sockets[localEndpoint(udp)].CanECN()
 		cfg.EnablePerformanceStats = s.config.QUICConfig.EnablePerformanceStats
+		cfg.StreamTrace = s.config.QUICConfig.StreamTrace
 		cfg.SocketBuffers = s.sockets[localEndpoint(udp)].Buffers
 		cfg.DiscoverMTU = true
 		for _, sock := range s.sockets {

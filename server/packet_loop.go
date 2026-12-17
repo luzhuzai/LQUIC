@@ -2,10 +2,8 @@ package server
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
-	"syscall"
 	"time"
 
 	"github.com/luzhuzai/LQUIC/internal/transport"
@@ -49,6 +47,11 @@ func (s *Server) readPackets(ctx context.Context, socket *udpio.Socket) {
 func (s *Server) runWorker(ctx context.Context, w *packetWorker) {
 	input := w.input
 	defer w.scheduler.Stop()
+	defer func() {
+		w.sendMu.Lock()
+		w.sender.Stop()
+		w.sendMu.Unlock()
+	}()
 	for ctx.Err() == nil {
 		conn, key, timer := w.scheduler.Next(time.Now())
 		if conn != nil {
@@ -133,15 +136,20 @@ func (s *Server) receiveBatch(w *packetWorker, in udpInput) {
 }
 
 func (s *Server) flushPeer(key string, entry peerConn) {
-	// Shutdown can race the packet loop. Only serialize a peer with itself.
-	if entry.peerState != nil {
-		entry.sendMu.Lock()
-		defer entry.sendMu.Unlock()
+	w := entry.worker
+	w.sendMu.Lock()
+	defer w.sendMu.Unlock()
+	s.flushPeerLocked(key, entry)
+}
+
+func (s *Server) flushPeerLocked(key string, entry peerConn) {
+	w := entry.worker
+	if s.ctx.Err() != nil {
+		return
 	}
 	// Only the transport can promote a path, after checking the peer's
 	// PATH_RESPONSE and the packet numbers of non-probing traffic.
-	active, packets := entry.worker.scheduler.Drain(entry.conn)
-	batch := packets
+	active, packets := w.scheduler.Drain(entry.conn)
 	if socket := s.sockets[active.Local]; socket != nil && active.Remote.IsValid() &&
 		(entry.udp != socket.UDPConn || addrPort(entry.addr) != active.Remote) {
 		entry.udp = socket.UDPConn
@@ -152,42 +160,34 @@ func (s *Server) flushPeer(key string, entry peerConn) {
 		}
 		s.mu.Unlock()
 	}
-	for len(packets) > 0 {
-		path, mark := packets[0].Path, packets[0].ECN
-		socket := s.sockets[path.Local]
-		if socket == nil || !path.Remote.IsValid() {
-			entry.conn.Close(fmt.Errorf("lquic server: no UDP route for path %v", path))
-			break
-		}
-		var storage [32][]byte
-		group := storage[:1]
-		group[0] = packets[0].Data
-		for i := 1; i < len(packets) && packets[i].Path == path && packets[i].ECN == mark; i++ {
-			group = append(group, packets[i].Data)
-		}
-		addr := entry.addr
-		if path != active {
-			addr = net.UDPAddrFromAddrPort(path.Remote)
-		}
-		var start time.Time
-		if entry.conn.PerformanceEnabled() {
-			start = time.Now()
-		}
-		done, err := socket.WriteBatch(group, addr, mark)
-		if !start.IsZero() {
-			entry.conn.RecordSocketWrite(time.Since(start))
-		}
-		if err != nil && path == active {
-			if errors.Is(err, syscall.EMSGSIZE) && done < len(group) && entry.conn.PacketTooLarge(path, len(group[done])) {
-				packets = packets[done+1:]
-				continue
-			}
-			entry.conn.Close(fmt.Errorf("lquic server: UDP write: %w", err))
-			break
-		}
-		packets = packets[len(group):]
-	}
-	if state, _ := entry.worker.scheduler.Finish(entry.conn, batch); state == transport.StateClosed {
+	batch := w.sender.Submit(entry.conn, writeRoute{s, active, entry.addr}, packets)
+	if state, _ := w.scheduler.Finish(entry.conn, batch); state == transport.StateClosed {
 		s.removeConnection(entry.peerState)
 	}
+}
+
+type writeRoute struct {
+	server *Server
+	active transport.Path
+	addr   *net.UDPAddr
+}
+
+func (r writeRoute) Destination(path transport.Path) (*udpio.Socket, *net.UDPAddr, error) {
+	socket := r.server.sockets[path.Local]
+	if socket == nil || !path.Remote.IsValid() {
+		return nil, nil, fmt.Errorf("lquic server: no UDP route for path %v", path)
+	}
+	addr := r.addr
+	if path != r.active {
+		addr = net.UDPAddrFromAddrPort(path.Remote)
+	}
+	return socket, addr, nil
+}
+
+func (r writeRoute) WriteError(conn *transport.Connection, path transport.Path, err error) error {
+	// A later migration may have retired this queued batch's route.
+	if path != r.active || path != conn.ActivePath() {
+		return nil
+	}
+	return fmt.Errorf("lquic server: UDP write: %w", err)
 }

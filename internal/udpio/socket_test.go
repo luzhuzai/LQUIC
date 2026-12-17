@@ -272,3 +272,37 @@ func TestGROShortReadBufferReuse(t *testing.T) {
 		}
 	}
 }
+
+// BenchmarkSmallDatagram writes and drains a single datagram per iteration.
+// This measures the socket paths, independently of HTTP/3 release benchmarks.
+func BenchmarkSmallDatagram(b *testing.B) {
+	rx, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer rx.Close()
+	tx, err := net.DialUDP("udp4", nil, rx.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer tx.Close()
+	s := New(tx)
+	for _, tc := range []struct {
+		name string
+		try  bool
+	}{{"blocking", false}, {"direct", true}} {
+		b.Run(tc.name, func(b *testing.B) {
+			packets := [][]byte{make([]byte, 128)}
+			var data [128]byte
+			b.ReportAllocs()
+			for b.Loop() {
+				if n, err := s.WriteBatchObserved(packets, nil, 2, tc.try, nil); n != 1 || err != nil {
+					b.Fatalf("write %d %v", n, err)
+				}
+				if n, _, err := rx.ReadFromUDPAddrPort(data[:]); n != len(data) || err != nil {
+					b.Fatalf("read %d %v", n, err)
+				}
+			}
+		})
+	}
+}

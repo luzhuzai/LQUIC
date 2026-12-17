@@ -16,9 +16,11 @@ import (
 // Path identifies a UDP route. IPv4 addresses should be unmapped.
 type Path struct{ Local, Remote netip.AddrPort }
 type OutboundDatagram struct {
-	Path Path
-	Data []byte
-	ECN  uint8
+	Path    Path
+	Data    []byte
+	ECN     uint8
+	closing bool
+	trace   *sendTrace
 }
 
 type pathValidation struct {
@@ -273,8 +275,8 @@ func ReleaseBatch(c *Connection, batch []OutboundDatagram) {
 	finishBatch(nil, c, batch)
 }
 
-// Finish returns packet buffers and rearms the alarm in the same critical
-// section as the lifecycle snapshot. Socket writes have already completed.
+// Finish rearms the alarm and returns buffers after synchronous writes.
+// For queued writes pass nil here. The sender calls ReleaseBatch on completion.
 func (s *Scheduler) Finish(c *Connection, batch []OutboundDatagram) (ConnState, bool) {
 	return finishBatch(s, c, batch)
 }

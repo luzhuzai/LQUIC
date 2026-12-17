@@ -232,6 +232,8 @@ func Echo(ctx context.Context, addr, name string, roots *x509.CertPool, body []b
 }
 ```
 
+When the last bytes are ready, `st.WriteFinal(body)` submits them together with FIN. The same flow control and write deadlines apply as for `Write`. FIN is set only if the whole slice is accepted. A successful call ends the send direction, so omit the subsequent `Close`.
+
 On a shared connection, use `st.CancelRead(code)` and `st.CancelWrite(code)` to cancel one stream. `ResetCode()` and `StopCode()` expose the peer's application error codes.
 
 </details>
@@ -276,6 +278,7 @@ Use `q.Logger` for optional structured setup failures at debug level and HTTP/3 
 - **Priorities.** `lquic.SetStreamPriority(st, urgency, incremental)` accepts urgency 0 (highest) through 7. Incremental streams with equal urgency take turns.
 - **Migration.** `cl.Migrate(ctx, nil)` changes the local port. `cl.MigrateToPreferredAddress(ctx)` uses the server's preferred address. Set `RequireAddressValidation` on the server to enable Retry. [Routing tests](client/cid_integration_test.go) cover token reuse and connection ID rotation.
 - **HTTP/3 limits.** `MaxConcurrentRequests` caps outstanding requests across connections, including incomplete headers. `ReadHeaderTimeout` bounds header reads. Start from `http3.DefaultQPACKConfig()` to adjust table capacity or add `NeverIndex` fields.
+- **Request timing.** Set `QUICConfig.StreamTrace` to observe stream creation, queue admission, successful UDP writes, incoming STREAM frames, handler completion and pacing delays. Callbacks can run concurrently under protocol locks. Return promptly and avoid calling stream or connection methods. The [standalone latency experiment](experiments/latency/README.md) records per-request T0–T9 samples and exports CSV. Use the [existing benchmarks](benchmarks/README.md) for acceptance.
 - **Metrics.** [`conn.Stats()`](internal/transport/stats.go) reports RTT, congestion window, bytes, losses, PTO and MTU probes. `EnablePerformanceStats` adds queue counters and wait histograms. Use `tr.ConnectionStats("127.0.0.1:4433")` for a pooled connection and [`srv.Stats()`](http3/shutdown.go) for active, peak and rejected HTTP/3 requests.
 
 ### Session resumption and 0-RTT

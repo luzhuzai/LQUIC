@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/luzhuzai/LQUIC/internal/transport"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -75,32 +76,59 @@ func (x *clientExchange) watch() {
 	}
 }
 
-// Send requests and process the response concurrently. Only wait for the
-// first 100, a final response, or the bounded timeout (RFC 9110 §10.1.1).
-func (x *clientExchange) upload(allow <-chan bool, wait, timeout time.Duration) {
-	defer x.completeHalf()
-	defer x.closeBody()
-	if allow != nil {
-		timer := time.NewTimer(wait)
-		defer timer.Stop()
-		select {
-		case <-x.ctx.Done():
-			return
-		case <-x.stream.WriteAborted():
-			x.startHeaderTimer(timeout)
-			return
-		case proceed := <-allow:
-			if !proceed {
-				_ = x.stream.CancelWrite(errRequestCanceled)
-				return
-			}
-		case <-timer.C:
+// Only wait for the first 100, a final response, or the bounded timeout
+// (RFC 9110 §10.1.1).
+func (x *clientExchange) waitForContinue(allow <-chan bool, wait, timeout time.Duration) bool {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-x.ctx.Done():
+		return false
+	case <-x.stream.WriteAborted():
+		x.startHeaderTimer(timeout)
+		return false
+	case proceed := <-allow:
+		if !proceed {
+			_ = x.stream.CancelWrite(errRequestCanceled)
 		}
+		return proceed
+	case <-timer.C:
+		return true
 	}
-	if x.ctx.Err() != nil {
+}
+
+func (x *clientExchange) upload(allow <-chan bool, wait, timeout time.Duration, inline []byte) {
+	if (allow != nil && !x.waitForContinue(allow, wait, timeout)) || x.ctx.Err() != nil {
+		x.closeBody()
+		x.completeHalf()
 		return
 	}
-	err := x.peer.sendBody(x.stream, x.uploadBody)
+	if inline == nil {
+		x.finishUpload(x.peer.sendBody(x.stream, x.uploadBody), timeout)
+		return
+	}
+	b, err := prepareRequest(inline, x.uploadBody)
+	if err == nil {
+		var n int
+		n, err = transport.TryWriteFinal(x.stream, b.data[:b.n])
+		if err == nil && n < b.n {
+			// Transfer the buffer to the uploader. Waiting for credit here
+			// could prevent RoundTrip from reading an early response.
+			go func() {
+				_, e := x.stream.WriteFinal(b.data[n:b.n])
+				inlineFrames.Put(b)
+				x.finishUpload(e, timeout)
+			}()
+			return
+		}
+		inlineFrames.Put(b)
+	}
+	x.finishUpload(err, timeout)
+}
+
+func (x *clientExchange) finishUpload(err error, timeout time.Duration) {
+	defer x.completeHalf()
+	defer x.closeBody()
 	if err != nil {
 		_, stopped := x.stream.StopCode()
 		if !stopped && x.ctx.Err() == nil && x.peer.conn.Err() == nil {
@@ -160,16 +188,20 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	go x.watch()
 
 	priority := ParsePriority(req.Header.Values("Priority"))
-	var headers []byte
-	async := req.Method != http.MethodConnect && body != nil && body != http.NoBody && len(req.Header.Values("Expect")) == 0 && ConnectProtocol(req) == ""
+	var headers, inline []byte
+	hasBody := body != nil && body != http.NoBody
+	async := hasBody && !x.connect && len(req.Header.Values("Expect")) == 0 && ConnectProtocol(req) == ""
 	if priority != (Priority{Urgency: 3}) {
 		err = stream.SetPriority(priority.Urgency, priority.Incremental)
 	}
 	if err == nil {
-		if async {
-			headers, err = peer.encodeRequest(stream, req)
-		} else {
-			err = peer.writeRequest(stream, req)
+		headers, err = peer.encodeRequest(stream, req)
+		if err == nil {
+			if canInlineRequest(req, headers) {
+				inline = headers
+			} else if !async {
+				err = writeFrame(stream, frameHeaders, headers)
+			}
 		}
 	}
 	if err != nil {
@@ -200,11 +232,10 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if allow != nil {
 		received100 = func() { allow <- true }
 	}
-	if (body == nil || body == http.NoBody) && len(req.Trailer) == 0 {
-		x.upload(nil, 0, t.ResponseHeaderTimeout)
+	if inline != nil || !hasBody && len(req.Trailer) == 0 {
+		x.upload(nil, 0, t.ResponseHeaderTimeout, inline)
 	} else if async {
-		// Queue the header and the first DATA frame from the same goroutine.
-		// Headers are sent before any potentially blocking read of the body.
+		// Send headers before any potentially blocking read of the body.
 		go func() {
 			if e := writeFrame(stream, frameHeaders, headers); e != nil {
 				x.cancel(e)
@@ -214,10 +245,10 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 				x.completeHalf()
 				return
 			}
-			x.upload(nil, 0, t.ResponseHeaderTimeout)
+			x.upload(nil, 0, t.ResponseHeaderTimeout, nil)
 		}()
 	} else {
-		go x.upload(allow, wait, t.ResponseHeaderTimeout)
+		go x.upload(allow, wait, t.ResponseHeaderTimeout, nil)
 	}
 	resp, err := peer.readResponse(stream, req, received100)
 	if allow != nil {

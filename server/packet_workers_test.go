@@ -318,3 +318,56 @@ func TestPacketWorkersMultipathTimers(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestShutdownObservesCancellationWhileWriterBusy(t *testing.T) {
+	s := workerServer(t, Config{})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	cl, err := client.New(client.Config{
+		RemoteAddr: s.Addr().String(),
+		TLSConfig:  &tls.Config{InsecureSkipVerify: true}, // test fixture
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	if err = cl.ConnectContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := s.Accept(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	var worker *packetWorker
+	for _, entry := range s.active {
+		if entry.conn == conn {
+			worker = entry.worker
+		}
+	}
+	s.mu.Unlock()
+	if worker == nil {
+		t.Fatal("connection has no worker")
+	}
+	// Model backpressure from a full batch queue while draining peers.
+	worker.sendMu.Lock()
+	defer worker.sendMu.Unlock()
+	shutdown, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- s.Shutdown(shutdown) }()
+	select {
+	case <-conn.Done():
+		stop()
+	case <-ctx.Done():
+		t.Fatal("shutdown didn't start")
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("shutdown waited on busy writer despite cancellation")
+	}
+}

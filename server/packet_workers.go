@@ -13,6 +13,8 @@ import (
 // A connection stays on its original worker across CID rotations, preferred
 // addresses, NAT rebinding and multipath. Only this worker calls Next.
 type packetWorker struct {
+	sendMu    sync.Mutex // Shutdown can also flush while the worker is active.
+	sender    transport.UDPSender[writeRoute]
 	scheduler *transport.Scheduler
 	input     chan udpInput
 }

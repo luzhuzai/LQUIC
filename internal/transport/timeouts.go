@@ -10,9 +10,7 @@ import (
 // Idle and handshake expiration silently discard state without sending a close.
 func (c *Connection) expireLocked(err error) {
 	c.closeErr = err
-	if c.streamManager != nil {
-		c.streamManager.AbortReads()
-	}
+	c.abortStreamsLocked()
 	if c.tls != nil {
 		_ = c.tls.Close()
 	}

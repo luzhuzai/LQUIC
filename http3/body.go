@@ -1,6 +1,7 @@
 package http3
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/textproto"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -384,7 +386,7 @@ func (p *peerControlState) writeTrailers(stream *transport.Stream, h http.Header
 	return p.writeFields(stream, fields)
 }
 
-var smallRequestBuffers = sync.Pool{New: func() any { return new([requestPrefix + 1024]byte) }}
+var smallRequestBuffers = sync.Pool{New: func() any { return new([requestPrefix + maxInlineBody]byte) }}
 
 // Reserve a byte for DATA and at most four bytes for its length.
 // Frame each read immediately, including short reads from a streaming body.
@@ -408,11 +410,59 @@ type requestUpload struct {
 	Trailer       http.Header
 }
 
+// http.NewRequest wraps bytes.Buffer, bytes.Reader and strings.Reader with
+// io.NopCloser. As in net/http, check the exact wrapper and reader types.
+// A Content-Length, GetBody or WriterTo alone cannot rule out a blocking
+// Read. Fall back to streaming if the wrapper representation ever changes.
+var memoryBodyWrapper = reflect.TypeOf(io.NopCloser((*bytes.Reader)(nil)))
+
+func canInlineRequest(req *http.Request, block []byte) bool {
+	if req.Method == http.MethodConnect || len(req.Trailer) != 0 || len(block) > maxInlineMessage {
+		return false
+	}
+	for name := range req.Header {
+		if strings.EqualFold(name, "Expect") || strings.EqualFold(name, "Trailer") {
+			return false
+		}
+	}
+	if req.Body == nil || req.Body == http.NoBody {
+		return req.ContentLength <= 0
+	}
+	if req.ContentLength <= 0 || req.ContentLength > maxInlineBody || len(block)+int(req.ContentLength) > maxInlineMessage {
+		return false
+	}
+	v := reflect.ValueOf(req.Body)
+	if v.Type() != memoryBodyWrapper || v.Kind() != reflect.Struct || v.NumField() != 1 || !v.Field(0).CanInterface() {
+		return false
+	}
+	switch r := v.Field(0).Interface().(type) {
+	case *bytes.Buffer:
+		return r != nil && r.Len() == int(req.ContentLength)
+	case *bytes.Reader:
+		return r != nil && r.Len() == int(req.ContentLength)
+	case *strings.Reader:
+		return r != nil && r.Len() == int(req.ContentLength)
+	}
+	return false
+}
+
+func prepareRequest(block []byte, req requestUpload) (*frameBuffer, error) {
+	size := int(max(0, req.ContentLength))
+	store, payload := prepareMessage(block, size)
+	if size > 0 {
+		if _, err := io.ReadFull(req.Body, payload); err != nil {
+			inlineFrames.Put(store)
+			return nil, err
+		}
+	}
+	return store, nil
+}
+
 func (p *peerControlState) sendBody(stream *transport.Stream, req requestUpload) error {
 	if req.Body != nil && req.Body != http.NoBody {
 		var storage []byte
-		if req.ContentLength > 0 && req.ContentLength <= 1024 {
-			b := smallRequestBuffers.Get().(*[requestPrefix + 1024]byte)
+		if req.ContentLength > 0 && req.ContentLength <= maxInlineBody {
+			b := smallRequestBuffers.Get().(*[requestPrefix + maxInlineBody]byte)
 			defer smallRequestBuffers.Put(b)
 			storage = b[:]
 		} else {

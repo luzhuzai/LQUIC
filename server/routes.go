@@ -3,19 +3,17 @@ package server
 import (
 	"net"
 	"slices"
-	"sync"
 
 	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 // peerConn is copied on migration and during shutdown. All copies share
 // one peerState, which also distinguishes successive uses of the same key.
-// The server mutex protects both reverse indexes, not sendMu.
+// The server mutex protects both reverse indexes.
 type peerState struct {
 	server  *Server
 	worker  *packetWorker
 	primary string
-	sendMu  sync.Mutex
 
 	aliases   []string
 	resetKeys [][16]byte

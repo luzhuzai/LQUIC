@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	"github.com/luzhuzai/LQUIC/internal/flowcontrol"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 var (
@@ -182,6 +183,7 @@ type Stream struct {
 	readAborted       chan struct{}
 	stopCode          *uint64
 	sendOffset        uint64
+	sending           []wire.StreamFrame
 	readEnded         atomic.Bool
 	earlyData         bool
 	canRead, canWrite bool
@@ -428,20 +430,29 @@ func (s *Stream) Write(p []byte) (offset uint64, n int, err error) {
 func (s *Stream) WriteWithFIN(p []byte, fin bool) (offset uint64, n int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.checkWriteLocked(len(p)); err != nil {
+		return s.sendOffset, 0, err
+	}
+	return s.reserveWriteLocked(len(p), fin)
+}
+
+func (s *Stream) checkWriteLocked(length int) error {
 	if s.stopCode != nil {
-		return s.sendOffset, 0, ErrStopped
+		return ErrStopped
 	}
 	if !s.canWrite || s.sendClosed {
-		return s.sendOffset, 0, ErrStreamClosed
+		return ErrStreamClosed
 	}
+	if length > 0 && s.deadlines != nil {
+		return deadlineError(s.deadlines.write)
+	}
+	return nil
+}
+
+func (s *Stream) reserveWriteLocked(length int, fin bool) (offset uint64, n int, err error) {
 	offset = s.sendOffset
-	if len(p) > 0 {
-		if s.deadlines != nil {
-			if err := deadlineError(s.deadlines.write); err != nil {
-				return offset, 0, err
-			}
-		}
-		accepted, e := s.manager.sender.Reserve(s.id, offset, uint64(len(p)))
+	if length > 0 {
+		accepted, e := s.manager.sender.Reserve(s.id, offset, uint64(length))
 		if e != nil {
 			return offset, 0, e
 		}
@@ -451,7 +462,7 @@ func (s *Stream) WriteWithFIN(p []byte, fin bool) (offset uint64, n int, err err
 		n = int(accepted)
 		s.sendOffset += accepted
 	}
-	s.sendClosed = fin && n == len(p)
+	s.sendClosed = fin && n == length
 	return offset, n, nil
 }
 
