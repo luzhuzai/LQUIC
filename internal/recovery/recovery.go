@@ -1,0 +1,1021 @@
+// Package recovery implements QUIC loss detection and selectable congestion
+// control for RFC 9002. It deliberately knows nothing about wire
+// encoding: the transport supplies acknowledged packet-number ranges and uses
+// lost packets to reschedule frames.
+package recovery
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"time"
+
+	"LQUIC/internal/congestion"
+)
+
+var (
+	ErrInvalidAck         = errors.New("quic recovery: invalid ACK ranges")
+	ErrAckForUnsentPacket = errors.New("quic recovery: ACK covers an unsent packet number")
+	ErrInvalidSentPacket  = errors.New("quic recovery: invalid or duplicate sent packet")
+	ErrBBRAlreadyStarted  = errors.New("quic recovery: BBR must be selected before packet history begins")
+	ErrBBRAlreadyEnabled  = errors.New("quic recovery: BBR is already enabled")
+)
+
+type Space uint8
+
+const (
+	Initial Space = iota
+	Handshake
+	Application
+)
+
+// Range is an inclusive packet-number interval.
+type Range struct {
+	Smallest uint64
+	Largest  uint64
+}
+
+// SentPacket records the recovery-relevant state for a sent QUIC packet.
+// Frames is opaque to this package and is returned when the packet is lost.
+type SentPacket struct {
+	MTUProbe        bool
+	AppLimited      bool
+	Number          uint64
+	SentAt          time.Time
+	Bytes           int
+	AckEliciting    bool
+	InFlight        bool
+	Retransmittable bool
+	Frames          []any
+	ECN             ECNMark
+	historyID       uint64
+}
+
+type LossEvent struct {
+	Space   Space
+	Packets []SentPacket
+}
+
+// RTTStats follows the smoothed RTT / variance estimator in RFC 9002.
+type RTTStats struct {
+	Latest      time.Duration
+	Smoothed    time.Duration
+	Variance    time.Duration
+	Min         time.Duration
+	MaxAckDelay time.Duration
+	Initialized bool
+}
+
+// Congestion is a NewReno controller with QUIC's packet accounting rules.
+type Congestion struct {
+	MSS             int
+	Window          int
+	SlowStartThresh int
+	BytesInFlight   int
+	recoveryStart   time.Time
+}
+
+type detector struct {
+	// sent is a window into storage, in increasing packet number order.
+	sent, storage        []SentPacket
+	latest, earliestLoss time.Time
+	latestPN             uint64
+	lossPending          bool
+	sentRanges           []Range
+	largestSent          uint64
+	hasSent              bool
+	largestAcked         uint64
+	hasAcked             bool
+	lastAckElicit        time.Time
+	lastECN              ECNCounts
+	sentECN              ECNCounts
+	auxiliary            []SentPacket
+}
+
+// Controller owns packet history, RTT estimates, loss detection, PTO state,
+// and congestion control for all three QUIC packet number spaces. NewReno is
+// selected by default. CUBIC, BBRv1 and BBRv2 are available before sending.
+type Controller struct {
+	RTT                        RTTStats
+	Congestion                 Congestion
+	spaces                     [3]detector
+	maxAckDelay                time.Duration
+	granularity                time.Duration
+	handshakeConfirmed         bool
+	ptoCount                   uint32
+	isClient                   bool
+	peerAddressValidated       bool
+	appLimited                 bool
+	history                    *packetHistory
+	lossTimes                  map[uint64]time.Time
+	historySeq, lastPersistent uint64
+	ecnDisabled                bool
+	cubic                      *congestion.Cubic
+	lastTimeout                time.Time
+	avoidanceAckedBytes        int
+	bbr                        *congestion.Controller
+	nextPacingTime             time.Time
+	pacer                      pacer
+	ecnTrial                   ecnTrial
+}
+
+// EnableBBR selects BBRv1 before packet history starts. NewReno remains the
+// default when this method is not called. The selection is connection-wide,
+// covering all packet-number spaces.
+func (c *Controller) EnableBBR(config congestion.Config) error {
+	return c.enableBBR(config, false)
+}
+
+// EnableBBRv2 selects the loss- and ECN-aware bandwidth probing model.
+func (c *Controller) EnableBBRv2(config congestion.Config) error {
+	return c.enableBBR(config, true)
+}
+
+// EnableCubic selects RFC 9438 before sending the first packet.
+func (c *Controller) EnableCubic() error {
+	if c.bbr != nil || c.cubic != nil {
+		return errors.New("quic recovery: controller already selected")
+	}
+	for i := range c.spaces {
+		if c.spaces[i].hasSent {
+			return errors.New("quic recovery: controller selection after a send")
+		}
+	}
+	c.cubic = new(congestion.Cubic)
+	return nil
+}
+
+func (c *Controller) enableBBR(config congestion.Config, v2 bool) error {
+	if c.bbr != nil || c.cubic != nil {
+		return ErrBBRAlreadyEnabled
+	}
+	for i := range c.spaces {
+		if c.spaces[i].hasSent || len(c.spaces[i].sentRanges) != 0 || len(c.spaces[i].sent) != 0 {
+			return ErrBBRAlreadyStarted
+		}
+	}
+	if config.MaxDatagramSize == 0 {
+		config.MaxDatagramSize = c.Congestion.MSS
+	}
+	create := congestion.New
+	if v2 {
+		create = congestion.NewBBRv2
+	}
+	bbr, err := create(config)
+	if err != nil {
+		return err
+	}
+	c.bbr = bbr
+	c.Congestion.MSS = config.MaxDatagramSize
+	c.Congestion.Window = bbr.Cwnd()
+	c.Congestion.BytesInFlight = bbr.BytesInFlight()
+	c.Congestion.SlowStartThresh = int(^uint(0) >> 1)
+	return nil
+}
+
+// BBREnabled reports whether a BBR model was selected.
+func (c *Controller) BBREnabled() bool { return c.bbr != nil }
+
+func New(maxDatagramSize int, maxAckDelay time.Duration) *Controller {
+	if maxDatagramSize < 1200 {
+		maxDatagramSize = 1200
+	}
+	if maxAckDelay < 0 {
+		maxAckDelay = 0
+	}
+	maxCwnd := maxInt(14720, saturatingMulInt(maxDatagramSize, 2))
+	initialWindow := minInt(saturatingMulInt(maxDatagramSize, 10), maxCwnd)
+	c := &Controller{
+		maxAckDelay: maxAckDelay,
+		granularity: time.Millisecond,
+		Congestion:  Congestion{MSS: maxDatagramSize, Window: initialWindow, SlowStartThresh: int(^uint(0) >> 1)},
+		RTT:         RTTStats{Smoothed: 333 * time.Millisecond, Variance: 333 * time.Millisecond / 2, MaxAckDelay: maxAckDelay},
+	}
+	return c
+}
+
+func (c *Controller) state(space Space) *detector {
+	if space > Application {
+		return nil
+	}
+	return &c.spaces[space]
+}
+
+// OnPacketSent registers a packet after it has been handed to the socket.
+func (c *Controller) OnPacketSent(space Space, p SentPacket) error {
+	d := c.state(space)
+	if d == nil {
+		return ErrInvalidSentPacket
+	}
+	if p.Bytes < 0 || p.ECN > ECT0 {
+		return ErrInvalidSentPacket
+	}
+	if p.Number > (1<<62)-1 {
+		return ErrInvalidSentPacket
+	}
+	if p.AckEliciting && !p.InFlight {
+		return ErrInvalidSentPacket
+	}
+	if d.hasSent && p.Number <= d.largestSent {
+		return fmt.Errorf("%w: packet number %d is not greater than %d", ErrInvalidSentPacket, p.Number, d.largestSent)
+	}
+	p.AppLimited = c.appLimited
+	if p.InFlight {
+		if p.Bytes > int(^uint(0)>>1)-c.Congestion.BytesInFlight {
+			return ErrInvalidSentPacket
+		}
+		if c.bbr != nil {
+			if err := c.bbr.OnPacketSent(congestion.Packet{
+				ID: bbrPacketID(space, p.Number), Bytes: p.Bytes, SentAt: p.SentAt,
+				AckEliciting: p.AckEliciting, InFlight: true,
+			}); err != nil {
+				return fmt.Errorf("%w: BBR send accounting: %v", ErrInvalidSentPacket, err)
+			}
+		}
+		c.Congestion.BytesInFlight += p.Bytes
+		c.syncBBR()
+	}
+	if n := len(d.sentRanges); n != 0 && d.sentRanges[n-1].Largest < (1<<62)-1 && d.sentRanges[n-1].Largest+1 == p.Number {
+		d.sentRanges[n-1].Largest = p.Number
+	} else {
+		d.sentRanges = append(d.sentRanges, Range{Smallest: p.Number, Largest: p.Number})
+	}
+	if !d.hasSent || p.Number > d.largestSent {
+		d.largestSent, d.hasSent = p.Number, true
+	}
+	if p.AckEliciting && p.InFlight {
+		d.lastAckElicit = p.SentAt
+	}
+	if p.AckEliciting {
+		c.updatePacer(p.SentAt, p.Bytes)
+	}
+	if p.ECN != NotECT && !c.ecnTrial.validated {
+		c.ecnTrial.sent++
+	}
+	if !p.MTUProbe {
+		c.track(&p)
+	}
+	switch p.ECN {
+	case ECT0:
+		d.sentECN.ECT0++
+	case ECT1:
+		d.sentECN.ECT1++
+	}
+	// ACK-only packets can still be the largest newly acknowledged
+	// number in a range and provide its RTT sample (RFC 9002 §5.1).
+	if p.InFlight {
+		if len(d.sent) == cap(d.sent) {
+			if len(d.sent)*2 < cap(d.storage) {
+				n := copy(d.storage[:cap(d.storage)], d.sent)
+				clear(d.storage[n:cap(d.storage)])
+				d.sent = d.storage[:n]
+			} else {
+				d.storage = make([]SentPacket, len(d.sent), max(16, 2*len(d.sent)))
+				copy(d.storage, d.sent)
+				d.sent = d.storage
+			}
+		}
+		d.sent = append(d.sent, p)
+		if p.AckEliciting && p.SentAt.After(d.latest) {
+			d.latest, d.latestPN = p.SentAt, p.Number
+		}
+	} else {
+		p.Frames = nil
+		d.remember(p)
+	}
+	return nil
+}
+
+// OnAckReceived acknowledges every packet covered by ranges, updates RTT,
+// removes acknowledged packets, and immediately detects packet/time-threshold
+// losses. The returned packets are the frames the transport should retransmit.
+func (c *Controller) OnAckReceived(space Space, ranges []Range, ackDelay time.Duration, now time.Time) (acked []SentPacket, lost []SentPacket, err error) {
+	return c.AppendAcknowledged(nil, space, ranges, ackDelay, nil, now)
+}
+
+// ECNCounts contains the cumulative ECN counters carried by ACK_ECN.
+type ECNCounts struct{ ECT0, ECT1, CE uint64 }
+
+// OnAckReceivedWithECN is OnAckReceived with cumulative ACK_ECN feedback.
+// ECN validation failures disable marking on this path.
+// They do not turn an otherwise valid ACK into a connection error.
+func (c *Controller) OnAckReceivedWithECN(space Space, ranges []Range, ackDelay time.Duration, ecn *ECNCounts, now time.Time) (acked []SentPacket, lost []SentPacket, err error) {
+	return c.AppendAcknowledged(nil, space, ranges, ackDelay, ecn, now)
+}
+
+// AppendAcknowledged reuses caller-owned scratch for newly acknowledged packets.
+func (c *Controller) AppendAcknowledged(scratch []SentPacket, space Space, ranges []Range, ackDelay time.Duration, ecn *ECNCounts, now time.Time) (acked []SentPacket, lost []SentPacket, err error) {
+	d := c.state(space)
+	if d == nil || len(ranges) == 0 {
+		return nil, nil, ErrInvalidAck
+	}
+	acked = scratch[:0]
+	valid := ranges
+	ordered := true
+	for i, r := range ranges {
+		if r.Smallest > r.Largest || r.Largest > (1<<62)-1 {
+			return nil, nil, ErrInvalidAck
+		}
+		if i > 0 && ranges[i-1].Largest < r.Largest {
+			ordered = false
+		}
+	}
+	if !ordered {
+		valid = append([]Range(nil), ranges...)
+		sort.Slice(valid, func(i, j int) bool { return valid[i].Largest > valid[j].Largest })
+	}
+	for i := 1; i < len(valid); i++ {
+		// Distinct ACK ranges must have at least one unacknowledged packet
+		// between them; adjacent ranges have a canonical single-range form.
+		if valid[i-1].Smallest < 2 || valid[i].Largest > valid[i-1].Smallest-2 {
+			return nil, nil, ErrInvalidAck
+		}
+	}
+	largest := valid[0].Largest
+	if !d.hasSent || largest > d.largestSent {
+		return nil, nil, fmt.Errorf("%w: largest acknowledged %d, largest sent %d", ErrAckForUnsentPacket, largest, d.largestSent)
+	}
+	for _, ackRange := range valid {
+		i := sort.Search(len(d.sentRanges), func(i int) bool { return d.sentRanges[i].Largest >= ackRange.Largest })
+		if i == len(d.sentRanges) || ackRange.Smallest < d.sentRanges[i].Smallest {
+			return nil, nil, fmt.Errorf("%w: ACK range [%d,%d] includes an unsent packet", ErrAckForUnsentPacket, ackRange.Smallest, ackRange.Largest)
+		}
+	}
+	advances := !d.hasAcked || largest > d.largestAcked
+	if advances {
+		d.largestAcked, d.hasAcked = largest, true
+	}
+	flight := c.BytesInFlight()
+	var largestSentAt time.Time
+	var newlyMarked ECNCounts
+	hasAckElicitingAck := false
+	noteAck := func(p SentPacket) {
+		if p.Number == largest {
+			largestSentAt = p.SentAt
+		}
+		switch p.ECN {
+		case ECT0:
+			newlyMarked.ECT0++
+		case ECT1:
+			newlyMarked.ECT1++
+		}
+		if p.AckEliciting {
+			hasAckElicitingAck = true
+		}
+		c.noteDelivery(p)
+	}
+	// An ACK can only affect the prefix up to largest. Keep holes
+	// immediately before the untouched suffix so a cumulative ACK never
+	// copies the rest of a large flight.
+	end, ri := 0, len(valid)-1
+	var holes []SentPacket
+	for end < len(d.sent) && d.sent[end].Number <= largest {
+		p := d.sent[end]
+		end++
+		for ri >= 0 && valid[ri].Largest < p.Number {
+			ri--
+		}
+		if ri < 0 || valid[ri].Smallest > p.Number {
+			holes = append(holes, p)
+			continue
+		}
+		if acked == nil {
+			acked = make([]SentPacket, 0, min(4, len(d.sent)))
+		}
+		acked = append(acked, p)
+		c.Congestion.BytesInFlight -= p.Bytes
+		noteAck(p)
+	}
+	d.consume(end, holes)
+	// Lost and ACK-only packets have no outstanding flight or frames.
+	// A late ACK for either can still break a persistent-loss interval.
+	kept := d.auxiliary[:0]
+	for _, p := range d.auxiliary {
+		if contains(valid, p.Number) {
+			noteAck(p)
+		} else {
+			kept = append(kept, p)
+		}
+	}
+	d.auxiliary = kept
+	if hasAckElicitingAck && (!c.isClient || c.peerAddressValidated || space == Handshake || c.handshakeConfirmed) {
+		c.ptoCount = 0
+	}
+	if c.isClient && space == Handshake {
+		c.peerAddressValidated = true
+	}
+	var sample time.Duration
+	if hasAckElicitingAck && !largestSentAt.IsZero() && !now.Before(largestSentAt) {
+		sample = now.Sub(largestSentAt)
+		c.updateRTT(sample, ackDelay, space == Application)
+	}
+	if c.bbr != nil {
+		for i, p := range acked {
+			var rtt time.Duration
+			if i == len(acked)-1 {
+				rtt = sample
+			}
+			_ = c.bbr.OnPacketAcked(congestion.Ack{
+				ID: bbrPacketID(space, p.Number), AckedAt: now, RTT: rtt,
+			})
+		}
+		c.syncBBR()
+	}
+	if advances {
+		c.processECN(d, ecn, newlyMarked, largestSentAt, now, flight)
+	}
+	lost = c.detectLost(space, d, now, flight)
+	if len(acked) > 0 && c.bbr == nil {
+		c.onCongestionAck(acked, now, flight)
+	}
+	c.updatePacer(now, 0)
+	return acked, lost, nil
+}
+
+func contains(rs []Range, pn uint64) bool {
+	if len(rs) == 1 {
+		return rs[0].Smallest <= pn && pn <= rs[0].Largest
+	}
+	i := sort.Search(len(rs), func(i int) bool { return rs[i].Smallest <= pn })
+	return i < len(rs) && pn <= rs[i].Largest
+}
+
+func (c *Controller) updateRTT(sample, ackDelay time.Duration, application bool) {
+	c.RTT.Latest = sample
+	if !c.RTT.Initialized {
+		c.RTT.Min = sample
+		c.RTT.Smoothed = sample
+		c.RTT.Variance = sample / 2
+		c.RTT.Initialized = true
+		return
+	}
+	if sample < c.RTT.Min {
+		c.RTT.Min = sample
+	}
+	adjusted := sample
+	if application {
+		if ackDelay < 0 {
+			ackDelay = 0
+		}
+		if c.handshakeConfirmed && ackDelay > c.maxAckDelay {
+			ackDelay = c.maxAckDelay
+		}
+		// Equivalent to sample >= min_rtt + ack_delay without risking
+		// overflow in the addition.
+		if sample >= c.RTT.Min && sample-c.RTT.Min >= ackDelay {
+			adjusted -= ackDelay
+		}
+	}
+	c.RTT.Smoothed = weightedDuration(c.RTT.Smoothed, 7, adjusted, 1, 8)
+	delta := c.RTT.Smoothed - adjusted
+	if delta < 0 {
+		delta = -delta
+	}
+	c.RTT.Variance = weightedDuration(c.RTT.Variance, 3, delta, 1, 4)
+}
+
+func (c *Controller) lossDelay() time.Duration {
+	base := c.RTT.Latest
+	if c.RTT.Smoothed > base {
+		base = c.RTT.Smoothed
+	}
+	if base == 0 {
+		base = 333 * time.Millisecond
+	}
+	d := addDurationSaturated(base, base/8)
+	if d < c.granularity {
+		d = c.granularity
+	}
+	return d
+}
+
+func (c *Controller) detectLost(space Space, d *detector, now time.Time, flight int) []SentPacket {
+	if !d.hasAcked {
+		return nil
+	}
+	delay := c.lossDelay()
+	var lost []SentPacket
+	d.lossPending = false
+	end := 0
+	var holes [3]SentPacket
+	kept := holes[:0]
+	for end < len(d.sent) && d.sent[end].Number <= d.largestAcked {
+		p := d.sent[end]
+		end++
+		if d.largestAcked-p.Number >= 3 || now.Sub(p.SentAt) >= delay {
+			lost = append(lost, p)
+		} else {
+			kept = append(kept, p)
+			if !d.lossPending || p.SentAt.Before(d.earliestLoss) {
+				d.earliestLoss = p.SentAt
+				d.lossPending = true
+			}
+		}
+	}
+	d.consume(end, kept)
+	if len(lost) > 0 {
+		for _, p := range lost {
+			c.Congestion.BytesInFlight -= p.Bytes
+			if p.MTUProbe {
+				if c.bbr != nil {
+					_ = c.bbr.DiscardPacket(bbrPacketID(space, p.Number))
+				}
+				d.remember(p)
+				continue
+			}
+			if p.ECN != NotECT && !c.ecnTrial.validated {
+				c.ecnTrial.lost++
+				if c.ecnTrial.lost == c.ecnTrial.sent {
+					c.ecnDisabled = true
+				}
+			}
+			d.remember(p)
+			if c.bbr != nil {
+				_ = c.bbr.OnPacketLost(bbrPacketID(space, p.Number), now)
+			}
+		}
+		if c.bbr == nil {
+			c.onCongestionLoss(lost, now, flight)
+		}
+		c.checkPersistentCongestion(lost, now)
+		c.syncBBR()
+	}
+	return lost
+}
+
+func (c *Controller) onCongestionAck(acked []SentPacket, now time.Time, flight int) {
+	if c.cubic != nil && flight < c.Congestion.Window/2 {
+		c.cubic.Pause()
+		return
+	}
+	var cubicAcked int
+	for _, p := range acked {
+		if p.MTUProbe || !p.InFlight || p.Bytes <= 0 || p.AppLimited || (!c.Congestion.recoveryStart.IsZero() && !p.SentAt.After(c.Congestion.recoveryStart)) {
+			continue
+		}
+		if c.Congestion.Window < c.Congestion.SlowStartThresh {
+			c.Congestion.Window = saturatingAddInt(c.Congestion.Window, p.Bytes)
+		} else if c.cubic != nil {
+			cubicAcked = saturatingAddInt(cubicAcked, p.Bytes)
+		} else {
+			// Accumulate acknowledged bytes and add at most one MSS for
+			// each congestion window acknowledged (RFC 9002 Appendix B).
+			c.avoidanceAckedBytes = saturatingAddInt(c.avoidanceAckedBytes, p.Bytes)
+			if c.Congestion.Window > 0 && c.avoidanceAckedBytes >= c.Congestion.Window {
+				inc := c.avoidanceAckedBytes / c.Congestion.Window
+				c.avoidanceAckedBytes %= c.Congestion.Window
+				c.Congestion.Window = saturatingAddInt(c.Congestion.Window, saturatingMulInt(c.Congestion.MSS, inc))
+			}
+		}
+	}
+	if cubicAcked > 0 {
+		c.Congestion.Window = c.cubic.Increase(now, c.RTT.Smoothed, c.Congestion.Window, cubicAcked, c.Congestion.MSS)
+	}
+}
+
+func (c *Controller) onCongestionLoss(lost []SentPacket, now time.Time, flight int) {
+	var latestSent time.Time
+	for _, p := range lost {
+		if p.MTUProbe || !p.InFlight || p.Bytes <= 0 {
+			continue
+		}
+		if p.SentAt.After(latestSent) {
+			latestSent = p.SentAt
+		}
+	}
+	if !latestSent.IsZero() {
+		c.onCongestionEvent(latestSent, now, flight)
+	}
+}
+
+func (c *Controller) onCongestionEvent(sentAt, now time.Time, flight int) {
+	if !c.Congestion.recoveryStart.IsZero() && !sentAt.After(c.Congestion.recoveryStart) {
+		return
+	}
+	mss := maxInt(c.Congestion.MSS, 1200)
+	c.Congestion.recoveryStart = now
+	c.Congestion.SlowStartThresh = maxInt(c.Congestion.Window/2, saturatingMulInt(2, mss))
+	if c.cubic != nil {
+		c.Congestion.SlowStartThresh = c.cubic.Reduce(c.Congestion.Window, flight, mss)
+	}
+	c.Congestion.Window = c.Congestion.SlowStartThresh
+	c.avoidanceAckedBytes = 0
+}
+
+// LossTime returns the earliest time at which a packet can be declared lost.
+func (c *Controller) LossTime(space Space) time.Time {
+	d := c.state(space)
+	if d == nil || !d.hasAcked {
+		return time.Time{}
+	}
+	if !d.lossPending {
+		return time.Time{}
+	}
+	return d.earliestLoss.Add(c.lossDelay())
+}
+
+func (d *detector) consume(n int, kept []SentPacket) {
+	if n == len(kept) {
+		return
+	}
+	last := d.sent[n-1].Number
+	skip := n - len(kept)
+	clear(d.sent[:skip])
+	d.sent = d.sent[skip:]
+	copy(d.sent, kept)
+	if d.latestPN <= last && !d.latest.IsZero() {
+		d.latest = time.Time{}
+		for _, p := range d.sent {
+			if p.AckEliciting && p.SentAt.After(d.latest) {
+				d.latest, d.latestPN = p.SentAt, p.Number
+			}
+		}
+	}
+}
+func (d *detector) clearFlight() {
+	d.sent, d.storage = nil, nil
+	d.latest = time.Time{}
+	d.lossPending = false
+}
+
+// LossAlarm chooses a single recovery deadline, with loss before PTO.
+func (c *Controller) LossAlarm() (Space, time.Time) {
+	var selected Space
+	var deadline time.Time
+	for _, loss := range []bool{true, false} {
+		for i := range c.spaces {
+			var t time.Time
+			if loss {
+				t = c.LossTime(Space(i))
+			} else {
+				t = c.PTODeadline(Space(i))
+			}
+			if !t.IsZero() && (deadline.IsZero() || t.Before(deadline)) {
+				deadline, selected = t, Space(i)
+			}
+		}
+		if !deadline.IsZero() {
+			break
+		}
+	}
+	return selected, deadline
+}
+
+// PTO returns the probe timeout for a space, including exponential backoff.
+func (c *Controller) PTO(space Space, maxAckDelay time.Duration) time.Duration {
+	d := c.state(space)
+	if d == nil {
+		return 0
+	}
+	if space == Application && !c.handshakeConfirmed {
+		return 0
+	}
+	variance := multiplyDurationSaturated(c.RTT.Variance, 4)
+	if variance < c.granularity {
+		variance = c.granularity
+	}
+	pto := addDurationSaturated(c.RTT.Smoothed, variance)
+	if space == Application && c.handshakeConfirmed {
+		if maxAckDelay < 0 {
+			maxAckDelay = c.maxAckDelay
+		}
+		pto = addDurationSaturated(pto, maxAckDelay)
+	}
+	return multiplyDurationSaturated(pto, ptoBackoff(c.ptoCount))
+}
+
+// PTODeadline returns the connection's current PTO deadline for a packet
+// number space. It is based on the latest outstanding ack-eliciting packet.
+func (c *Controller) PTODeadline(space Space) time.Time {
+	d := c.state(space)
+	if d == nil {
+		return time.Time{}
+	}
+	last := d.latest
+	if last.IsZero() {
+		// A client must keep probing until the server has validated its
+		// address, even after an ACK covering all Initial packets.
+		if !c.isClient || c.peerAddressValidated || c.handshakeConfirmed || space == Application || d.lastAckElicit.IsZero() {
+			return time.Time{}
+		}
+		for i := range c.spaces {
+			if !c.spaces[i].latest.IsZero() {
+				return time.Time{}
+			}
+		}
+		if space == Initial && c.spaces[Handshake].hasSent {
+			return time.Time{}
+		}
+		last = d.lastAckElicit
+	}
+	pto := c.PTO(space, c.maxAckDelay)
+	if pto <= 0 {
+		return time.Time{}
+	}
+	return last.Add(pto)
+}
+
+// OnLossDetectionTimeout runs loss detection and, if no packet is declared
+// lost, reports whether a PTO probe is due. The caller sends a PING or probe
+// packet when pto is true; loss frames are returned for retransmission.
+func (c *Controller) OnLossDetectionTimeout(space Space, now time.Time) (lost []SentPacket, pto bool) {
+	d := c.state(space)
+	if d == nil {
+		return nil, false
+	}
+	if lossAt := c.LossTime(space); !lossAt.IsZero() && !now.Before(lossAt) {
+		lost = c.detectLost(space, d, now, c.BytesInFlight())
+		if len(lost) != 0 {
+			return lost, false
+		}
+	}
+	// Loss-time alarms take precedence over PTO. Across packet number
+	// spaces there is a single timer and a single backoff counter.
+	if c.lastTimeout.Equal(now) {
+		return nil, false
+	}
+	selected, deadline := c.LossAlarm()
+	if !c.LossTime(selected).IsZero() {
+		return nil, false
+	}
+	if selected == space && !deadline.IsZero() && !now.Before(deadline) {
+		c.lastTimeout = now
+		c.OnPTO(space)
+		return nil, true
+	}
+	return nil, false
+}
+
+// SetHandshakeConfirmed enables max_ack_delay in application-data PTO calculation.
+func (c *Controller) SetHandshakeConfirmed() { c.handshakeConfirmed = true }
+
+// SetClientRole sets the endpoint role used by the RFC 9002 PTO reset rule.
+func (c *Controller) SetClientRole(isClient bool) { c.isClient = isClient }
+
+// SetPeerAddressValidated records completion of address validation. A client
+// must retain PTO backoff on an Initial ACK until it knows the server validated
+// its address.
+func (c *Controller) SetPeerAddressValidated() { c.peerAddressValidated = true }
+
+// SetAppLimited reports whether the sender is currently application- or
+// flow-control-limited. Snapshot the decision at send time, since the
+// application may already be writing again when an ACK arrives.
+func (c *Controller) SetAppLimited(limited bool) {
+	c.appLimited = limited
+	if limited && c.cubic != nil {
+		c.cubic.Pause()
+	}
+	if c.bbr != nil {
+		c.bbr.SetAppLimited(limited)
+	}
+}
+
+// PTOCount returns the connection-wide consecutive PTO count.
+func (c *Controller) PTOCount() uint32 { return c.ptoCount }
+
+// LastAckElicitingSentAt returns the timestamp used to arm a space's PTO.
+func (c *Controller) LastAckElicitingSentAt(space Space) time.Time {
+	if d := c.state(space); d != nil {
+		return d.lastAckElicit
+	}
+	return time.Time{}
+}
+
+// OnPTO increments the shared backoff used by every packet number space.
+func (c *Controller) OnPTO(space Space) {
+	if c.state(space) != nil && c.ptoCount < 63 {
+		c.ptoCount++
+	}
+}
+
+// ProbePacket returns the oldest outstanding retransmittable packet, leaving
+// the original in flight. A PTO alone is not evidence that a packet was lost.
+func (c *Controller) ProbePacket(space Space) (SentPacket, bool) {
+	d := c.state(space)
+	if d == nil {
+		return SentPacket{}, false
+	}
+	var oldest SentPacket
+	found := false
+	for _, p := range d.sent {
+		if p.Retransmittable && len(p.Frames) > 0 && (!found || p.Number < oldest.Number) {
+			oldest, found = p, true
+		}
+	}
+	return oldest, found
+}
+
+// RejectEarlyData releases the 0-RTT flight before replay at 1-RTT. Invoke
+// on TLS rejection before sending a 1-RTT packet. Unlike discarding Initial
+// keys, this preserves the Application packet number history.
+func (c *Controller) RejectEarlyData() {
+	d := c.state(Application)
+	c.dropFlight(Application, d)
+	d.lastAckElicit = time.Time{}
+	d.auxiliary = nil
+}
+
+func (c *Controller) dropFlight(space Space, d *detector) {
+	for _, p := range d.sent {
+		c.Congestion.BytesInFlight -= p.Bytes
+		if c.bbr != nil {
+			_ = c.bbr.DiscardPacket(bbrPacketID(space, p.Number))
+		}
+	}
+	d.clearFlight()
+	c.syncBBR()
+}
+
+// DiscardPacketNumberSpace removes recovery state after Initial or Handshake
+// keys are discarded. Application Data state cannot be discarded this way.
+func (c *Controller) DiscardPacketNumberSpace(space Space) {
+	if space == Application {
+		return
+	}
+	d := c.state(space)
+	if d == nil {
+		return
+	}
+	c.dropFlight(space, d)
+	*d = detector{}
+	c.ptoCount = 0
+}
+
+// CanSend reports whether the selected congestion controller permits another
+// packet of the given byte length.
+func (c *Controller) CanSend(bytes int) bool {
+	if c.bbr != nil {
+		return c.bbr.CanSend(bytes)
+	}
+	if bytes < 0 || c.Congestion.BytesInFlight < 0 || c.Congestion.Window < c.Congestion.BytesInFlight {
+		return false
+	}
+	return bytes <= c.Congestion.Window-c.Congestion.BytesInFlight
+}
+
+func (c *Controller) SendAllowance() int {
+	if c.bbr != nil {
+		return maxInt(0, c.bbr.Cwnd()-c.bbr.BytesInFlight())
+	}
+	return maxInt(0, c.Congestion.Window-c.Congestion.BytesInFlight)
+}
+
+func (c *Controller) BytesInFlight() int { return c.Congestion.BytesInFlight }
+
+// PacingRate returns bytes per second. Window-based algorithms send at
+// 1.25 cwnd per smoothed RTT (RFC 9002 §7.7).
+func (c *Controller) PacingRate() float64 {
+	if c.bbr == nil {
+		return 1.25 * float64(c.Congestion.Window) / max(c.RTT.Smoothed, c.granularity).Seconds()
+	}
+	return c.bbr.PacingRate()
+}
+
+// PacingReady reports whether another ack-eliciting packet can be sent now.
+func (c *Controller) PacingReady(now time.Time) bool {
+	return c.nextPacingTime.IsZero() || !now.Before(c.nextPacingTime)
+}
+
+// TickCongestion advances time-based congestion-controller state. Call this
+// from the connection timer so BBR can enter and leave ProbeRTT while idle.
+func (c *Controller) TickCongestion(now time.Time) {
+	if c.bbr == nil {
+		return
+	}
+	c.bbr.Tick(now)
+	c.syncBBR()
+	c.updatePacer(now, 0)
+}
+
+// syncBBR mirrors BBR's accounting into the established recovery-facing
+// congestion fields so callers have one source-independent snapshot.
+func (c *Controller) syncBBR() {
+	if c.bbr == nil {
+		return
+	}
+	c.Congestion.Window = c.bbr.Cwnd()
+	c.Congestion.BytesInFlight = c.bbr.BytesInFlight()
+}
+
+// The two low bits identify packet-number space; the remaining bits preserve
+// the full QUIC packet-number range and avoid per-space ID collisions.
+func bbrPacketID(space Space, number uint64) uint64 {
+	return number<<2 | uint64(space)
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func saturatingMulInt(a, b int) int {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	max := int(^uint(0) >> 1)
+	if a > max/b {
+		return max
+	}
+	return a * b
+}
+
+func saturatingAddInt(a, b int) int {
+	max := int(^uint(0) >> 1)
+	min := -max - 1
+	if b > 0 && a > max-b {
+		return max
+	}
+	if b < 0 && a < min-b {
+		return min
+	}
+	return a + b
+}
+
+func addDurationSaturated(a, b time.Duration) time.Duration {
+	max := time.Duration(1<<63 - 1)
+	min := time.Duration(-1 << 63)
+	if b > 0 && a > max-b {
+		return max
+	}
+	if b < 0 && a < min-b {
+		return min
+	}
+	return a + b
+}
+
+func weightedDuration(a time.Duration, aw uint64, b time.Duration, bw, denominator uint64) time.Duration {
+	if denominator == 0 {
+		return 0
+	}
+	// The inputs are nonnegative RTT measurements. Splitting quotient and
+	// remainder avoids overflowing the intermediate weighted sum.
+	qa, qb := uint64(a)/denominator, uint64(b)/denominator
+	ra, rb := uint64(a)%denominator, uint64(b)%denominator
+	whole := qa*aw + qb*bw
+	frac := (ra*aw + rb*bw) / denominator
+	max := uint64(1<<63 - 1)
+	if whole > max || frac > max-whole {
+		return time.Duration(max)
+	}
+	return time.Duration(whole + frac)
+}
+
+func ptoBackoff(count uint32) uint64 {
+	if count >= 63 {
+		return uint64(1) << 63
+	}
+	return uint64(1) << count
+}
+
+func multiplyDurationSaturated(d time.Duration, factor uint64) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	if factor == 0 {
+		return 0
+	}
+	if uint64(d) > uint64(^uint64(0)>>1)/factor {
+		return time.Duration(^uint64(0) >> 1)
+	}
+	return d * time.Duration(factor)
+}
+
+// RewriteFrames updates retransmission obligations without altering wire
+// byte counts, delivery samples or congestion state. Returning nil removes
+// a superseded frame, e.g. bytes beyond a reliable stream reset prefix.
+func (c *Controller) RewriteFrames(space Space, edit func(any) any) {
+	d := c.state(space)
+	if d == nil {
+		return
+	}
+	for pn, p := range d.sent {
+		if !p.Retransmittable {
+			continue
+		}
+		kept := p.Frames[:0]
+		for _, f := range p.Frames {
+			if v := edit(f); v != nil {
+				kept = append(kept, v)
+			}
+		}
+		clear(p.Frames[len(kept):])
+		p.Frames, p.Retransmittable = kept, len(kept) > 0
+		d.sent[pn] = p
+	}
+}
+
+func (c *Controller) CongestionDeadline() time.Time {
+	if c.bbr != nil {
+		return c.bbr.NextDeadline()
+	}
+	return time.Time{}
+}

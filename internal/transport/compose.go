@@ -1,0 +1,189 @@
+package transport
+
+import (
+	"errors"
+	"time"
+
+	"LQUIC/internal/tlsquic"
+	"LQUIC/internal/wire"
+)
+
+// Only length-delimited frames at the same encryption level may share a
+// packet. Leave path validation, key transitions and closing to their own
+// send paths. A missing length consumes the entire rest of a packet.
+func packedLength(frame wire.Frame) int {
+	switch f := frame.(type) {
+	case wire.StreamFrame:
+		if !f.Length {
+			return -1
+		}
+		n := 1 + wire.VarIntLen(f.StreamID) + wire.VarIntLen(uint64(len(f.Data))) + len(f.Data)
+		if f.Offset != 0 {
+			n += wire.VarIntLen(f.Offset)
+		}
+		return n
+	case wire.MaxStreamsFrame:
+		return 1 + wire.VarIntLen(f.Maximum)
+	case wire.MaxDataFrame:
+		return 1 + wire.VarIntLen(f.Maximum)
+	case wire.MaxStreamDataFrame:
+		return 1 + wire.VarIntLen(f.StreamID) + wire.VarIntLen(f.Maximum)
+	}
+	return -1
+}
+
+func (c *Connection) composeLocked(index, ordered int, frames []wire.Frame) ([]wire.Frame, int, bool) {
+	q := c.pending[index]
+	frames = append(frames, q.frame)
+	n := packedLength(q.frame)
+	if n < 0 || c.mp != nil || c.paths.candidate != nil || c.state != StateEstablished || q.level != tlsquic.LevelApplication || !c.handshakeConfirmed {
+		return frames, 1, false
+	}
+	ps := &c.spaces[2]
+	left := c.packetLimit() - 1 - len(c.cfg.PeerConnID) - packetNumberLen(ps.next, c.largestAcked[2]) - 16 - n
+	ack := false
+	if ps.ackPending && left >= 5 {
+		a := c.ackFrameLocked(2)
+		var b [64]byte
+		if encoded, err := a.AppendTo(b[:0]); err == nil && len(encoded) <= left {
+			frames[0] = a
+			frames = append(frames, q.frame)
+			left -= len(encoded)
+			ack = true
+		}
+	}
+	count := 1
+	if index != 0 {
+		return frames, count, ack
+	}
+	for count < len(c.pending) && len(frames) < cap(frames) && left >= 2 {
+		next := c.pending[count]
+		if next.level != q.level {
+			break
+		}
+		size := packedLength(next.frame)
+		if size < 0 || size > left {
+			break
+		}
+		if sf, ok := next.frame.(wire.StreamFrame); ok && len(c.streamPriorities) > 0 && count >= ordered {
+			// A control frame ends the scheduled prefix. A different
+			// stream may need to yield to an incremental competitor.
+			prev, contiguous := c.pending[count-1].frame.(wire.StreamFrame)
+			if !contiguous || prev.StreamID != sf.StreamID || c.streamPriorityLocked(prev.StreamID).Incremental {
+				break
+			}
+		}
+		if c.frameObsoleteLocked(next.frame) {
+			break
+		}
+		frames = append(frames, next.frame)
+		left -= size
+		count++
+	}
+	return frames, count, ack
+}
+
+func (c *Connection) flushPendingLocked() error {
+	// Advance the head in O(1), compact once per batch. Splits may
+	// reallocate pending, so keep the new backing array in that case.
+	base := c.pending
+	defer func() {
+		if len(base) > 0 && len(c.pending) < len(base) && cap(c.pending) < cap(base) {
+			n := copy(base, c.pending)
+			clear(base[n:])
+			c.pending = base[:n]
+		}
+	}()
+	start := time.Now()
+	if c.perf != nil && !c.queuedAt.IsZero() {
+		c.perf.QueueDelay.record(start.Sub(c.queuedAt))
+		c.queuedAt = time.Time{}
+	}
+	sent, bytes, ordered := 0, 0, 0
+	for len(c.pending) > 0 {
+		if c.scheduler != nil && (sent >= 16 || bytes >= 24<<10 || sent > 0 && time.Since(start) >= 150*time.Microsecond) {
+			c.more = true
+			return nil
+		}
+		if ordered <= 0 {
+			ordered = c.orderPrefixLocked()
+		}
+		index := 0
+		if ordered == 0 {
+			index = c.nextScheduledFrameIndex()
+		}
+		if !c.handshakeConfirmed && c.pending[index].level != tlsquic.LevelInitial && c.pending[index].level != tlsquic.LevelHandshake {
+			for i, q := range c.pending {
+				if q.level == tlsquic.LevelHandshake || q.level == tlsquic.LevelInitial {
+					index = i
+					break
+				}
+			}
+		}
+		c.fitStreamLocked(index)
+		q := c.pending[index]
+		obsolete := c.frameObsoleteLocked(q.frame) || c.pathFrameObsoleteLocked(q.frame)
+		if f, ok := q.frame.(wire.NewConnectionIDFrame); ok {
+			_, active := c.cids.local[f.Sequence]
+			obsolete = !active
+		}
+		count := 1
+		if !obsolete {
+			if c.keysWrite[q.level] == nil {
+				return nil
+			}
+			pad := q.level == tlsquic.LevelInitial && (c.cfg.Role == Client || q.frame.FrameType() != 0x1c)
+			var group [12]wire.Frame
+			frames, k, ack := c.composeLocked(index, ordered, group[:0])
+			count = k
+			// The first client Handshake send discards all Initial frames.
+			// Compute the post-commit slot before that deletion changes the slice.
+			commit := index
+			if q.level == tlsquic.LevelHandshake && c.cfg.Role == Client && (c.keysWrite[tlsquic.LevelInitial] != nil || c.keysRead[tlsquic.LevelInitial] != nil) {
+				for _, prior := range c.pending[:index] {
+					if prior.level == tlsquic.LevelInitial {
+						commit--
+					}
+				}
+			}
+			err := c.sendFramesLocked(q.level, frames, pad)
+			if err != nil {
+				if p := c.perf; p != nil {
+					switch {
+					case errors.Is(err, errAmplificationBlocked):
+						p.AmplificationBlocked++
+					case errors.Is(err, errCongestionBlocked):
+						p.CongestionBlocked++
+					case errors.Is(err, errPacingBlocked):
+						p.PacingBlocked++
+					}
+				}
+				if c.state != StateClosed && (errors.Is(err, errAmplificationBlocked) || errors.Is(err, errCongestionBlocked) || errors.Is(err, errPacingBlocked)) {
+					return nil
+				}
+				return err
+			}
+			index = commit
+			if ack {
+				c.spaces[2].ackPending = false
+			}
+			sent++
+			if len(c.out) > 0 {
+				bytes += len(c.out[len(c.out)-1].Data)
+			}
+			for _, item := range c.pending[index : index+count] {
+				c.noteScheduledFrame(item)
+			}
+		}
+		ordered -= count
+		if index == 0 {
+			clear(c.pending[:count])
+			c.pending = c.pending[count:]
+			continue
+		}
+		copy(c.pending[index:], c.pending[index+count:])
+		clear(c.pending[len(c.pending)-count:])
+		c.pending = c.pending[:len(c.pending)-count]
+	}
+	return nil
+}

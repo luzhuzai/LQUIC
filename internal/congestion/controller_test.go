@@ -1,0 +1,155 @@
+package congestion
+
+import (
+	"math"
+	"testing"
+	"time"
+)
+
+func TestCubicFastConvergencePauseAndGrowth(t *testing.T) {
+	var c Cubic
+	now := time.Unix(1, 0)
+	w := c.Reduce(12000, 12000, 1200)
+	if w != 8400 || c.wMax != 10 {
+		t.Fatalf("first reduction cwnd=%d max=%g", w, c.wMax)
+	}
+	want := 8400 + int(math.Floor(cubicAlpha*1200/7))
+	w = c.Increase(now, 10*time.Millisecond, w, 1200, 1200)
+	if w != want {
+		t.Fatalf("Reno friendly increase %d want %d", w, want)
+	}
+	before := c
+	c.Pause()
+	afterIdle := c.Increase(now.Add(time.Hour), 10*time.Millisecond, w, 1200, 1200)
+	noIdle := before.Increase(now, 10*time.Millisecond, w, 1200, 1200)
+	if afterIdle != noIdle {
+		t.Fatalf("cubic advanced while idle %d vs %d", afterIdle, noIdle)
+	}
+	if got := c.Reduce(9600, 9600, 1200); got != 6720 || math.Abs(c.wMax-6.8) > 1e-6 {
+		t.Fatalf("fast convergence %d max %g", got, c.wMax)
+	}
+	w = c.Increase(now, 100*time.Millisecond, 6720, 1200, 1200)
+	if got := c.Increase(now.Add(time.Hour), 100*time.Millisecond, w, 1200, 1200); got != w+600 {
+		t.Fatalf("clamped target gave %d, want %d", got, w+600)
+	}
+}
+
+func TestBBRDeliveryProbeAndPathReset(t *testing.T) {
+	for _, v2 := range []bool{false, true} {
+		create := New
+		if v2 {
+			create = NewBBRv2
+		}
+		c, err := create(Config{MinRTTWindow: time.Second, ProbeRTTDuration: 50 * time.Millisecond})
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Unix(1, 0)
+		const rtt = 10 * time.Millisecond
+		deliver := func(pn uint64, delay time.Duration) {
+			t.Helper()
+			if err := c.OnPacketSent(Packet{ID: pn, Bytes: 1200, SentAt: now, AckEliciting: true, InFlight: true}); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(delay)
+			if err := c.OnPacketAcked(Ack{ID: pn, AckedAt: now, RTT: delay}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := uint64(0); i < 24; i++ {
+			deliver(i, rtt)
+		}
+		if c.State() != ProbeBW || c.Bandwidth() != 120000 || len(c.bandwidthFilter) > 10 {
+			t.Fatalf("v2=%v state=%s bw=%g", v2, c.State(), c.Bandwidth())
+		}
+		now = now.Add(time.Second)
+		c.Tick(now)
+		if c.State() != ProbeRTT || c.Cwnd() > 4800 {
+			t.Fatalf("v2=%v ProbeRTT state=%s cwnd=%d", v2, c.State(), c.Cwnd())
+		}
+		deliver(24, 20*time.Millisecond)
+		now = now.Add(50 * time.Millisecond)
+		c.Tick(now)
+		if c.State() != ProbeBW || c.minRTT != 20*time.Millisecond {
+			t.Fatalf("v2=%v after probing state=%s min=%v", v2, c.State(), c.minRTT)
+		}
+		c.ResetPath(now)
+		if c.State() != Startup || c.Cwnd() != 12000 || c.Bandwidth() != 0 || c.PacingRate() <= 0 || (c.v2 != nil) != v2 {
+			t.Fatal("did not restore initial path model")
+		}
+	}
+}
+
+func TestBBR2ProbeCycleAndBounds(t *testing.T) {
+	c, err := NewBBRv2(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(100, 0)
+	c.minRTT, c.maxBandwidth, c.fullBandwidthReached = 10*time.Millisecond, 600000, true
+	c.enter(ProbeBW, now)
+	v := c.v2
+	if v.phase != probeDown || c.pacingGain() != 0.75 {
+		t.Fatal("probe must begin by draining")
+	}
+	c.Tick(now)
+	if v.phase != probeCruise {
+		t.Fatal("not cruising below BDP")
+	}
+	now = now.Add(3 * time.Second)
+	c.Tick(now)
+	if v.phase != probeRefill {
+		t.Fatal("did not refill")
+	}
+	for i := uint64(0); i < 10; i++ {
+		if err := c.OnPacketSent(Packet{ID: i, Bytes: 1200, SentAt: now, InFlight: true, AckEliciting: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now = now.Add(c.minRTT)
+	if err := c.OnPacketAcked(Ack{ID: 0, RTT: c.minRTT, AckedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if v.phase != probeUp || c.pacingGain() != 1.25 {
+		t.Fatal("no up probe after refill round")
+	}
+	if err := c.OnPacketLost(9, now); err != nil {
+		t.Fatal(err)
+	}
+	if v.phase != probeDown || v.inflightHi == 0 || c.Cwnd() > v.inflightHi {
+		t.Fatalf("loss failed to limit flight %+v", v)
+	}
+	c.OnECN(now, now.Add(c.minRTT), 1, 2)
+	if v.inflightLo == 0 || v.bwLo == 0 || c.Cwnd() > v.inflightLo {
+		t.Fatalf("CE failed to bound probe %+v", v)
+	}
+	if err := c.DiscardPacket(1); err != nil {
+		t.Fatal(err)
+	}
+	if c.BytesInFlight() != 7*1200 {
+		t.Fatal(c.BytesInFlight())
+	}
+}
+
+func TestAppLimitedDoesNotExitStartup(t *testing.T) {
+	for _, create := range []func(Config) (*Controller, error){New, NewBBRv2} {
+		c, err := create(Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.SetAppLimited(true)
+		now := time.Unix(10, 0)
+		for i := uint64(0); i < 7; i++ {
+			if err := c.OnPacketSent(Packet{ID: i, Bytes: 1200, SentAt: now, InFlight: true, AckEliciting: true}); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(time.Millisecond)
+			if err := c.OnPacketAcked(Ack{ID: i, AckedAt: now, RTT: time.Millisecond}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if c.State() != Startup || c.Cwnd() != 12000 {
+			t.Fatalf("app-limited state=%s cwnd=%d", c.State(), c.Cwnd())
+		}
+	}
+}

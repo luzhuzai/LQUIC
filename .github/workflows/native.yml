@@ -1,0 +1,100 @@
+name: Native QUIC
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      xquic:
+        description: Build pinned XQUIC peers and run bidirectional interop
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        go: ['1.27.x']
+        include:
+          - os: ubuntu-latest
+            go: '1.26.x'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: ${{ matrix.go }}
+          check-latest: true
+      - name: Verify module checksums
+        run: go mod verify
+      - name: Run native suite
+        run: go test -mod=readonly -count=1 -timeout=5m ./...
+      - name: Exercise Linux UDP segmentation, coalescing and ECN
+        if: runner.os == 'Linux'
+        env:
+          LQUIC_REQUIRE_GSO: '1'
+        run: go test -mod=readonly -count=3 -v ./internal/udpio
+      - name: Check Go code
+        if: runner.os == 'Linux'
+        run: go vet -mod=readonly ./...
+      - name: Run race detector
+        if: runner.os == 'Linux'
+        run: go test -mod=readonly -race -count=1 -timeout=8m ./...
+      - name: Check browser HTTP/3 on loopback
+        if: runner.os == 'Linux' && matrix.go == '1.27.x'
+        env:
+          LQUIC_CHROME: google-chrome
+        run: go test -mod=readonly -count=1 -timeout=1m -v -run '^TestChromeHTTP3$' ./http3
+      - name: Test a long-lived HTTP/3 connection under the race detector
+        if: runner.os == 'Linux' && matrix.go == '1.27.x'
+        env:
+          LQUIC_H3_SOAK_REQUESTS: '2048'
+        run: go test -mod=readonly -count=1 -race -timeout=6m -v -run '^TestHTTP3Soak$' ./http3
+      - name: Fuzz settings and QPACK field sections
+        if: runner.os == 'Linux' && matrix.go == '1.27.x'
+        run: |
+          go test -mod=readonly -run '^$' -fuzz '^FuzzHTTP3Settings$' -fuzztime=15s -parallel=2 ./http3
+          go test -mod=readonly -run '^$' -fuzz '^FuzzFieldSection$' -fuzztime=15s -parallel=2 ./internal/qpack
+      - name: Check reachable Go vulnerabilities
+        if: runner.os == 'Linux'
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+
+  aioquic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.x'
+      - name: Run HTTP/3 over QUIC v1 and v2 with an independent Python peer
+        run: |
+          python3 -m venv "$RUNNER_TEMP/aioquic"
+          "$RUNNER_TEMP/aioquic/bin/python" -m pip install --only-binary=:all: 'aioquic==1.9.3'
+          "$RUNNER_TEMP/aioquic/bin/python" scripts/test-aioquic.py
+
+  xquic:
+    if: github.event_name == 'workflow_dispatch' && inputs.xquic
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.x'
+      - name: Run XQUIC interop with native LQUIC endpoints
+        run: bash scripts/test-xquic.sh

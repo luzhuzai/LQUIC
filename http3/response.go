@@ -1,0 +1,296 @@
+package http3
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"LQUIC/internal/qpack"
+	"LQUIC/internal/transport"
+	"golang.org/x/net/http/httpguts"
+)
+
+// responseWriter streams response frames directly and snapshots the header
+// map at commit time. Trailer values are collected when the handler returns.
+type responseWriter struct {
+	neverIndex        neverIndexSet
+	peer              *peerControlState
+	stream            *transport.Stream
+	req               *http.Request
+	header            http.Header
+	trailers          http.Header
+	status            int
+	expected, written int64
+	err               error
+	push              bool
+	expect            *continueReader
+	readDeadline      handlerDeadline
+	writeDeadline     handlerDeadline
+}
+
+func (w *responseWriter) Header() http.Header { return w.header }
+
+func bodyAllowed(code int) bool {
+	return code >= 200 && code != http.StatusNoContent && code != http.StatusResetContent && code != http.StatusNotModified
+}
+
+func trailersAllowed(code int) bool {
+	return code >= 200 && code != http.StatusNoContent && code != http.StatusNotModified
+}
+
+func validStatus(code int) bool {
+	return code >= 100 && code <= 599 && code != http.StatusSwitchingProtocols
+}
+
+// Content-Length is metadata on HEAD and 304, forbidden on 1xx and 204
+// and constrained to zero on 205 (RFC 9110 Sections 8.6 and 15.3.6).
+func responseLength(h http.Header, status int) (int64, error) {
+	length, err := contentLength(h)
+	if err != nil {
+		return -1, err
+	}
+	if (status < 200 || status == http.StatusNoContent) && length >= 0 || status == http.StatusResetContent && length > 0 {
+		return -1, errors.New("http3: content-length forbidden for response status")
+	}
+	if !trailersAllowed(status) && len(h.Values("Trailer")) > 0 {
+		return -1, errors.New("http3: trailer forbidden for response status")
+	}
+	return length, nil
+}
+
+// Canonicalize before looking up framing and trailer fields. Applications
+// can populate http.Header directly with differently cased keys.
+func responseSnapshot(h http.Header) http.Header {
+	snapshot := make(http.Header, len(h))
+	for name, values := range h {
+		if !strings.HasPrefix(name, http.TrailerPrefix) {
+			key := http.CanonicalHeaderKey(name)
+			snapshot[key] = append(snapshot[key], values...)
+		}
+	}
+	return snapshot
+}
+
+func stripTrailers(h http.Header) {
+	trailers, _ := declaredTrailers(h)
+	for name := range trailers {
+		h.Del(name)
+	}
+	h.Del("Trailer")
+}
+
+func tunnelHeaders(h http.Header) http.Header {
+	snapshot := responseSnapshot(h)
+	snapshot.Del("Content-Length")
+	stripTrailers(snapshot)
+	return snapshot
+}
+
+func (w *responseWriter) WriteHeader(status int) {
+	w.writeHeader(status, nil)
+}
+
+func (w *responseWriter) writeHeader(status int, first []byte) {
+	if w.err = w.writeDeadline.err(w.err); w.err != nil {
+		return
+	}
+	if w.expect != nil {
+		w.expect.mu.Lock()
+		defer w.expect.mu.Unlock()
+		if w.expect.err != nil {
+			w.err = w.expect.err
+		}
+		if status == http.StatusContinue && w.expect.sent {
+			return
+		}
+		if status == http.StatusContinue || status >= 200 {
+			w.expect.sent = true
+		}
+	}
+	if w.err != nil || w.status != 0 {
+		return
+	}
+	if !validStatus(status) {
+		w.err = errors.New("http3: invalid response status")
+		return
+	}
+	h := responseSnapshot(w.header)
+	if w.err = checkCapsuleHeaders(w.req, h, status); w.err != nil {
+		return
+	}
+	if status < 200 || status == http.StatusNoContent || isTunnel(w.req, status) {
+		h.Del("Content-Length")
+	}
+	if !trailersAllowed(status) || isTunnel(w.req, status) {
+		stripTrailers(h)
+	}
+	if status >= 200 {
+		w.status = status
+		w.trailers, w.err = declaredTrailers(h)
+		if w.err != nil {
+			return
+		}
+		for name := range w.trailers {
+			h.Del(name)
+		}
+		w.expected, w.err = responseLength(h, status)
+		if w.err != nil {
+			return
+		}
+	}
+	if len(first) > 0 && len(first) <= 1024 && status == http.StatusOK && w.req.Method != http.MethodHead && w.req.Method != http.MethodConnect && (w.expected < 0 || int64(len(first)) <= w.expected) {
+		fields, err := responseFields(h, status)
+		if err != nil {
+			w.err = err
+			return
+		}
+		w.neverIndex.apply(fields)
+		block, err := w.peer.encodeFields(w.stream, fields)
+		if err != nil {
+			w.err = err
+			return
+		}
+		w.err = writeResponseStart(w.stream, block, first)
+		if w.err == nil {
+			w.written = int64(len(first))
+		}
+		return
+	}
+	w.err = w.peer.writeMarkedResponse(w.stream, h, status, w.neverIndex)
+}
+
+func (w *responseWriter) FlushError() error {
+	if w.status == 0 {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.writeDeadline.err(w.err)
+}
+func (w *responseWriter) Flush() { _ = w.FlushError() }
+
+func (w *responseWriter) Write(data []byte) (int, error) {
+	if err := w.writeDeadline.err(w.err); err != nil {
+		return 0, err
+	}
+	if w.status == 0 {
+		if _, ok := w.header["Content-Type"]; !ok && w.header.Get("Content-Encoding") == "" && len(data) > 0 && w.req.Method != http.MethodConnect {
+			w.header.Set("Content-Type", http.DetectContentType(data))
+		}
+		w.writeHeader(http.StatusOK, data)
+		if w.written > 0 {
+			return len(data), nil
+		}
+	}
+	if err := w.writeDeadline.err(w.err); err != nil {
+		return 0, err
+	}
+	if !bodyAllowed(w.status) && !isTunnel(w.req, w.status) {
+		return 0, http.ErrBodyNotAllowed
+	}
+	if w.req.Method == http.MethodHead {
+		return len(data), nil
+	}
+	if w.expected >= 0 && int64(len(data)) > w.expected-w.written {
+		return 0, http.ErrContentLength
+	}
+	if len(data) == 0 {
+		return 0, nil
+	}
+	w.err = writeFrame(w.stream, frameData, data)
+	if w.err != nil {
+		return 0, w.writeDeadline.err(w.err)
+	}
+	w.written += int64(len(data))
+	return len(data), nil
+}
+
+func (w *responseWriter) finish() error {
+	if err := w.FlushError(); err != nil {
+		return err
+	}
+	if w.req.Method != http.MethodHead && bodyAllowed(w.status) && w.expected >= 0 && w.expected != w.written {
+		return io.ErrUnexpectedEOF
+	}
+	if isTunnel(w.req, w.status) || !trailersAllowed(w.status) {
+		return w.stream.Close()
+	}
+	for name, values := range w.header {
+		if strings.HasPrefix(name, http.TrailerPrefix) {
+			w.trailers[strings.TrimPrefix(name, http.TrailerPrefix)] = values
+			continue
+		}
+		key := http.CanonicalHeaderKey(name)
+		if _, declared := w.trailers[key]; declared {
+			w.trailers[key] = append(w.trailers[key], values...)
+		}
+	}
+	if err := w.peer.writeTrailers(w.stream, w.trailers); err != nil {
+		return err
+	}
+	return w.stream.Close()
+}
+
+func (s *Server) runHandler(stream *transport.Stream, req *http.Request, peer *peerControlState, push bool) {
+	ctx, cancel := context.WithCancel(req.Context())
+	defer cancel()
+	defer req.Body.Close()
+	stop := stream.AfterAbort(cancel)
+	defer stop()
+	w := &responseWriter{peer: peer, stream: stream, req: req, header: make(http.Header), push: push}
+	if body, ok := req.Body.(*messageBody); ok {
+		body.deadline = &w.readDeadline
+		body.onFinish = func(uint64) { w.readDeadline.stop() }
+	}
+	defer w.readDeadline.stop()
+	defer w.writeDeadline.stop()
+	if s.ReadBodyTimeout > 0 {
+		_ = w.SetReadDeadline(time.Now().Add(s.ReadBodyTimeout))
+	}
+	if s.WriteTimeout > 0 {
+		_ = w.SetWriteDeadline(time.Now().Add(s.WriteTimeout))
+	}
+	defer func() {
+		if recover() != nil {
+			_ = stream.CancelWrite(errInternal)
+		}
+	}()
+	handler := s.handler()
+	if req.Method == http.MethodConnect {
+		handler = s.ConnectHandler
+	}
+	if w.prepareContinue(req) {
+		handler.ServeHTTP(w, req.WithContext(ctx))
+	}
+	if err := w.finish(); err != nil {
+		_ = stream.CancelWrite(errInternal)
+	}
+}
+
+func responseFields(h http.Header, status int) ([]qpack.HeaderField, error) {
+	if !validStatus(status) {
+		return nil, errors.New("http3: invalid response status")
+	}
+	fields := make([]qpack.HeaderField, 1, len(h)+2)
+	fields[0] = qpack.HeaderField{Name: ":status", Value: strconv.Itoa(status)}
+	hasDate := false
+	for name, values := range h {
+		lower := strings.ToLower(name)
+		if isForbiddenHeader(lower) || !httpguts.ValidHeaderFieldName(name) {
+			return nil, errors.New("http3: invalid response header name")
+		}
+		for _, v := range values {
+			if !validValue(v) {
+				return nil, errors.New("http3: invalid response header value")
+			}
+			hasDate = hasDate || lower == "date" && v != ""
+			fields = append(fields, qpack.HeaderField{Name: lower, Value: v})
+		}
+	}
+	if status >= 200 && !hasDate {
+		fields = append(fields, qpack.HeaderField{Name: "date", Value: time.Now().UTC().Format(http.TimeFormat)})
+	}
+	return fields, nil
+}

@@ -1,0 +1,320 @@
+package recovery
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"LQUIC/internal/congestion"
+)
+
+var epoch = time.Unix(1_700_000_000, 0)
+
+func controller(t *testing.T, name string) *Controller {
+	t.Helper()
+	c := New(1200, 25*time.Millisecond)
+	var err error
+	switch name {
+	case "bbr":
+		err = c.EnableBBR(congestion.Config{})
+	case "bbr2":
+		err = c.EnableBBRv2(congestion.Config{})
+	case "cubic":
+		err = c.EnableCubic()
+	case "newreno":
+	default:
+		t.Fatal(name)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func send(t *testing.T, c *Controller, s Space, pn uint64, at time.Time, mark ECNMark) {
+	t.Helper()
+	if err := c.OnPacketSent(s, SentPacket{
+		Number: pn, Bytes: 1200, InFlight: true, AckEliciting: true,
+		SentAt: at, Retransmittable: true, Frames: []any{pn}, ECN: mark,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ack(t *testing.T, c *Controller, s Space, lo, hi uint64, at time.Time, ecn *ECNCounts) []SentPacket {
+	t.Helper()
+	_, lost, err := c.OnAckReceivedWithECN(s, []Range{{lo, hi}}, 0, ecn, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lost
+}
+
+func TestRTTUsesLargestNewlyAcknowledgedPacket(t *testing.T) {
+	c := New(1200, 0)
+	send(t, c, Application, 0, epoch, NotECT)
+	send(t, c, Application, 1, epoch.Add(3*time.Millisecond), NotECT)
+	if err := c.OnPacketSent(Application, SentPacket{Number: 2, SentAt: epoch.Add(6 * time.Millisecond), Bytes: 30}); err != nil {
+		t.Fatal(err)
+	}
+	ack(t, c, Application, 1, 2, epoch.Add(106*time.Millisecond), nil)
+	if c.RTT.Latest != 100*time.Millisecond {
+		t.Fatalf("ACK-only largest RTT = %v", c.RTT.Latest)
+	}
+	ack(t, c, Application, 0, 2, epoch.Add(109*time.Millisecond), nil)
+	if c.RTT.Latest != 100*time.Millisecond {
+		t.Fatal("resampled already acknowledged largest packet")
+	}
+	c.updateRTT(150*time.Millisecond, 50*time.Millisecond, true)
+	if c.RTT.Smoothed != 100*time.Millisecond {
+		t.Fatalf("pre-confirmation adjustment = %v", c.RTT.Smoothed)
+	}
+	c.SetHandshakeConfirmed()
+	c.SetMaxAckDelay(10 * time.Millisecond)
+	c.updateRTT(150*time.Millisecond, 50*time.Millisecond, true)
+	if c.RTT.Smoothed != 105*time.Millisecond {
+		t.Fatal(c.RTT)
+	}
+}
+
+func TestRejectUnsentAckWithoutMutation(t *testing.T) {
+	c := New(1200, 0)
+	send(t, c, Initial, 0, epoch, NotECT)
+	send(t, c, Initial, 2, epoch, NotECT)
+	for _, rs := range [][]Range{{{0, 2}}, {{3, 3}}, {{0, 0}, {1, 1}}} {
+		_, _, err := c.OnAckReceived(Initial, rs, 0, epoch.Add(time.Second))
+		if !errors.Is(err, ErrAckForUnsentPacket) && !errors.Is(err, ErrInvalidAck) {
+			t.Fatal(err)
+		}
+		if c.BytesInFlight() != 2400 || c.RTT.Initialized {
+			t.Fatal("rejected ACK changed recovery state")
+		}
+	}
+}
+
+func TestPersistentCongestionAndCrossSpaceDelivery(t *testing.T) {
+	for _, name := range []string{"newreno", "cubic", "bbr", "bbr2"} {
+		t.Run(name, func(t *testing.T) {
+			for _, interrupt := range []bool{false, true} {
+				c := controller(t, name)
+				c.updateRTT(10*time.Millisecond, 0, false)
+				send(t, c, Handshake, 0, epoch, NotECT)
+				if interrupt {
+					send(t, c, Application, 0, epoch.Add(time.Second), NotECT)
+					ack(t, c, Application, 0, 0, epoch.Add(time.Second+10*time.Millisecond), nil)
+				}
+				send(t, c, Handshake, 1, epoch.Add(2*time.Second), NotECT)
+				// Enough flight for CUBIC to reduce without hitting the floor.
+				for i := uint64(2); i <= 9; i++ {
+					send(t, c, Handshake, i, epoch.Add(3*time.Second), NotECT)
+				}
+				lost := ack(t, c, Handshake, 2, 9, epoch.Add(3*time.Second+10*time.Millisecond), nil)
+				if len(lost) != 2 || c.BytesInFlight() != 0 {
+					t.Fatalf("loss=%+v flight=%d", lost, c.BytesInFlight())
+				}
+				if (c.Congestion.Window == 2400) == interrupt {
+					t.Fatalf("interrupt=%v cwnd=%d", interrupt, c.Congestion.Window)
+				}
+			}
+		})
+	}
+}
+
+func TestECNValidationAndResponse(t *testing.T) {
+	for _, name := range []string{"newreno", "cubic", "bbr", "bbr2"} {
+		t.Run(name, func(t *testing.T) {
+			c := controller(t, name)
+			for i := uint64(0); i < 10; i++ {
+				send(t, c, Application, i, epoch, ECT0)
+			}
+			ack(t, c, Application, 1, 1, epoch.Add(10*time.Millisecond), &ECNCounts{CE: 1})
+			if !c.ECNEnabled() || c.Congestion.Window >= 12000 {
+				t.Fatalf("CE response: %+v enabled=%v", c.Congestion, c.ECNEnabled())
+			}
+			ack(t, c, Application, 0, 0, epoch.Add(11*time.Millisecond), &ECNCounts{})
+			if !c.ECNEnabled() {
+				t.Fatal("reordering disabled ECN")
+			}
+			ack(t, c, Application, 2, 2, epoch.Add(12*time.Millisecond), &ECNCounts{ECT1: 1, CE: 1})
+			if c.ECNEnabled() {
+				t.Fatal("ECT(1) was never sent")
+			}
+		})
+	}
+	for _, ecn := range []*ECNCounts{nil, {}, {CE: 2}, {ECT0: 2}} {
+		c := New(1200, 0)
+		send(t, c, Handshake, 0, epoch, ECT0)
+		ack(t, c, Handshake, 0, 0, epoch.Add(time.Second), ecn)
+		if c.ECNEnabled() {
+			t.Fatalf("accepted invalid counts %+v", ecn)
+		}
+		if c.Congestion.Window < 12000 {
+			t.Fatal("invalid CE decreased cwnd")
+		}
+	}
+}
+
+func TestDiscardAndMigration(t *testing.T) {
+	for _, name := range []string{"newreno", "cubic", "bbr", "bbr2"} {
+		t.Run(name, func(t *testing.T) {
+			c := controller(t, name)
+			send(t, c, Initial, 0, epoch, NotECT)
+			send(t, c, Handshake, 0, epoch, NotECT)
+			send(t, c, Application, 0, epoch, NotECT)
+			c.OnPTO(Initial)
+			c.DiscardPacketNumberSpace(Initial)
+			if c.BytesInFlight() != 2400 || c.PTOCount() != 0 || !c.PTODeadline(Initial).IsZero() {
+				t.Fatal(c.Congestion)
+			}
+			events := c.ResetPath(epoch.Add(time.Second))
+			if len(events) != 2 || events[0].Space != Handshake || events[1].Space != Application {
+				t.Fatal(events)
+			}
+			if c.RTT.Initialized || c.BytesInFlight() != 0 || c.Congestion.Window != 12000 || !c.PacingReady(epoch) {
+				t.Fatal("old path state carried over")
+			}
+			ack(t, c, Application, 0, 0, epoch.Add(time.Second), nil)
+			if c.RTT.Initialized || c.Congestion.Window != 12000 {
+				t.Fatal("old path ACK updated new path")
+			}
+			send(t, c, Application, 1, epoch.Add(2*time.Second), NotECT)
+			ack(t, c, Application, 1, 1, epoch.Add(3*time.Second), nil)
+			if c.RTT.Min != time.Second || c.BytesInFlight() != 0 {
+				t.Fatal(c.RTT)
+			}
+		})
+	}
+}
+
+func TestPTOEarliestSpaceAndAddressValidation(t *testing.T) {
+	c := New(1200, 25*time.Millisecond)
+	c.SetClientRole(true)
+	send(t, c, Initial, 0, epoch, NotECT)
+	send(t, c, Handshake, 0, epoch.Add(50*time.Millisecond), NotECT)
+	now := epoch.Add(3 * time.Second)
+	for _, s := range []Space{Handshake, Initial, Handshake, Application} {
+		_, probe := c.OnLossDetectionTimeout(s, now)
+		if probe != (s == Initial) {
+			t.Fatalf("probe=%v space=%d", probe, s)
+		}
+	}
+	if c.PTOCount() != 1 || c.BytesInFlight() != 2400 {
+		t.Fatal("PTO charged flight as loss or backed off twice")
+	}
+	ack(t, c, Initial, 0, 0, now, nil)
+	if c.PTOCount() != 1 {
+		t.Fatal("client reset PTO too early")
+	}
+	ack(t, c, Handshake, 0, 0, now, nil)
+	if c.PTOCount() != 0 || !c.PTODeadline(Initial).IsZero() {
+		t.Fatal("client didn't stop probing after successful validation")
+	}
+	c = New(1200, 0)
+	c.SetClientRole(true)
+	send(t, c, Initial, 0, epoch, NotECT)
+	ack(t, c, Initial, 0, 0, epoch.Add(time.Millisecond), nil)
+	if c.PTODeadline(Initial).IsZero() {
+		t.Fatal("initial ACK cannot end validation probes")
+	}
+}
+
+func TestHistoryBoundedAndLateAckBreaksLossRun(t *testing.T) {
+	c := New(1200, 0)
+	c.updateRTT(time.Millisecond, 0, false)
+	for i := uint64(0); i < 2*historyLimit+7; i++ {
+		if err := c.OnPacketSent(Application, SentPacket{Number: i, SentAt: epoch.Add(time.Duration(i) * time.Millisecond), Bytes: 30}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c.history == nil || len(c.history)*32 != historyLimit || len(c.spaces[Application].auxiliary) > maxAuxiliary {
+		t.Fatal("unbounded ACK-only history")
+	}
+	const start = 2*historyLimit + 7
+	for i := uint64(0); i < 4; i++ {
+		send(t, c, Application, start+i, epoch.Add(15*time.Second+time.Duration(i)*time.Millisecond), NotECT)
+	}
+	ack(t, c, Application, start+3, start+3, epoch.Add(15*time.Second+13*time.Millisecond), nil)
+	ack(t, c, Application, start+1, start+1, epoch.Add(15*time.Second+14*time.Millisecond), nil)
+	if c.history.get(c.historySeq-2) != historyDelivered {
+		t.Fatal("spurious loss still counts toward persistent congestion")
+	}
+}
+
+func TestPacingAndECNProbeBudget(t *testing.T) {
+	for _, name := range []string{"newreno", "cubic", "bbr", "bbr2"} {
+		t.Run(name, func(t *testing.T) {
+			c := controller(t, name)
+			for i := 0; i < 10; i++ {
+				if !c.ECNEnabled() {
+					t.Fatal("ended path trial early")
+				}
+				send(t, c, Application, uint64(i), epoch, ECT0)
+			}
+			if c.ECNEnabled() {
+				t.Fatal("continued to mark packets before path validation")
+			}
+			if c.PacingReady(epoch) || !c.PacingReady(c.NextSendTime()) || !c.NextSendTime().After(epoch) {
+				t.Fatal("unbounded burst")
+			}
+			ack(t, c, Application, 0, 9, epoch.Add(100*time.Millisecond), &ECNCounts{ECT0: 10})
+			if !c.ECNEnabled() {
+				t.Fatal("did not resume marking after validation")
+			}
+			if c.PacingRate() <= 0 {
+				t.Fatal("invalid pacing rate")
+			}
+			c.ResetPath(epoch.Add(time.Second))
+			if !c.ECNEnabled() || !c.NextSendTime().IsZero() {
+				t.Fatal("did not reset sender on new path")
+			}
+		})
+	}
+}
+
+func TestProbeAndRejectedEarlyData(t *testing.T) {
+	for _, name := range []string{"newreno", "cubic", "bbr", "bbr2"} {
+		t.Run(name, func(t *testing.T) {
+			c := controller(t, name)
+			send(t, c, Initial, 0, epoch, NotECT)
+			send(t, c, Application, 0, epoch, NotECT)
+			send(t, c, Application, 1, epoch, NotECT)
+			p, ok := c.ProbePacket(Application)
+			if !ok || p.Number != 0 || len(p.Frames) != 1 || c.BytesInFlight() != 3600 {
+				t.Fatal(p, ok, c.BytesInFlight())
+			}
+			c.RejectEarlyData()
+			if _, ok := c.ProbePacket(Application); ok || c.BytesInFlight() != 1200 || c.Congestion.Window != 12000 {
+				t.Fatal("0-RTT rejection changed congestion state")
+			}
+			if err := c.OnPacketSent(Application, p); !errors.Is(err, ErrInvalidSentPacket) {
+				t.Fatalf("reused 0-RTT packet number: %v", err)
+			}
+			send(t, c, Application, 2, epoch.Add(time.Second), NotECT)
+			ack(t, c, Application, 2, 2, epoch.Add(time.Second+time.Millisecond), nil)
+			if c.BytesInFlight() != 1200 {
+				t.Fatal("old 0-RTT flight remains")
+			}
+		})
+	}
+}
+
+func TestLossAlarmPreemptsPTO(t *testing.T) {
+	c := New(1200, 0)
+	c.SetHandshakeConfirmed()
+	send(t, c, Initial, 0, epoch, NotECT)
+	send(t, c, Application, 0, epoch.Add(time.Second), NotECT)
+	send(t, c, Application, 1, epoch.Add(time.Second), NotECT)
+	now := epoch.Add(time.Second + 100*time.Millisecond)
+	ack(t, c, Application, 1, 1, now, nil)
+	if _, probe := c.OnLossDetectionTimeout(Initial, now); probe {
+		t.Fatal("PTO took precedence over loss alarm")
+	}
+	alarm := c.LossTime(Application)
+	if want := epoch.Add(time.Second + 112500*time.Microsecond); !alarm.Equal(want) {
+		t.Fatalf("alarm=%s want=%s", alarm, want)
+	}
+	lost, probe := c.OnLossDetectionTimeout(Application, alarm)
+	if probe || len(lost) != 1 || lost[0].Number != 0 {
+		t.Fatal(probe, lost)
+	}
+}

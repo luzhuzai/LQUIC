@@ -1,0 +1,154 @@
+// Package lquic exposes LQUIC's from-scratch QUIC transport primitives.
+// TLS 1.3 cryptographic handshakes are integrated through Go's QUIC TLS API;
+// packet protection, framing, transport state, stream handling, recovery and
+// congestion accounting are implemented in this repository.
+package lquic
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"LQUIC/internal/transport"
+	"LQUIC/multipath"
+)
+
+// ErrStatelessReset identifies the peer's loss of connection state.
+// ErrNoSpareCID allows callers to retry rotation after a replacement arrives.
+var (
+	ErrIdleTimeout    = transport.ErrIdleTimeout
+	ErrStatelessReset = transport.ErrStatelessReset
+	ErrNoSpareCID     = transport.ErrNoSpareCID
+)
+
+// Conn is an LQUIC transport connection.
+type Conn = transport.Connection
+
+// Stream is a QUIC stream owned by a connection's stream manager.
+type Stream = transport.Stream
+
+// ConnConfig configures one native LQUIC connection.
+type ConnConfig = transport.ConnConfig
+
+type Path = transport.Path
+type OutboundDatagram = transport.OutboundDatagram
+
+// QUICConfig contains the transport limits currently exposed by the native
+// UDP endpoints. Zero values are filled with practical endpoint defaults so
+// an unconfigured connection can open ordinary application streams.
+type QUICConfig struct {
+	// EnablePerformanceStats collects local wait histograms and queue counters.
+	EnablePerformanceStats bool
+	// AutoTuneReceiveWindow allows sustained consumption to grow receive
+	// windows up to the configured connection and stream buffer budgets.
+	AutoTuneReceiveWindow bool
+	// QuarterWindowUpdates requests credit updates after 25% consumption
+	// instead of 50% when receive window tuning is enabled.
+	QuarterWindowUpdates   bool
+	Multipath              *multipath.Config
+	DisableActiveMigration bool
+	// QUICVersion is the 32-bit wire version. Zero selects QUIC v1.
+	QUICVersion               uint32
+	Versions                  []uint32 // ordered wire versions, set by ConfigureVersions
+	CongestionControl         string   // "newreno" (default) or "cubic", "bbr", "bbr2"
+	EnableReliableStreamReset bool
+	EnableDatagrams           bool
+	MaxDatagramFrameSize      uint64
+	MaxDatagramSize           int
+	// Per-socket buffer hints in bytes. Negative values preserve OS defaults.
+	// Zero grows small receive buffers and leaves send buffers unchanged.
+	UDPReadBuffer, UDPWriteBuffer  int
+	ActiveConnectionIDLimit        uint64 // maximum number of peer CIDs to retain, defaults to four
+	InitialMaxData                 uint64
+	InitialMaxStreamDataBidiLocal  uint64
+	InitialMaxStreamDataBidiRemote uint64
+	InitialMaxStreamDataUni        uint64
+	InitialMaxStreamsBidi          uint64
+	InitialMaxStreamsUni           uint64
+	MaxBufferedBytes               uint64
+	MaxStreamBufferedBytes         uint64
+	MaxIdleTimeout                 time.Duration
+}
+
+// NormalizeQUICConfig returns a copy with defaults for commonly required
+// endpoint limits. Callers that need protocol-level zero stream limits can use
+// ConnConfig with NewConnection to set those limits explicitly.
+func NormalizeQUICConfig(config *QUICConfig) *QUICConfig {
+	var normalized QUICConfig
+	if config != nil {
+		normalized = *config
+		if config.Multipath != nil {
+			v := *config.Multipath
+			normalized.Multipath = &v
+		}
+		normalized.Versions = append([]uint32(nil), config.Versions...)
+	}
+	if normalized.ActiveConnectionIDLimit == 0 {
+		normalized.ActiveConnectionIDLimit = 4
+	}
+	if normalized.InitialMaxData == 0 {
+		normalized.InitialMaxData = 16 << 20
+	}
+	if normalized.InitialMaxStreamDataBidiLocal == 0 {
+		normalized.InitialMaxStreamDataBidiLocal = 1 << 20
+	}
+	if normalized.InitialMaxStreamDataBidiRemote == 0 {
+		normalized.InitialMaxStreamDataBidiRemote = 1 << 20
+	}
+	if normalized.InitialMaxStreamDataUni == 0 {
+		normalized.InitialMaxStreamDataUni = 1 << 20
+	}
+	if normalized.InitialMaxStreamsBidi == 0 {
+		normalized.InitialMaxStreamsBidi = 100
+	}
+	if normalized.InitialMaxStreamsUni == 0 {
+		normalized.InitialMaxStreamsUni = 100
+	}
+	if normalized.MaxBufferedBytes == 0 {
+		normalized.MaxBufferedBytes = 32 << 20
+	}
+	if normalized.MaxStreamBufferedBytes == 0 {
+		normalized.MaxStreamBufferedBytes = 1 << 20
+	}
+	if normalized.MaxIdleTimeout == 0 {
+		normalized.MaxIdleTimeout = 30 * time.Second
+	}
+	return &normalized
+}
+
+// ConnectionState is the local transport lifecycle state.
+type ConnectionState = transport.ConnState
+
+const (
+	StateInitial     = transport.StateInitial
+	StateHandshaking = transport.StateHandshaking
+	StateEstablished = transport.StateEstablished
+	StateClosing     = transport.StateClosing
+	StateDraining    = transport.StateDraining
+	StateClosed      = transport.StateClosed
+)
+
+// AwaitHandshake waits until the native QUIC/TLS handshake completes or the
+// connection closes or ctx is canceled.
+func AwaitHandshake(ctx context.Context, conn *Conn) error {
+	if conn == nil {
+		return errors.New("lquic: nil connection")
+	}
+
+	for {
+		switch conn.State() {
+		case transport.StateEstablished:
+			return nil
+		case transport.StateClosing, transport.StateDraining, transport.StateClosed:
+			if err := conn.Err(); err != nil {
+				return err
+			}
+			return errors.New("lquic: connection closed before handshake completion")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-conn.HandshakeDone():
+		}
+	}
+}

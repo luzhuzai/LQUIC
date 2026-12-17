@@ -1,0 +1,185 @@
+package transport
+
+import (
+	"errors"
+	"time"
+
+	"LQUIC/internal/recovery"
+	"LQUIC/internal/tlsquic"
+	"LQUIC/internal/wire"
+)
+
+// Discovery is conservative on migration. Only ACKs of explicitly padded
+// PING probes increase the protected UDP payload size. Keep unreliable
+// DATAGRAM admission at the original size so fallback cannot strand it.
+type mtuState struct {
+	confirmed, upper, testing int
+	pn                        uint64
+	sending                   bool
+	failures                  int
+	retry                     time.Time
+	lastLargeAck              uint64
+	triedLarge                bool
+}
+
+const (
+	standardPayload = 1452
+	largePayload    = 4096
+)
+
+func (c *Connection) packetLimit() int {
+	// A reduced congestion window must still be able to send a segment
+	// after a loss. The smaller size has already passed path validation.
+	if c.mtu.confirmed > standardPayload && c.recovery.Congestion.Window < c.mtu.confirmed {
+		return max(c.cfg.MaxDatagramSize, standardPayload)
+	}
+	return max(c.cfg.MaxDatagramSize, c.mtu.confirmed)
+}
+
+// Only probe beyond an ordinary Ethernet payload after that size has
+// been acknowledged and the application is filling successive packets.
+// DF support is a prerequisite for DiscoverMTU. Never infer the path
+// limit from the local interface or the remote IP address.
+func (c *Connection) bulkPending() bool {
+	for i, q := range c.pending {
+		if i >= 8 {
+			return false
+		}
+		if f, ok := q.frame.(wire.StreamFrame); ok && len(f.Data) >= 1200 && q.level == tlsquic.LevelApplication {
+			if i+1 == len(c.pending) {
+				return false
+			}
+			next, ok := c.pending[i+1].frame.(wire.StreamFrame)
+			return ok && c.pending[i+1].level == tlsquic.LevelApplication && f.StreamID == next.StreamID && len(next.Data) >= 1200
+		}
+	}
+	return false
+}
+func (c *Connection) streamPayload(id uint64) int {
+	// STREAM data can be retransmitted with a longer CID, offset or PN.
+	return c.packetLimit() - 1 - 20 - 4 - 16 - 1 - wire.VarIntLen(id) - 8 - 4
+}
+func (c *Connection) probeMTULocked() error {
+	m := &c.mtu
+	if !c.cfg.DiscoverMTU || c.mp != nil || !c.handshakeConfirmed || c.state != StateEstablished || c.paths.candidate != nil || m.testing != 0 || len(c.pending) == 0 {
+		return nil
+	}
+	if m.upper == 0 {
+		m.upper = min(standardPayload, int(c.peerTP.MaxUDPPayloadSize))
+	}
+	if m.confirmed == standardPayload && !m.triedLarge && c.peerTP.MaxUDPPayloadSize > standardPayload && c.bulkPending() {
+		m.upper = min(largePayload, int(c.peerTP.MaxUDPPayloadSize))
+		m.triedLarge = true
+	}
+	if m.upper <= max(c.cfg.MaxDatagramSize, m.confirmed) || time.Now().Before(m.retry) {
+		return nil
+	}
+	target := m.upper
+	if !c.recovery.CanSend(target) || !c.recovery.PacingReady(time.Now()) {
+		return nil
+	}
+	pn := c.spaces[2].next
+	padding := target - 1 - len(c.cfg.PeerConnID) - packetNumberLen(pn, c.largestAcked[2]) - 16 - 1
+	m.sending = true
+	err := c.sendFramesLocked(tlsquic.LevelApplication, []wire.Frame{wire.PingFrame{}, wire.PaddingFrame{Length: uint64(padding)}}, false)
+	m.sending = false
+	if errors.Is(err, errAmplificationBlocked) || errors.Is(err, errPacingBlocked) || errors.Is(err, errCongestionBlocked) {
+		return nil
+	}
+	if err == nil {
+		m.pn, m.testing = pn, target
+		c.stats.MTUProbes++
+	}
+	return err
+}
+func (c *Connection) mtuResult(p recovery.SentPacket, acked bool) {
+	m := &c.mtu
+	if p.MTUProbe {
+		if p.Number != m.pn || m.testing == 0 {
+			return
+		}
+		if acked {
+			m.confirmed = m.testing
+			m.failures = 0
+		} else {
+			c.stats.MTUProbeLosses++
+			switch {
+			case m.testing > standardPayload:
+				m.upper = m.confirmed
+			case m.testing > 1350:
+				m.upper = 1350
+			case m.testing > 1280:
+				m.upper = 1280
+			default:
+				m.upper = 1200
+			}
+			m.retry = time.Now().Add(c.currentPTO())
+		}
+		m.testing = 0
+		return
+	}
+	if m.confirmed == 0 || p.Bytes <= 1200 || p.Number <= m.lastLargeAck {
+		return
+	}
+	if acked {
+		m.failures = 0
+		m.lastLargeAck = p.Number
+		return
+	}
+	m.failures++
+}
+func (c *Connection) checkBlackHole() {
+	if c.mtu.confirmed != 0 && (c.mtu.failures >= 3 || c.recovery.PTOCount() >= 2) {
+		c.mtu = mtuState{retry: time.Now().Add(30 * time.Second)}
+		c.stats.MTUFallbacks++
+	}
+}
+
+// PacketTooLarge handles a local EMSGSIZE indication. Recovery still
+// owns all unsent frames. Never reseal a packet with the same number.
+func (c *Connection) PacketTooLarge(path Path, size int) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.cfg.DiscoverMTU || path != c.paths.active || size <= 1200 {
+		return false
+	}
+	if size == c.mtu.testing && size > standardPayload && c.mtu.confirmed == standardPayload {
+		// A locally rejected exploratory probe does not invalidate the
+		// smaller size. Its recovery record will be retired as a probe.
+		c.mtu.testing = 0
+		c.mtu.upper = c.mtu.confirmed
+		c.stats.MTUProbeLosses++
+		return true
+	}
+	c.mtu = mtuState{retry: time.Now().Add(30 * time.Second)}
+	c.stats.MTUFallbacks++
+	return true
+}
+
+// Split only after path fallback. The tail retains the original FIN.
+func (c *Connection) fitStreamLocked(i int) {
+	f, ok := c.pending[i].frame.(wire.StreamFrame)
+	if !ok || c.pending[i].level != tlsquic.LevelApplication {
+		return
+	}
+	n := c.streamPayload(f.StreamID)
+	if len(f.Data) <= n {
+		return
+	}
+	f.Detach()
+	tail := f
+	tail.Offset += uint64(n)
+	tail.Data = f.Data[n:]
+	f.Data, f.Fin, f.Length = f.Data[:n], false, true
+	c.pending[i].frame = f
+	c.pending = insertQueuedFrame(c.pending, i+1, queuedFrame{level: tlsquic.LevelApplication, frame: tail})
+}
+
+// DisableMTUDiscovery falls back to the configured size if a new socket
+// cannot prohibit fragmentation. Outstanding data is split on retransmit.
+func (c *Connection) DisableMTUDiscovery() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cfg.DiscoverMTU = false
+	c.mtu = mtuState{}
+}

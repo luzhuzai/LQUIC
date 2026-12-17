@@ -1,0 +1,266 @@
+package transport
+
+import (
+	"container/heap"
+	"sync"
+	"time"
+
+	"LQUIC/internal/recovery"
+)
+
+type job struct {
+	conn  *Connection
+	key   string
+	at    time.Time
+	index int
+	ready bool
+}
+
+type deadlines []*job
+
+func (h deadlines) Len() int           { return len(h) }
+func (h deadlines) Less(i, j int) bool { return h[i].at.Before(h[j].at) }
+func (h deadlines) Swap(i, j int)      { h[i], h[j] = h[j], h[i]; h[i].index = i; h[j].index = j }
+func (h *deadlines) Push(x any)        { j := x.(*job); j.index = len(*h); *h = append(*h, j) }
+func (h *deadlines) Pop() any {
+	a := *h
+	j := a[len(a)-1]
+	a[len(a)-1] = nil
+	*h = a[:len(a)-1]
+	j.index = -1
+	return j
+}
+
+// Scheduler has one consumer. Producers never need the endpoint's routing
+// lock. The channel is only a doorbell; queued work survives coalescing.
+type Scheduler struct {
+	mu       sync.Mutex
+	queue    deadlines
+	wake     chan struct{}
+	timer    *time.Timer
+	armed    time.Time
+	sleeping bool
+}
+
+func NewScheduler() *Scheduler {
+	t := time.NewTimer(time.Hour)
+	t.Stop()
+	return &Scheduler{wake: make(chan struct{}, 1), timer: t}
+}
+func (s *Scheduler) Stop()                 { s.timer.Stop() }
+func (s *Scheduler) Wake() <-chan struct{} { return s.wake }
+func (s *Scheduler) Attach(c *Connection, key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.scheduler = s
+	c.job = job{conn: c, key: key, index: -1}
+	c.wakeLocked()
+}
+func (s *Scheduler) Detach(c *Connection) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c.scheduler == s {
+		if c.job.index >= 0 {
+			heap.Remove(&s.queue, c.job.index)
+		}
+		c.scheduler = nil
+	}
+}
+func (c *Connection) wakeLocked() {
+	s := c.scheduler
+	if s == nil || c.driving {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := &c.job
+	if j.index >= 0 && j.ready {
+		return
+	}
+	j.at = time.Now()
+	j.ready = true
+	if j.index < 0 {
+		heap.Push(&s.queue, j)
+	} else {
+		heap.Fix(&s.queue, j.index)
+	}
+	s.notifyLocked()
+}
+
+func (s *Scheduler) notifyLocked() {
+	if !s.sleeping {
+		return
+	}
+	s.sleeping = false
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Rearm runs after processing input or a ready job. Never overwrite a
+// concurrent write that raced with draining the socket batch.
+func (s *Scheduler) Rearm(c *Connection) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s.rearmLocked(c)
+}
+func (s *Scheduler) rearmLocked(c *Connection) {
+	if c.scheduler != s {
+		return
+	}
+	if c.more && c.state < StateDraining {
+		c.wakeLocked()
+		return
+	}
+	at := c.nextDeadlineLocked()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j := &c.job
+	if j.index >= 0 && j.ready {
+		return
+	}
+	j.ready = false
+	j.at = at
+	if at.IsZero() {
+		if j.index >= 0 {
+			heap.Remove(&s.queue, j.index)
+		}
+	} else if j.index < 0 {
+		heap.Push(&s.queue, j)
+	} else {
+		heap.Fix(&s.queue, j.index)
+	}
+	// A producer can rearm during shutdown while the consumer is
+	// sleeping on a later timer, or while it has no timer at all.
+	if !at.IsZero() && j.index == 0 && (s.armed.IsZero() || at.Before(s.armed)) {
+		s.notifyLocked()
+	}
+}
+func (s *Scheduler) Next(now time.Time) (*Connection, string, <-chan time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sleeping = true
+	if len(s.queue) == 0 {
+		s.armed = time.Time{}
+		return nil, "", nil
+	}
+	j := s.queue[0]
+	if !now.Before(j.at) {
+		s.sleeping = false
+		heap.Pop(&s.queue)
+		return j.conn, j.key, nil
+	}
+	if !s.armed.Equal(j.at) {
+		s.timer.Reset(j.at.Sub(now))
+		s.armed = j.at
+	}
+	return nil, "", s.timer.C
+}
+
+func (c *Connection) HandshakeDone() <-chan struct{} { return c.handshakeDone }
+func (c *Connection) signalHandshakeLocked() {
+	if c.handshakeDone != nil && !c.handshakeSignaled {
+		close(c.handshakeDone)
+		c.handshakeSignaled = true
+	}
+}
+
+func (c *Connection) NextDeadline() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.nextDeadlineLocked()
+}
+func (c *Connection) nextDeadlineLocked() time.Time {
+	var at time.Time
+	add := func(t time.Time) {
+		if !t.IsZero() && (at.IsZero() || t.Before(at)) {
+			at = t
+		}
+	}
+	if c.state == StateClosed {
+		return at
+	}
+	if c.state >= StateClosing {
+		add(c.closeDeadline)
+		if c.state == StateClosing && !c.lastCloseSent.IsZero() && len(c.pending) == 0 {
+			add(c.lastCloseSent.Add(c.closePTO))
+		}
+		return at
+	}
+	if idle := c.idleTimeoutLocked(); idle > 0 && !c.lastPacketReceived.IsZero() {
+		start := c.lastPacketReceived
+		if c.firstSendAfterReceive.After(start) {
+			start = c.firstSendAfterReceive
+		}
+		add(start.Add(max(idle, multiplyDuration(c.currentPTO(), 3))))
+	}
+	add(c.earlyDiscardAt)
+	add(c.keyUpdate.readPreviousExpiry)
+	probe := func(v *pathValidation) {
+		if v != nil {
+			add(v.expires)
+			if !v.fullSize && len(v.challenges) < 8 {
+				add(v.next)
+			}
+		}
+	}
+	probe(c.paths.candidate)
+	path := func(cc *recovery.Controller) {
+		_, alarm := cc.LossAlarm()
+		add(alarm)
+		add(cc.CongestionDeadline())
+	}
+	if !c.primaryAbandonedLocked() {
+		path(c.recovery)
+	}
+	for i := range c.spaces {
+		if c.spaces[i].ackPending {
+			add(c.spaces[i].ackDue)
+		}
+	}
+	add(c.pacingDue)
+	if c.mp != nil {
+		if !c.mp.primaryReleased {
+			add(c.mp.primaryReleaseAt)
+		}
+		for _, r := range c.mp.routes {
+			if r.closed {
+				if !r.released {
+					add(r.releaseAt)
+				}
+				continue
+			}
+			probe(r.probe)
+			if r.ready {
+				path(r.cc)
+				if r.pn.ackPending {
+					add(r.pn.ackDue)
+				}
+			}
+		}
+	}
+	return at
+}
+
+// RunDue services application work without invoking recovery prematurely.
+func (c *Connection) RunDue(now time.Time) error {
+	c.mu.Lock()
+	if at := c.nextDeadlineLocked(); !at.IsZero() && !now.Before(at) {
+		if c.perf != nil {
+			c.perf.AlarmDelay.record(now.Sub(at))
+		}
+		c.mu.Unlock()
+		return c.OnTimer(now)
+	}
+	defer c.mu.Unlock()
+	c.driving = true
+	defer func() { c.driving = false }()
+	err := c.flushLocked()
+	if len(c.pending) < maxPending {
+		c.signalActivityLocked()
+	}
+	return err
+}
