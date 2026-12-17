@@ -234,3 +234,41 @@ func TestReadDatagramOwnership(t *testing.T) {
 		})
 	}
 }
+
+func TestGROShortReadBufferReuse(t *testing.T) {
+	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	client, err := net.DialUDP("udp4", nil, listener.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	s := New(listener)
+	s.gro = true // exercise GRO-sized storage even on hosts without kernel GRO
+	if err := s.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var first *byte
+	for i, body := range []string{"a", "too large", "b"} {
+		if _, err := client.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+		dst := make([]byte, 1)
+		n, _, _, err := s.ReadFromUDP(dst)
+		if len(body) > len(dst) {
+			if !errors.Is(err, io.ErrShortBuffer) {
+				t.Fatalf("expected short buffer, got %v", err)
+			}
+		} else if err != nil || n != len(body) || string(dst) != body {
+			t.Fatalf("read %q n=%d err=%v", dst, n, err)
+		}
+		if i == 0 {
+			first = &s.scratch[0]
+		} else if &s.scratch[0] != first {
+			t.Fatal("receive scratch replaced")
+		}
+	}
+}
