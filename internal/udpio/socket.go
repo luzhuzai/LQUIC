@@ -86,7 +86,12 @@ func (s *Socket) ReadFromUDP(dst []byte) (int, *net.UDPAddr, uint8, error) {
 	}
 	buf := dst
 	if s.gro && len(dst) < 65535 {
-		buf = make([]byte, 65535)
+		// Keep the GRO fallback off every blocked reader's stack. Only
+		// one reader owns the socket, and pending segments are copied.
+		if s.scratch == nil {
+			s.scratch = make([]byte, 65535)
+		}
+		buf = s.scratch
 	}
 	n, addr, mark, seg, err := s.receive(buf)
 	if err != nil {

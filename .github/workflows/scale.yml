@@ -51,15 +51,18 @@ jobs:
             duration=2s
             if (( n == 10000 )); then duration=60s; fi
             "$RUNNER_TEMP/scale" -impl "$IMPL" -workers 16 -connections "$n" \
-              -duration "$duration" -sample 15s -cycles 2 2>&1 | tee "$n.jsonl" || {
-              echo "::error::$(tail -n 2 "$n.jsonl" | tr '\n' ' ')"
+              -duration "$duration" -sample 15s -cycles 2 2> "$n.stderr" | tee "$n.jsonl" || {
+              echo "::error::$(tail -n 2 "$n.jsonl" "$n.stderr" | tr '\n' ' ')"
               exit 1
             }
             jq -e -s --argjson n "$n" '
               last.Phase == "complete" and last.Cycles == 2 and
               ([.[] | select(.Phase=="closed" and .Delta.Sockets==0)] | length) == 2 and
               ([.[] | select(.Phase=="measure" and .Connections==$n and .Verified>=$n)] | group_by(.Cycle) | length) == 2
-            ' "$n.jsonl"
+            ' "$n.jsonl" || {
+              echo "::error::$(tail -n 3 "$n.jsonl" | tr '\n' ' ')"
+              exit 1
+            }
           done
           echo "::notice::$(jq -sc '[.[] | select(.Phase=="measure")] | group_by(.Cycle) | map(last | {Cycle,Connections,Verified,Elapsed,Usage})' 10000.jsonl)"
       - if: always()
