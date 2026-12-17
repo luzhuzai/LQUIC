@@ -145,7 +145,12 @@ jobs:
           mkdir consumer
           cd consumer
           go mod init example.org/lquic-consumer 2>&1 | tee "$log"
-          go get "github.com/luzhuzai/LQUIC@$GITHUB_SHA" 2>&1 | tee -a "$log"
+          # Resolve this module once before go get probes parent paths.
+          # Concurrent shallow fetches can race while discovering tags.
+          module=github.com/luzhuzai/LQUIC
+          go mod download -json "$module@$GITHUB_SHA" | tee -a "$log" > "$RUNNER_TEMP/module.json"
+          version=$(jq -er --arg sha "$GITHUB_SHA" 'select(.Origin.Hash == $sha) | .Version' "$RUNNER_TEMP/module.json")
+          go get "$module@$version" 2>&1 | tee -a "$log"
           cat > main.go <<'GO'
           package main
           import (
@@ -165,4 +170,5 @@ jobs:
           }
           GO
           go mod tidy 2>&1 | tee -a "$log"
+          test "$(go list -m -f '{{.Version}}' "$module")" = "$version"
           go run . 2>&1 | tee -a "$log"
