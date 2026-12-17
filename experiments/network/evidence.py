@@ -33,7 +33,7 @@ def impairment(row, delay_ms, loss, smoke):
         return
     if not relay["Forwarded"] or not relay["Downstream"]:
         raise ValueError("missing relay traffic")
-    if relay["Forwarded"] + relay["Dropped"] > relay["Upstream"]:
+    if relay["Forwarded"] + relay["Dropped"] != relay["Upstream"]:
         raise ValueError("inconsistent relay counters")
     if relay["MinDelay"] < delay_ms * 1_000_000:
         raise ValueError("relay forwarded a packet before its delay expired")

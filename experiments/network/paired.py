@@ -25,6 +25,10 @@ def check(row, revision, smoke, *, interop=False):
         return
     if row["Elapsed"] < 60_000_000_000 or row["WarmElapsed"] < 10_000_000_000:
         raise ValueError("short measurement")
+    check_linux_hosts(row, revision)
+
+
+def check_linux_hosts(row, revision):
     for m in (row["Client"], row["Server"]):
         require_int(m["Procs"], 1)
         if (m["OS"] != "linux" or not m["Arch"] or not m["Go"]
@@ -68,7 +72,7 @@ def prepare(p, a):
     return a, revision
 
 
-def run(a, revision, *, interop=False):
+def run(a, revision, *, interop=False, endpoints=None):
     a.out.mkdir(parents=True)
     meta = dict(vars(a), revision=revision, interop=interop)
     (a.out / "environment.json").write_text(json.dumps(meta, default=str, indent=2))
@@ -101,7 +105,10 @@ def run(a, revision, *, interop=False):
                     row["mbps"] = row["Bytes"] * 8000 / row["Elapsed"]
                 finally:
                     print(json.dumps(row, allow_nan=False), file=log, flush=True)
-                if rows and any(row[k] != rows[0][k] for k in ("Client", "Server")):
+                machines = row["Client"], row["Server"]
+                if endpoints is None:
+                    endpoints = machines
+                elif machines != endpoints:
                     raise ValueError("endpoint or runtime configuration changed")
                 rows.append(row)
                 print(i, side, "->", receiver, round(row["mbps"], 2), "Mbit/s", flush=True)

@@ -32,7 +32,7 @@ class EvidenceTests(unittest.TestCase):
                 paired.check({**self.row, **changes}, "abc", False)
 
     def test_relay(self):
-        for changes in (dict(Forwarded=0), dict(Downstream=0), dict(Dropped=0),
+        for changes in (dict(Forwarded=98), dict(Forwarded=0), dict(Downstream=0), dict(Dropped=0),
                         dict(MinDelay=49_999_999), dict(Forwarded=100)):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 paired.check(dict(self.row, Relay={**self.row["Relay"], **changes}), "abc", False)

@@ -1,0 +1,58 @@
+name: Linux guest QUIC interop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/production-readiness', 'codex/verify-v0.3.*']
+    paths:
+      - '.github/workflows/network-vms.yml'
+      - 'experiments/network/**'
+      - 'internal/recovery/**'
+
+permissions:
+  contents: read
+
+jobs:
+  guests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: experiments/network
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: experiments/network/go.sum
+      - name: Build the static Linux probe
+        run: |
+          go mod download
+          go mod verify
+          CGO_ENABLED=0 go build -mod=readonly -buildvcs=true -o "$RUNNER_TEMP/netprobe" .
+      - name: Install the guest kernel and virtual machine tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 busybox-static linux-image-virtual cpio zstd
+          kernel=$(find /boot -name 'vmlinuz-*-generic' -printf '%f\n' | sort -V | tail -1)
+          test -n "$kernel"
+          sudo install -m 644 "/boot/$kernel" "$RUNNER_TEMP/kernel"
+          echo "KERNEL=${kernel#vmlinuz-}" >> "$GITHUB_ENV"
+          if [[ -c /dev/kvm ]]; then sudo setfacl -m "u:$USER:rw" /dev/kvm; fi
+      - name: Boot two isolated guests and check 40 uploads
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/guest-logs"
+          vm/run.sh "$RUNNER_TEMP/netprobe" "$out" "$KERNEL" 2>&1 | tee "$RUNNER_TEMP/vm.log" || {
+            echo "::error::$(tail -c 600 "$RUNNER_TEMP/vm.log" | tr '\n' ' ') $(tail -c 650 "$out"/*.log | tr '\n' ' ')"
+            exit 1
+          }
+          echo "::notice::$(tail -n 2 "$RUNNER_TEMP/vm.log" | tr '\n' ' ')"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: guest-smoke-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/guest-logs
+          if-no-files-found: warn

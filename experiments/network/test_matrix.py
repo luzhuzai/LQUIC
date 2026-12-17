@@ -1,8 +1,10 @@
 import json
 from pathlib import Path
 import random
+import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import matrix
 
@@ -65,6 +67,28 @@ class MatrixTests(unittest.TestCase):
             (self.out / "environment.json").write_text(json.dumps(dict(self.meta, **changes)))
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 matrix.audit(self.out, self.revision)
+
+    def test_live_matrix_stops_on_first_endpoint_change_between_cases(self):
+        target = self.out / "live"
+
+        def read(label):
+            return (self.out / label / "trials.jsonl").read_text().splitlines()
+
+        first = read("v1-direct-interop")
+        changed = json.loads(read("v1-direct-newreno")[0])
+        changed["Server"]["BootHash"] = "3"*64
+        results = [subprocess.CompletedProcess([], 0, row, "") for row in first + [json.dumps(changed)]]
+        argv = ["matrix.py", "run", str(target), "--host", self.meta["host"],
+                "--name", self.meta["name"], "--cert", "test.pem"]
+        with mock.patch("sys.argv", argv), mock.patch("sys.stdout"), \
+                mock.patch.object(matrix.paired, "prepare", lambda _p, a: (a, self.revision)), \
+                mock.patch("subprocess.run", side_effect=results) as probe:
+            with self.assertRaisesRegex(ValueError, "endpoint or runtime configuration changed"):
+                matrix.main()
+        self.assertEqual(probe.call_count, 3)
+        failure = (target / "v1-direct-newreno" / "trials.jsonl").read_text().splitlines()
+        self.assertEqual(len(failure), 1)
+        self.assertEqual(json.loads(failure[0])["Server"], changed["Server"])
 
     def test_missing_case(self):
         (self.out / "v1-direct-interop" / "trials.jsonl").unlink()

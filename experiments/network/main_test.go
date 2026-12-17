@@ -130,3 +130,46 @@ func TestHandshakeTrace(t *testing.T) {
 		t.Fatal("replaced an existing file")
 	}
 }
+
+// Closing a successful client must not bypass the delay queue and turn
+// a final ACK or CONNECTION_CLOSE into an extra unseeded loss.
+func TestRelayDrainsAfterClientClose(t *testing.T) {
+	dst, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	cfg := config{addr: dst.LocalAddr().(*net.UDPAddr).AddrPort(), delay: 25 * time.Millisecond}
+	addr, finish, err := relay(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish()
+	src, err := net.DialUDP("udp4", nil, net.UDPAddrFromAddrPort(addr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"ack", "close"} {
+		if _, err = src.Write([]byte(p)); err != nil {
+			src.Close()
+			t.Fatal(err)
+		}
+	}
+	if err = src.Close(); err != nil {
+		t.Fatal(err)
+	}
+	counts, err := finish()
+	if err != nil || counts.Upstream != 2 || counts.Forwarded != 2 || counts.Dropped != 0 || counts.MinDelay < cfg.delay {
+		t.Fatalf("drain counts=%+v error=%v", counts, err)
+	}
+	if err = dst.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"ack", "close"} {
+		var buf [32]byte
+		n, e := dst.Read(buf[:])
+		if e != nil || string(buf[:n]) != p {
+			t.Fatalf("want %q, got %q, error=%v", p, buf[:n], e)
+		}
+	}
+}

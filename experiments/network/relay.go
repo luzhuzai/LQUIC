@@ -34,6 +34,8 @@ func relay(cfg config) (netip.AddrPort, func() (impairmentStats, error), error) 
 		payload []byte
 		due     time.Time
 	}
+	bound := local.LocalAddr().(*net.UDPAddr).AddrPort()
+	bound = netip.AddrPortFrom(bound.Addr().Unmap(), bound.Port())
 	queue := make(chan packet, 8192)
 	peer := make(chan netip.AddrPort, 1)
 	done := make(chan struct{})
@@ -50,6 +52,7 @@ func relay(cfg config) (netip.AddrPort, func() (impairmentStats, error), error) 
 		})
 	}
 	wg.Go(func() {
+		defer close(queue)
 		rng := rand.New(rand.NewSource(cfg.seed))
 		var from netip.AddrPort
 		buf := make([]byte, 65535)
@@ -57,6 +60,9 @@ func relay(cfg config) (netip.AddrPort, func() (impairmentStats, error), error) 
 			n, addr, e := local.ReadFromUDPAddrPort(buf)
 			if e != nil {
 				stop(e)
+				return
+			}
+			if addr == bound { // end marker from finish, never an upstream datagram
 				return
 			}
 			if !from.IsValid() {
@@ -88,7 +94,11 @@ func relay(cfg config) (netip.AddrPort, func() (impairmentStats, error), error) 
 			select {
 			case <-done:
 				return
-			case p := <-queue:
+			case p, ok := <-queue:
+				if !ok {
+					stop(nil)
+					return
+				}
 				if d := time.Until(p.due); d > 0 {
 					timer.Reset(d)
 					select {
@@ -130,8 +140,17 @@ func relay(cfg config) (netip.AddrPort, func() (impairmentStats, error), error) 
 			counts.Downstream++
 		}
 	})
-	return local.LocalAddr().(*net.UDPAddr).AddrPort(), func() (impairmentStats, error) {
-		stop(nil)
+	return bound, func() (impairmentStats, error) {
+		// The client has closed its socket. Queue a marker behind its final
+		// datagrams, then let the writer apply the normal delay and loss.
+		// Bound shutdown even if the receive queue drops the marker.
+		timer := time.AfterFunc(cfg.delay+2*time.Second, func() {
+			stop(errors.New("impairment queue drain timed out"))
+		})
+		defer timer.Stop()
+		if _, e := local.WriteToUDPAddrPort([]byte{0}, bound); e != nil {
+			stop(e)
+		}
 		wg.Wait()
 		if failure != nil {
 			return counts, fmt.Errorf("UDP relay: %w", failure)

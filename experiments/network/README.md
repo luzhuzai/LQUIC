@@ -72,3 +72,9 @@ Each trial requires both verified receipts, at least 1 second of warm-up and 5 s
 This preflight checks reliable uploads and cross-implementation compatibility on one kernel. It provides no two-host throughput verdict, controller fairness measurement, throughput comparison or release approval. Use the paired runner on separate machines for the upload comparison.
 
 For each namespace trial, the preflight saves the first handshake on each LQUIC endpoint as a separate `*.sqlog` file. This diagnostic uses a bounded asynchronous recorder with a 256 KiB file limit. A process killed by the timeout can leave a partial final record. Match packet numbers within each encryption level and direction. The trace excludes payloads and keys. It does not contain ACK ranges or the exact order of kernel drops. Keep `-handshake-qlog` off for throughput comparisons.
+
+### Two Linux guests on one runner
+
+[Guest interop](../../.github/workflows/network-vms.yml) boots two diskless Linux guests with QEMU on Ubuntu. A Unix socket carries Ethernet traffic between them. The server holds the ephemeral TLS private key. Only the public certificate is included on the client. The test checks 40 short uploads, including both directions of interop, the two QUIC versions, direct and impaired paths, and all four LQUIC congestion controllers. Both endpoints must report a clean build of the expected commit and distinct Linux boot identifiers.
+
+The uploaded logs can be checked with `python3 -B vm/smoke.py --log /path/to/client.log --revision FULL_COMMIT`. The guests share a physical runner and the transfers use short measurement windows. Do not use these observations to estimate production throughput or to replace the two-host release matrix.

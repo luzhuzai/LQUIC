@@ -82,10 +82,13 @@ def main():
         args.out.mkdir(parents=True)
         meta = dict(vars(args), revision=revision)
         (args.out / "environment.json").write_text(json.dumps(meta, default=str, indent=2))
+        endpoints = None
         for label, interop, settings in plan:
             print(label, flush=True)
             case = argparse.Namespace(**dict(vars(args), **settings, out=args.out / label))
-            paired.run(case, revision, interop=interop)
+            rows = paired.run(case, revision, interop=interop, endpoints=endpoints)
+            if endpoints is None:
+                endpoints = rows[0]["Client"], rows[0]["Server"]
         if args.smoke:
             print("Smoke only. No performance verdict.")
             return
