@@ -108,7 +108,7 @@ func (s *Socket) appendSendControl(oob []byte, addr *net.UDPAddr, mark uint8, se
 }
 
 func (s *Socket) writeMsg(payload []byte, addr *net.UDPAddr, mark uint8, seg uint16, try bool) (int, error) {
-	if try && s.raw != nil && (addr == nil || addr.Zone == "" && addr.IP.To16() != nil) {
+	if try && s.CanTryWrite(addr) {
 		return s.trySend(payload, addr, mark, seg)
 	}
 	var control [64]byte
