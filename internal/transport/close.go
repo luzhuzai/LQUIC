@@ -68,6 +68,9 @@ func (c *Connection) initiateCloseLocked(frame wire.ConnectionCloseFrame, err er
 	frame.Reason = safeCloseReason(frame.Reason, c.cfg.MaxDatagramSize/2)
 	c.closeErr = err
 	c.state = StateClosing
+	if c.trace != nil {
+		c.trace.State("closing")
+	}
 	if c.closed != nil {
 		c.closeOnce.Do(func() { close(c.closed) })
 	}
@@ -160,6 +163,9 @@ func (c *Connection) enterDrainingLocked(now time.Time) {
 	}
 	wasClosing := c.state == StateClosing
 	c.state = StateDraining
+	if c.trace != nil {
+		c.trace.State("draining")
+	}
 	if c.closed != nil {
 		c.closeOnce.Do(func() { close(c.closed) })
 	}
@@ -187,6 +193,9 @@ func (c *Connection) finishClosedLocked() {
 		return
 	}
 	c.state = StateClosed
+	if c.trace != nil {
+		c.trace.State("closed")
+	}
 	c.pending = nil
 	c.out = nil
 	c.closeOnce.Do(func() { close(c.closed) })

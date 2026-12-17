@@ -163,6 +163,9 @@ func (s *Scheduler) Next(now time.Time) (*Connection, string, <-chan time.Time) 
 func (c *Connection) HandshakeDone() <-chan struct{} { return c.handshakeDone }
 func (c *Connection) signalHandshakeLocked() {
 	if c.handshakeDone != nil && !c.handshakeSignaled {
+		if c.trace != nil && c.state == StateEstablished {
+			c.trace.State("handshake_completed")
+		}
 		close(c.handshakeDone)
 		c.handshakeSignaled = true
 	}

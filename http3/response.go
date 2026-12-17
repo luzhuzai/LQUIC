@@ -253,7 +253,10 @@ func (s *Server) runHandler(stream *transport.Stream, req *http.Request, peer *p
 		_ = w.SetWriteDeadline(time.Now().Add(s.WriteTimeout))
 	}
 	defer func() {
-		if recover() != nil {
+		if recovered := recover(); recovered != nil {
+			if recovered != http.ErrAbortHandler && s.QUICConfig != nil && s.QUICConfig.Logger != nil {
+				s.QUICConfig.Logger.ErrorContext(ctx, "lquic HTTP/3 handler panic")
+			}
 			_ = stream.CancelWrite(errInternal)
 		}
 	}()
@@ -265,6 +268,9 @@ func (s *Server) runHandler(stream *transport.Stream, req *http.Request, peer *p
 		handler.ServeHTTP(w, req.WithContext(ctx))
 	}
 	if err := w.finish(); err != nil {
+		if s.QUICConfig != nil && s.QUICConfig.Logger != nil {
+			s.QUICConfig.Logger.DebugContext(ctx, "lquic HTTP/3 response failed")
+		}
 		_ = stream.CancelWrite(errInternal)
 	}
 }

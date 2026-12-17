@@ -154,6 +154,9 @@ func (c *Client) ConnectContext(ctx context.Context) (err error) {
 	defer func() {
 		if err != nil {
 			err = &ConnectError{Stage: stage, Err: err}
+			if logger := c.config.QUICConfig.Logger; logger != nil {
+				logger.DebugContext(ctx, "lquic connection failed", "stage", string(stage), "timeout", errors.Is(err, context.DeadlineExceeded), "canceled", errors.Is(err, context.Canceled))
+			}
 		}
 	}()
 	remote, err := resolveUDPAddr(connectCtx, c.config.Resolver, c.config.RemoteAddr)
@@ -201,6 +204,7 @@ func (c *Client) ConnectContext(ctx context.Context) (err error) {
 		}
 		cfg.Multipath = q.Multipath
 		cfg.CongestionControl = q.CongestionControl
+		cfg.QLog = q.QLog
 		cfg.HandshakeTimeout = q.HandshakeTimeout
 		cfg.KeepAlivePeriod = q.KeepAlivePeriod
 		cfg.EnableDatagrams = q.EnableDatagrams

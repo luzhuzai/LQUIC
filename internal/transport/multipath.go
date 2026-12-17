@@ -733,6 +733,9 @@ func (c *Connection) tickMultipathLocked(now time.Time) error {
 		lost, probe := r.cc.OnLossDetectionTimeout(recovery.Application, now)
 		c.stats.LostPackets += uint64(len(lost))
 		for _, pkt := range lost {
+			if c.trace != nil {
+				c.trace.Packet("recovery:packet_lost", "1RTT", pkt.Number, uint64(r.id), pkt.Bytes)
+			}
 			c.requeueLocked(2, pkt.Frames)
 		}
 		if probe {

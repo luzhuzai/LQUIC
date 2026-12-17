@@ -39,7 +39,7 @@ cd ..
 mkdir lquic-demo
 cd lquic-demo
 go mod init example.com/lquic-demo
-go get github.com/luzhuzai/LQUIC@v0.1.0
+go get github.com/luzhuzai/LQUIC@v0.2.0
 mkdir server client
 ```
 
@@ -259,6 +259,16 @@ Import the root package with `import lquic "github.com/luzhuzai/LQUIC"`. Native 
 | Server connections | 1,000 | `server.Config.MaxConnections` |
 | Timeouts | 30 s idle, 10 s to connect | `MaxIdleTimeout`, `client.Config.ConnectTimeout`. An explicit `ConnectContext` deadline takes precedence. |
 | UDP payload | Initially 1,200 bytes | Leave `MaxDatagramSize` at zero to allow discovery on supported single-path sockets. Account for protocol overhead when sizing application datagrams. |
+
+### Timeouts and tracing
+
+`HandshakeTimeout` bounds a handshake on either endpoint. `KeepAlivePeriod` schedules a PING on an idle, confirmed connection and waits for peer activity before scheduling another. Both default to zero (disabled). Set nonzero values of at least one millisecond. The effective period is capped at half the negotiated idle timeout, with a one-millisecond minimum.
+
+Use `errors.As(err, &attempt)` with `var attempt *client.ConnectError` to inspect the failed stage (resolve, dial or handshake). `errors.Is(err, lquic.ErrHandshakeTimeout)` identifies an expired handshake budget. DNS and socket setup also honor caller cancellation.
+
+For a trace, call `rec, err := qlog.New(w, 4096)` from [the qlog package](qlog) with a dedicated `io.Writer`. Check the error and set `q.QLog = rec` before creating the endpoint. After shutdown, check `rec.Close()` before closing the writer. `rec.Dropped()` includes events lost to backpressure or write failures. Use separate recorders for client and server. Traces exclude application bytes and keys but contain timing and size information. Restrict access to them.
+
+Use `q.Logger` for optional structured setup failures at debug level and HTTP/3 handler panics at error level. Keep the logger fast. Inspect `conn.Stats().KeepAliveProbes` and `conn.Stats().DatagramsDropped` for queued probes and full inbound datagram queues.
 
 ### Tuning and diagnostics
 

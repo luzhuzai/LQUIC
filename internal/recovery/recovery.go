@@ -38,6 +38,7 @@ type Range struct {
 // SentPacket records the recovery-relevant state for a sent QUIC packet.
 // Frames is opaque to this package and is returned when the packet is lost.
 type SentPacket struct {
+	Early           bool // 0-RTT shares its packet number space with 1-RTT.
 	MTUProbe        bool
 	AppLimited      bool
 	Number          uint64

@@ -7,10 +7,12 @@ package lquic
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/luzhuzai/LQUIC/internal/transport"
 	"github.com/luzhuzai/LQUIC/multipath"
+	"github.com/luzhuzai/LQUIC/qlog"
 )
 
 // ErrStatelessReset identifies the peer's loss of connection state.
@@ -38,6 +40,11 @@ type OutboundDatagram = transport.OutboundDatagram
 // UDP endpoints. Zero values are filled with practical endpoint defaults so
 // an unconfigured connection can open ordinary application streams.
 type QUICConfig struct {
+	// Logger receives setup and HTTP/3 failures without peer-supplied text.
+	// Handlers run synchronously. Leave nil to disable structured logging.
+	Logger *slog.Logger
+	// QLog records connection and packet events. Close it after the endpoint.
+	QLog *qlog.Recorder
 	// EnablePerformanceStats collects local wait histograms and queue counters.
 	EnablePerformanceStats bool
 	// AutoTuneReceiveWindow allows sustained consumption to grow receive

@@ -39,7 +39,7 @@ cd ..
 mkdir lquic-demo
 cd lquic-demo
 go mod init example.com/lquic-demo
-go get github.com/luzhuzai/LQUIC@v0.1.0
+go get github.com/luzhuzai/LQUIC@v0.2.0
 mkdir server client
 ```
 
@@ -259,6 +259,16 @@ func Echo(ctx context.Context, addr, name string, roots *x509.CertPool, body []b
 | 服务端连接上限 | 1000 | `server.Config.MaxConnections` |
 | 超时 | 空闲 30 秒，客户端建连 10 秒 | `MaxIdleTimeout`、`client.Config.ConnectTimeout`。调用 `ConnectContext(ctx)` 时优先采用 `ctx` 已设置的截止时间 |
 | UDP 发送负载 | 初始上限 1200 字节 | 保持 `MaxDatagramSize` 为零，支持探测的单路径连接即可按实际链路增大包长。应用数据报还需扣除协议开销 |
+
+### 超时、保活与跟踪
+
+`HandshakeTimeout` 限制两端的握手时间。`KeepAlivePeriod` 使已确认且空闲的连接发送 PING，待对端再次活动后才安排下一次保活。两项默认均为零，表示关闭。非零值至少为 1 毫秒。有效保活周期最多为协商空闲超时的一半，最短 1 毫秒。
+
+声明 `var attempt *client.ConnectError`，用 `errors.As(err, &attempt)` 判断失败发生在解析、拨号还是握手阶段。`errors.Is(err, lquic.ErrHandshakeTimeout)` 可识别握手超时。DNS 和 UDP 建连也响应调用方的取消请求。
+
+从 [qlog 包](qlog) 调用 `rec, err := qlog.New(w, 4096)`，传入专用的 `io.Writer`。检查错误后，在创建端点前设置 `q.QLog = rec`。端点退出后先检查 `rec.Close()` 的返回值，再关闭输出文件。`rec.Dropped()` 包含队列已满或写入失败导致的事件丢失。客户端和服务端分别使用独立记录器。跟踪记录不含应用内容或密钥，但包含时序和大小信息，需限制访问。
+
+设置 `q.Logger` 可在 Debug 级别记录建连失败，在 Error 级别记录 HTTP/3 处理器 panic。日志处理器应快速返回。`conn.Stats().KeepAliveProbes` 和 `conn.Stats().DatagramsDropped` 分别统计入队的保活探测和因接收队列已满丢弃的数据报。
 
 ### 调优与诊断
 

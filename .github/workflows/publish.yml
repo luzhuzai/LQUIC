@@ -24,27 +24,14 @@ jobs:
           test "$head" = "$GITHUB_SHA"
           test "$(gh api "$api/commits/$TAG" --jq .sha)" = "$head"
           check_run() {
-            gh api "$api/actions/workflows/$1/runs?head_sha=${2:-$head}&branch=codex%2Fverify-$TAG&event=push" \
+            gh api "$api/actions/workflows/$1/runs?head_sha=$head&branch=codex%2Fverify-$TAG&event=push" \
               --jq '.workflow_runs[0].conclusion' | grep -qx success
           }
           check_run native.yml
           # The preview is backed by same-source local measurements. Later
           # versions must also pass the complete candidate performance matrix.
           if [[ "$TAG" != v0.0.1 ]]; then
-            if [[ "$TAG" == v0.1.0 ]]; then
-              # This candidate only changed CI dispatch filters and the
-              # native toolchain pin after its comparison runs started.
-              tested=f33f8e69c3527b3d3a651abf8c373c9ba62dc3e2
-              gh api "$api/compare/$tested...$head" | jq -e '
-                .status == "ahead" and (.files | length) == 3 and
-                all(.files[]; .status == "modified" and
-                  (.filename == ".github/workflows/native.yml" or
-                   .filename == ".github/workflows/performance.yml" or
-                   .filename == ".github/workflows/publish.yml"))'
-              check_run performance.yml "$tested"
-            else
-              check_run performance.yml
-            fi
+            check_run performance.yml
           fi
           gh api "$api/contents/releases/$TAG.md?ref=$head" --jq .content | base64 --decode > notes.md
           test -s notes.md

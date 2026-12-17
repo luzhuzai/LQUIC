@@ -20,6 +20,7 @@ import (
 	"github.com/luzhuzai/LQUIC/internal/udpio"
 	"github.com/luzhuzai/LQUIC/internal/wire"
 	"github.com/luzhuzai/LQUIC/multipath"
+	"github.com/luzhuzai/LQUIC/qlog"
 )
 
 type Role uint8
@@ -44,6 +45,7 @@ const (
 // current Initial DCID and Initial-key input. After Retry it is the Retry
 // packet's SCID; OriginalDestinationCID retains the DCID from the first Initial.
 type ConnConfig struct {
+	QLog                   *qlog.Recorder
 	EnablePerformanceStats bool
 	// AutoTuneReceiveWindow allows sustained consumption to grow receive
 	// windows up to the configured connection and stream buffer budgets.
@@ -129,6 +131,7 @@ var (
 )
 
 type Connection struct {
+	trace                                         *qlog.Trace
 	connWindow                                    receiveWindow
 	streamWindows                                 map[uint64]*receiveWindow
 	perf                                          *PerformanceStats
@@ -456,6 +459,9 @@ func (c *Connection) Start(ctx context.Context) error {
 	if c.cfg.HandshakeTimeout > 0 {
 		c.handshakeDeadline = time.Now().Add(c.cfg.HandshakeTimeout)
 	}
+	if c.cfg.QLog != nil {
+		c.trace = c.cfg.QLog.StartTrace(c.cfg.Role == Server)
+	}
 	if err := c.tls.Start(ctx); err != nil {
 		return c.failLocked(err)
 	}
@@ -705,6 +711,9 @@ func (c *Connection) OnTimer(now time.Time) error {
 				continue
 			}
 			c.stats.LostPackets++
+			if c.trace != nil {
+				c.trace.Packet("recovery:packet_lost", lostPacketType(space, packet), packet.Number, 0, packet.Bytes)
+			}
 			c.requeueLocked(space, packet.Frames)
 		}
 		if probe {
@@ -836,6 +845,9 @@ func (c *Connection) receivePacketLocked(h wire.Header, pnOff int, p []byte) err
 		return nil
 	}
 	c.stats.PacketsReceived++
+	if c.trace != nil {
+		c.trace.Packet("transport:packet_received", qlogType(level), pn, qlogPath(route), len(p))
+	}
 	c.stats.BytesReceived += uint64(len(p))
 	c.lastPacketReceived = receivedAt
 	c.firstSendAfterReceive = time.Time{}
@@ -983,6 +995,7 @@ func (c *Connection) handleFrameLocked(level tlsquic.EncryptionLevel, space int,
 		select {
 		case c.datagrams <- data:
 		default: // DATAGRAM is unreliable; drop when the application queue is full.
+			c.stats.DatagramsDropped++
 		}
 		return nil
 	case wire.ResetStreamFrame:
@@ -1750,7 +1763,7 @@ func (c *Connection) sendOnRouteLocked(level tlsquic.EncryptionLevel, frames []w
 		}
 		cc.SetAppLimited(len(c.pending) <= consumed && cc.BytesInFlight()+size < cc.Congestion.Window/2)
 	}
-	if err := cc.OnPacketSent(recovery.Space(space), recovery.SentPacket{MTUProbe: c.mtu.sending, ECN: mark, Number: pn, SentAt: time.Now(), Bytes: len(packet), AckEliciting: ackEliciting, InFlight: inFlight, Retransmittable: len(retrans) > 0, Frames: retrans}); err != nil {
+	if err := cc.OnPacketSent(recovery.Space(space), recovery.SentPacket{Early: level == tlsquic.LevelEarly, MTUProbe: c.mtu.sending, ECN: mark, Number: pn, SentAt: time.Now(), Bytes: len(packet), AckEliciting: ackEliciting, InFlight: inFlight, Retransmittable: len(retrans) > 0, Frames: retrans}); err != nil {
 		return err
 	}
 	ps.next++
@@ -1787,6 +1800,9 @@ func (c *Connection) sendOnRouteLocked(level tlsquic.EncryptionLevel, frames []w
 		candidate.sent += uint64(len(packet))
 	}
 	c.stats.PacketsSent++
+	if c.trace != nil {
+		c.trace.Packet("transport:packet_sent", qlogType(level), pn, uint64(pathID), len(packet))
+	}
 	if c.perf != nil {
 		c.notePacketLocked(frames, inFlight)
 	}
@@ -2204,6 +2220,9 @@ func (c *Connection) Close(err error) {
 		c.streamManager.AbortReads()
 	}
 	c.state = StateClosed
+	if c.trace != nil {
+		c.trace.State("closed")
+	}
 	c.closeOnce.Do(func() { close(c.closed) })
 	c.signalActivityLocked()
 	_ = c.tls.Close()
@@ -2471,6 +2490,24 @@ func (c *Connection) failLocked(err error) error {
 	c.initiateTransportCloseLocked(0x01, 0, err.Error()) // INTERNAL_ERROR
 	return err
 }
+func lostPacketType(space int, p recovery.SentPacket) string {
+	if p.Early {
+		return "0RTT"
+	}
+	return qlogType(spaceLevel(space))
+}
+
+func qlogType(level tlsquic.EncryptionLevel) string {
+	return [...]string{"initial", "0RTT", "handshake", "1RTT"}[level]
+}
+
+func qlogPath(r *mpRoute) uint64 {
+	if r == nil {
+		return 0
+	}
+	return uint64(r.id)
+}
+
 func spaceLevel(s int) tlsquic.EncryptionLevel {
 	switch s {
 	case 0:
@@ -2648,6 +2685,9 @@ func (c *Connection) handleAckLocked(level tlsquic.EncryptionLevel, space int, x
 			continue
 		}
 		c.stats.LostPackets++
+		if c.trace != nil {
+			c.trace.Packet("recovery:packet_lost", lostPacketType(space, lp), lp.Number, qlogPath(r), lp.Bytes)
+		}
 		c.requeueLocked(space, lp.Frames)
 	}
 	return nil

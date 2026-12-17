@@ -366,6 +366,7 @@ func (s *Server) handleDatagramOn(udp *net.UDPConn, data []byte, addr *net.UDPAd
 			cfg.PreferVersions = len(q.Versions) > 0
 			cfg.Multipath = q.Multipath
 			cfg.CongestionControl = q.CongestionControl
+			cfg.QLog = q.QLog
 			cfg.HandshakeTimeout = q.HandshakeTimeout
 			cfg.KeepAlivePeriod = q.KeepAlivePeriod
 			cfg.EnableDatagrams = q.EnableDatagrams
@@ -397,11 +398,17 @@ func (s *Server) handleDatagramOn(udp *net.UDPConn, data []byte, addr *net.UDPAd
 		conn, e := transport.NewConnection(cfg)
 		if e != nil {
 			s.mu.Unlock()
+			if q.Logger != nil {
+				q.Logger.Debug("lquic server setup failed", "stage", "create")
+			}
 			return
 		}
 		if e = conn.Start(s.ctx); e != nil {
 			conn.Close(e)
 			s.mu.Unlock()
+			if q.Logger != nil {
+				q.Logger.Debug("lquic server setup failed", "stage", "handshake")
+			}
 			return
 		}
 		entry = peerConn{sendMu: new(sync.Mutex), conn: conn, addr: cloneUDPAddr(addr), udp: udp}
