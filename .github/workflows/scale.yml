@@ -1,7 +1,7 @@
 name: Linux connection scale rehearsal
 on:
   push:
-    branches: ['codex/production-readiness']
+    branches: ['codex/production-readiness', 'codex/verify-v0.4.*']
     paths:
       - 'experiments/scale/**'
       - 'server/**'
@@ -40,6 +40,7 @@ jobs:
           go mod verify
           go test -mod=readonly -race ./...
           go vet -mod=readonly ./...
+          python3 -B -m unittest test_verify
           go build -mod=readonly -buildvcs=true -o "$RUNNER_TEMP/scale" .
       - name: Check resources, handshake, echo and reclamation
         env:
@@ -64,6 +65,7 @@ jobs:
               exit 1
             }
             jq -e -s --argjson n "$n" '
+              all(.[]; (.WorkerQueueDrops // 0) == 0) and
               last.Phase == "complete" and last.Cycles == 2 and
               ([.[] | select(.Phase=="closed" and .Delta.Sockets==0)] | length) == 2 and
               ([.[] | select(.Phase=="measure" and .Connections==$n and .Verified>=$n)] | group_by(.Cycle) | length) == 2

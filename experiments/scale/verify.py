@@ -1,0 +1,206 @@
+"""Recompute the 10k paired comparison or check one continuous endurance run."""
+import argparse
+import datetime
+import hashlib
+import json
+import math
+import random
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
+from compare import intervals
+
+SECOND = 10**9
+RUNTIME = ("OS", "Arch", "Go", "Procs", "vcs.modified", "vcs.revision")
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def schedule(seed, formal):
+    rng = random.Random(seed)
+    for i in range(10 if formal else 1):
+        for side in rng.sample("LQ", 2):
+            yield i, side
+
+
+def settings(env, side, minutes=0, preflight=False):
+    formal = env["formal"]
+    return dict(Impl="lquic" if side == "L" else "quic-go", Connections=env["connections"],
+                Workers=env["workers"], PacketWorkers=env["packet_workers"] if side == "L" else 0,
+                Cycles=1, Warm=(10 if formal else 1) * SECOND, Sample=60 * SECOND,
+                Duration=(minutes * 60 or (60 if formal else 2)) * SECOND,
+                Pause=0 if formal and not minutes else SECOND // 10,
+                Deadline=10 * SECOND, Settle=15 * SECOND, ResidualMiB=32, GrowthMiB=128,
+                PreflightOnly=preflight)
+
+
+def check_preflight(meta, expected, revision):
+    require(meta["Phase"] == "preflight" and meta["Settings"] == expected,
+            "unexpected implementation, workload or limits")
+    require(meta["Arch"] and meta["Go"] and meta["Procs"] > 0, "missing runtime details")
+    if revision is not None:
+        require(re.fullmatch("[0-9a-f]{40}", revision) and meta["OS"] == "linux" and
+                meta["vcs.modified"] == "false" and meta["vcs.revision"] == revision,
+                "formal measurements require a clean Linux build of the specified revision")
+    limits = meta["Limits"]
+    sockets = expected["Connections"] + 1
+    require(limits["OpenFDs"] == meta["Baseline"]["FDs"] and
+            limits["OpenFDs"] + sockets + 64 == limits["RequiredFDs"] <= limits["SoftFDLimit"] and
+            (meta["OS"] != "linux" or limits["EphemeralPorts"] >= sockets),
+            "insufficient socket budget")
+
+
+def delta(record, base):
+    usage = record["Usage"]
+    for k in ("LiveHeap", "Sockets", "Goroutines", "FDs", "PeakRSS", "CPU", "Stack", "HeapObjects"):
+        require(type(usage[k]) is int and usage[k] >= 0 and type(base[k]) is int and base[k] >= 0,
+                f"invalid resource counter {k}")
+    expected = {k: usage[k] - base[k] for k in ("LiveHeap", "Sockets", "Goroutines", "FDs")}
+    require(record["Delta"] == expected, "resource delta disagrees with raw counters")
+    return expected
+
+
+def check_run(records, expected, revision, preflight=None):
+    for r in records:
+        if r.get("Phase") == "failure":
+            raise ValueError(f"failed run: {r.get('Error', 'no details')}")
+    require(len(records) >= 6, "incomplete run")
+    meta, setup, warm, *samples, closed, complete = records
+    check_preflight(meta, expected, revision)
+    if preflight:
+        require(all(meta.get(k) == preflight.get(k) for k in RUNTIME), "runtime or build changed")
+    require(setup["Phase"] == "setup" and warm["Phase"] == "warm" and
+            all(r["Phase"] == "measure" for r in samples) and closed["Phase"] == "closed" and
+            complete == {"Cycles": 1, "Phase": "complete"} and
+            all(r["Cycle"] == 1 for r in records[1:-1]), "incomplete or out-of-order cycle")
+
+    base = meta["Baseline"]
+    n = expected["Connections"]
+    require(setup["Verified"] == n and warm["Elapsed"] >= expected["Warm"], "short setup or warm-up")
+    for r in records[1:-2]:
+        measured = r["Phase"] == "measure"
+        diff = delta(r, warm["Usage"] if measured else base)
+        if measured:
+            require(diff["LiveHeap"] <= expected["GrowthMiB"] << 20, "excess live heap growth")
+        require(r["Connections"] == n and r["Usage"]["Sockets"] == base["Sockets"] + n + 1 and
+                type(r["Verified"]) is int and r["Verified"] >= n and r["Verified"] % n == 0,
+                "missing connections or partial sweep")
+        if expected["Impl"] == "lquic":
+            require(type(r.get("WorkerQueueDrops")) is int and r["WorkerQueueDrops"] == 0,
+                    "missing or nonzero worker queue drops")
+        else:
+            require("WorkerQueueDrops" not in r, "unexpected quic-go worker counter")
+        require(type(r["Elapsed"]) is int and r["Elapsed"] > 0 and
+                math.isclose(r["PerSecond"], r["Verified"] * SECOND / r["Elapsed"], rel_tol=1e-12),
+                "inconsistent throughput")
+        require(type(r["P50"]) is int and type(r["P99"]) is int and
+                0 < r["P50"] <= r["P99"] and r["Usage"]["PeakRSS"] > 0,
+                "invalid latency or RSS")
+
+    elapsed = verified = 0
+    duration, sample = expected["Duration"], expected["Sample"]
+    require(len(samples) >= duration // sample - 1, "missing endurance samples")
+    for r in samples:
+        require(elapsed < duration and elapsed < r["Elapsed"] and verified < r["Verified"],
+                "stalled or duplicated measurement")
+        if r["Elapsed"] < duration:
+            require(r["Elapsed"] - elapsed > sample, "premature sample")
+        elapsed, verified = r["Elapsed"], r["Verified"]
+    require(elapsed >= duration, "short measurement")
+    recovered = delta(closed, base)
+    require(recovered["Sockets"] == 0 and recovered["FDs"] <= 2 and recovered["Goroutines"] <= 2
+            and recovered["LiveHeap"] <= expected["ResidualMiB"] << 20, "resource recovery outside limits")
+    return samples[-1]
+
+
+def row(raw, env, i, side):
+    records = [json.loads(line) for line in raw.splitlines()]
+    r = check_run(records, settings(env, side), env["revision"], env["preflight"])
+    return {"case": "scale", "side": side, "round": i, "exit": 0,
+            "started": records[0]["Started"], "sha256": hashlib.sha256(raw).hexdigest(),
+            "req/s": r["Verified"] * SECOND / r["Elapsed"], "p50": r["P50"] / 1000,
+            "p99": r["P99"] / 1000, "rss": r["Usage"]["PeakRSS"]}
+
+
+def summarize(rows, seed):
+    return {metric: dict(L=l, Q=q, ratio=ratio, lower95=lo, upper95=hi)
+            for _, metric, l, q, ratio, lo, hi in intervals(rows, seed)}
+
+
+def check_target(summary):
+    require(summary["req/s"]["lower95"] >= .95, "paired throughput lower bound below 0.95")
+
+
+def check_paired(root, revision, workers, packet_workers, seed):
+    env = json.loads((root / "environment.json").read_text())
+    require(env["formal"] is True and env["revision"] == revision and env["connections"] == 10000 and
+            env["workers"] == workers and env["packet_workers"] == packet_workers and env["seed"] == seed,
+            "wrong comparison profile")
+    check_preflight(env["preflight"], settings(env, "L", preflight=True), revision)
+    receipts = [json.loads(line) for line in (root / "trials.jsonl").read_text().splitlines()]
+    require(len(receipts) == 20, "expected ten pairs")
+    order = list(schedule(seed, True))
+    files = {"trials.jsonl"} | {f"{i}-{side}.jsonl" for i, side in order}
+    require({p.name for p in root.glob("*.jsonl")} == files, "unexpected or missing raw trials")
+    rows = []
+    profile = env["preflight"]["Settings"]
+    minimum = (profile["Warm"] + profile["Duration"]) / SECOND
+    previous = None
+    for (i, side), receipt in zip(order, receipts):
+        path = root / f"{i}-{side}.jsonl"
+        trial = row(path.read_bytes(), env, i, side)
+        require(trial == receipt, f"{path}: receipt disagrees with raw run")
+        # Go uses UTC RFC3339Nano. Older Python versions reject nanoseconds.
+        require(re.fullmatch(r".{19}(?:[.][0-9]{1,9})?Z", trial["started"]), "invalid start timestamp")
+        started = datetime.datetime.strptime(trial["started"][:19], "%Y-%m-%dT%H:%M:%S")
+        require(previous is None or (started - previous).total_seconds() >= minimum - 1,
+                f"{path}: overlapping or out-of-order trials")
+        previous = started
+        rows.append(trial)
+    summary = summarize(rows, seed)
+    require(summary == json.loads((root / "summary.json").read_text()), "incorrect summary")
+    check_target(summary)
+    return summary
+
+
+def check_endurance(path, revision, minutes):
+    env = dict(formal=True, connections=10000, workers=16, packet_workers=4)
+    records = [json.loads(line) for line in path.read_bytes().splitlines()]
+    final = check_run(records, settings(env, "L", minutes), revision)
+    return dict(minutes=minutes, samples=len(records)-5, verified=final["Verified"],
+                elapsed_ns=final["Elapsed"], recovered=records[-2]["Delta"])
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    modes = parser.add_subparsers(required=True, dest="mode")
+    paired = modes.add_parser("paired")
+    endurance = modes.add_parser("endurance")
+    for p in (paired, endurance):
+        p.add_argument("path", type=Path)
+        p.add_argument("--revision", required=True)
+    paired.add_argument("--workers", type=int, default=16)
+    paired.add_argument("--packet-workers", type=int, default=4)
+    paired.add_argument("--seed", type=int, default=9369)
+    endurance.add_argument("--minutes", required=True, type=int)
+    a = parser.parse_args()
+    try:
+        require(re.fullmatch("[0-9a-f]{40}", a.revision), "expected a full commit SHA")
+        if a.mode == "paired":
+            require(1 <= a.workers <= 128 and 0 <= a.packet_workers <= 1024, "invalid workers")
+            result = check_paired(a.path, a.revision, a.workers, a.packet_workers, a.seed)
+        else:
+            require(1 <= a.minutes <= 168 * 60, "invalid duration")
+            result = check_endurance(a.path, a.revision, a.minutes)
+    except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
+        parser.error(str(exc))
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()

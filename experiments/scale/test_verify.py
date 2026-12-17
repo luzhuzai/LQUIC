@@ -1,0 +1,150 @@
+"""Use synthetic JSONL to exercise the verifier without opening 10,000 sockets."""
+import datetime
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import paired
+import verify as v
+
+
+REVISION = "a" * 40
+PROFILE = dict(formal=True, connections=10000, workers=16, packet_workers=4, seed=9369, revision=REVISION)
+BASE = dict(Goroutines=3, FDs=8, Sockets=0, CPU=10, PeakRSS=100000, LiveHeap=1000, Stack=100, HeapObjects=50)
+
+
+def meta(cfg, index=0):
+    start = datetime.datetime(2026, 1, 1) + datetime.timedelta(seconds=90 * index)
+    return {"Phase": "preflight", "Settings": cfg, "Baseline": BASE.copy(),
+            "Limits": dict(OpenFDs=8, RequiredFDs=10073, SoftFDLimit=65536, EphemeralPorts=28232),
+            "OS": "linux", "Arch": "amd64", "Procs": 4, "Go": "go1.27.5",
+            "vcs.modified": "false", "vcs.revision": REVISION, "Started": start.isoformat() + ".123456789Z"}
+
+
+def records(side="L", minutes=0, index=0, sweeps=100):
+    def sample(phase, verified, elapsed):
+        r = dict(Phase=phase, Cycle=1, Connections=10000, Verified=verified, Elapsed=elapsed,
+                 P50=1000, P99=2000, PerSecond=verified * 1e9 / elapsed,
+                 Usage=dict(BASE, FDs=10009, Sockets=10001),
+                 Delta=dict(FDs=0, Sockets=0, Goroutines=0, LiveHeap=0))
+        if phase != "measure":
+            r["Delta"].update(FDs=10001, Sockets=10001)
+        if side == "L":
+            r["WorkerQueueDrops"] = 0
+        return r
+
+    return [meta(v.settings(PROFILE, side, minutes), index),
+            sample("setup", 10000, 10**9), sample("warm", 200000, 10 * 10**9),
+            *[sample("measure", 10000 * sweeps * j, j * (60 * 10**9 + 1))
+              for j in range(1, (minutes or 1) + 1)],
+            dict(Phase="closed", Cycle=1, Usage=BASE.copy(),
+                 Delta=dict(FDs=0, Sockets=0, Goroutines=0, LiveHeap=0)),
+            dict(Phase="complete", Cycles=1)]
+
+
+def lines(rows):
+    return "".join(json.dumps(r) + "\n" for r in rows).encode()
+
+
+class VerifyTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.env = dict(PROFILE, preflight=meta(v.settings(PROFILE, "L", preflight=True)))
+
+    def evidence(self, sweeps=100):
+        (self.root / "environment.json").write_text(json.dumps(self.env))
+        rows = []
+        for index, (i, side) in enumerate(v.schedule(9369, True)):
+            raw = lines(records(side, index=index, sweeps=sweeps if side == "L" else 100))
+            (self.root / f"{i}-{side}.jsonl").write_bytes(raw)
+            rows.append(v.row(raw, self.env, i, side))
+        (self.root / "trials.jsonl").write_bytes(lines(rows))
+        (self.root / "summary.json").write_text(json.dumps(v.summarize(rows, 9369)))
+
+    def check(self):
+        return v.check_paired(self.root, REVISION, 16, 4, 9369)
+
+    def test_recompute_and_enforce_bootstrap(self):
+        self.evidence()
+        self.assertEqual(self.check()["req/s"]["lower95"], 1)
+        self.evidence(94)
+        with self.assertRaisesRegex(ValueError, "below 0.95"):
+            self.check()
+
+    def test_independent_profile_and_receipts(self):
+        self.evidence()
+        with self.assertRaises(ValueError):
+            v.check_paired(self.root, "b" * 40, 16, 4, 9369)
+        with self.assertRaises(ValueError):
+            v.check_paired(self.root, REVISION, 16, 0, 9369)
+        for name, change in (("summary.json", lambda data: b"{}"),
+                             ("0-L.jsonl", lambda data: b" " + data),
+                             ("trials.jsonl", lambda data: data.split(b"\n", 1)[1]),
+                             ("trials.jsonl", lambda data: data.replace(b'"exit": 0', b'"exit": 1', 1))):
+            with self.subTest(name=name):
+                path = self.root / name
+                raw = path.read_bytes()
+                path.write_bytes(change(raw))
+                with self.assertRaises(ValueError):
+                    self.check()
+                path.write_bytes(raw)
+
+    def test_incomplete_or_inconsistent_run(self):
+        for index, field, value in ((1, "WorkerQueueDrops", 1), (2, "WorkerQueueDrops", None),
+                                    (3, "Connections", 9999), (3, "Verified", 1000001),
+                                    (3, "PerSecond", 1), (0, "Procs", 8), (0, "vcs.modified", "true"),
+                                    (4, "Phase", "failure"), (5, "Cycles", 2)):
+            with self.subTest(index=index, field=field):
+                data = records()
+                data[index][field] = value
+                with self.assertRaises(ValueError):
+                    v.row(lines(data), self.env, 0, "L")
+
+    def test_growth_and_reclamation(self):
+        for index, key, excess in ((3, "LiveHeap", (128 << 20) + 1), (4, "LiveHeap", (32 << 20) + 1),
+                                   (4, "Sockets", 1), (4, "FDs", 3), (4, "Goroutines", 3)):
+            with self.subTest(index=index, key=key):
+                data = records()
+                data[index]["Usage"][key] += excess
+                with self.assertRaisesRegex(ValueError, "resource delta"):
+                    v.row(lines(data), self.env, 0, "L")
+                data[index]["Delta"][key] += excess
+                with self.assertRaisesRegex(ValueError, "recovery|growth"):
+                    v.row(lines(data), self.env, 0, "L")
+
+    def test_endurance_needs_continuous_progress(self):
+        path = self.root / "results.jsonl"
+        data = records(minutes=20)
+        path.write_bytes(lines(data))
+        self.assertEqual(v.check_endurance(path, REVISION, 20)["samples"], 20)
+        with self.assertRaises(ValueError):
+            v.check_endurance(path, REVISION, 60)
+        for bad in (data[:4] + data[6:], data[:4] + data[3:], data[:-1], data + data):
+            path.write_bytes(lines(bad))
+            with self.assertRaises(ValueError):
+                v.check_endurance(path, REVISION, 20)
+
+    @patch("paired.subprocess.run")
+    def test_keep_nonzero_exit_and_raw_failure(self, run):
+        def fail(cmd, stdout, **kwargs):
+            self.assertNotIn("-packet-workers", cmd)
+            stdout.write('{"Phase":"failure"}\n')
+            return paired.subprocess.CompletedProcess(cmd, 1)
+
+        log = io.StringIO()
+        run.side_effect = fail
+        with self.assertRaises(SystemExit):
+            paired.run_trial(["scale"], dict(self.env, output=self.root), 0, "Q", log)
+        receipt = json.loads(log.getvalue())
+        self.assertEqual(receipt["exit"], 1)
+        self.assertEqual(json.loads((self.root / "0-Q.jsonl").read_bytes())["Phase"], "failure")
+        self.assertFalse((self.root / "summary.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

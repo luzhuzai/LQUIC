@@ -9,6 +9,7 @@ Run from `experiments/scale` on Linux or macOS with Go 1.27.5 or later. Keep bin
 ```sh
 go test -mod=readonly -race ./...
 go vet -mod=readonly ./...
+python3 -B -m unittest -v test_verify.py
 go build -mod=readonly -buildvcs=true -o /tmp/scale .
 /tmp/scale
 /tmp/scale -impl quic-go -cycles 2
@@ -50,13 +51,26 @@ Pass `-packet-workers 4` to measure four LQUIC packet schedulers on a single UDP
 
 ```sh
 python3 -B paired.py /tmp/scale-smoke --binary /tmp/scale
-python3 -B paired.py /tmp/scale-formal --binary /tmp/scale --formal --connections 10000 --workers 32
+python3 -B paired.py /tmp/scale-formal --binary /tmp/scale --formal --connections 10000 --workers 16 --packet-workers 4
+python3 -B verify.py paired /tmp/scale-formal --revision "$(git rev-parse HEAD)" --workers 16 --packet-workers 4
 ```
 
 Only `--formal` runs ten randomized pairs with 10 seconds of warm-up and 60 seconds of closed-loop measurement per implementation, without inter-sweep pauses. It requires a clean Linux build of the current commit. The script retains the raw JSON lines, compares LQUIC to quic-go v0.66.0 and requires a **95% paired bootstrap lower bound of at least 0.95 for the throughput ratio**. Summary latency units are microseconds. These latencies describe saturated throughput, not an equal offered request rate. This experiment alone cannot establish release eligibility.
+
+The runner passes `--packet-workers` only to LQUIC. It preserves each process's stdout, stderr and exit status, including the first failure. The offline check above requires 10,000 connections, ten pairs in the seeded order (default 9369), matching runtime and build details, and the original heap and recovery limits for **both** libraries. It checks every LQUIC queue-drop counter and recalculates resource deltas, throughput and the bootstrap summary from the original JSON lines. A failed cleanup invalidates the comparison even if the throughput target was met.
+
+Use the expected source commit from the build when auditing downloaded evidence. Keep the complete directory with the CI run identifier. SHA-256 receipts detect changes to raw files but cannot authenticate who produced them.
 
 ## Continuous run
 
 The [Linux endurance workflow](../../.github/workflows/endurance.yml) keeps 10,000 distinct connections active on four packet workers. It records a sample every minute, checks the commit, verifies progress on every connection, and checks reclamation after shutdown. It reports cumulative `WorkerQueueDrops` only for LQUIC and rejects a nonzero value in the endurance job. A missing counter in a quic-go report means the measurement is unavailable.
 
 The default 20-minute run is a rehearsal. Dispatch the workflow with a longer duration or use the binary directly to collect uninterrupted endurance evidence. Keep the actual elapsed time and hardware configuration with every result. Multiple short runs cannot establish continuous uptime.
+
+After extracting one workflow artifact, check its original commit and requested duration. For a 20-minute workflow run built from the current checkout, use the following command from `experiments/scale`.
+
+```sh
+python3 -B verify.py endurance /tmp/run/results.jsonl --revision "$(git rev-parse HEAD)" --minutes 20
+```
+
+The verifier checks one setup, warm-up, cumulative measurement sequence and teardown. The workflow must also report a successful process exit. This check does not combine multiple runs or infer a longer duration.

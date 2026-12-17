@@ -1,7 +1,7 @@
 name: Linux 10000-connection endurance
 on:
   push:
-    branches: ['codex/production-readiness']
+    branches: ['codex/production-readiness', 'codex/verify-v0.4.*']
     paths:
       - '.github/workflows/endurance.yml'
       - 'experiments/scale/**'
@@ -36,6 +36,7 @@ jobs:
           go mod download
           go mod verify
           go test -mod=readonly -count=1 ./...
+          python3 -B -m unittest test_verify
           go build -mod=readonly -buildvcs=true -o "$RUNNER_TEMP/scale" .
       - name: Check limits and verify each sweep
         env:
@@ -51,20 +52,8 @@ jobs:
           "$RUNNER_TEMP/scale" -connections 10000 -packet-workers 4 -workers 16 \
             -warm 10s -duration "${MINUTES}m" -pause 100ms -sample 1m \
             2>scale.stderr | tee results.jsonl
-          jq -es --arg sha "$GITHUB_SHA" --argjson mins "$MINUTES" '
-            [.[] | select(.Phase == "measure")] as $m |
-            .[0]["vcs.revision"] == $sha and .[0]["vcs.modified"] == "false" and
-            .[0].OS == "linux" and .[0].Settings.Connections == 10000 and
-            .[0].Settings.PacketWorkers == 4 and .[0].Settings.Duration == $mins * 60e9 and
-            last.Phase == "complete" and last.Cycles == 1 and
-            .[-2].Phase == "closed" and .[-2].Delta.Sockets == 0 and
-            ($m | length) >= ($mins - 1) and $m[-1].Elapsed >= $mins * 60e9 and
-            all($m[]; .Connections == 10000 and .Verified >= 10000 and
-              .Verified % 10000 == 0 and .WorkerQueueDrops == 0 and
-              (.Delta.LiveHeap | type) == "number" and .Delta.LiveHeap <= 134217728) and
-            all(range(1; $m | length); . as $i |
-              $m[$i].Verified > $m[$i-1].Verified and $m[$i].Elapsed > $m[$i-1].Elapsed)
-          ' results.jsonl
+          python3 -B "$GITHUB_WORKSPACE/experiments/scale/verify.py" endurance results.jsonl \
+            --revision "$GITHUB_SHA" --minutes "$MINUTES"
           echo "::notice::$(jq -cs '[.[]|select(.Phase=="measure")] as $m | {samples:($m|length),final:$m[-1],recovery:.[-2].Delta}' results.jsonl)"
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

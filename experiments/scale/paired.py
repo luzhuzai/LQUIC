@@ -1,13 +1,35 @@
 """Closed-loop throughput checks for scale. Short runs never certify a release."""
 import argparse
+import hashlib
 import json
-import random
 import subprocess
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
-from compare import intervals
+from verify import check_preflight, check_target, row, schedule, settings, summarize
+
+
+def run_trial(args, env, i, side, log):
+    path = env["output"] / f"{i}-{side}.jsonl"
+    cfg = settings(env, side)
+    cmd = [*args, "-impl", cfg["Impl"]]
+    if side == "L":
+        cmd.extend(["-packet-workers", str(cfg["PacketWorkers"])])
+    code = None
+    try:
+        with path.open("x") as trial, path.with_suffix(".stderr").open("x") as errors:
+            code = subprocess.run(cmd, stdout=trial, stderr=errors, timeout=900).returncode
+        if code:
+            raise ValueError(f"process exited {code}")
+        result = row(path.read_bytes(), env, i, side)
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, OverflowError) as exc:
+        failed = {"case": "scale", "side": side, "round": i, "exit": code, "error": str(exc)}
+        if path.exists():
+            failed["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        print(json.dumps(failed), file=log, flush=True)
+        raise SystemExit(f"{path}: {exc}; see raw results and stderr") from exc
+    print(json.dumps(result), file=log, flush=True)
+    print(i, side, result["req/s"], "verified echoes/s", flush=True)
+    return result
 
 
 def main():
@@ -16,55 +38,39 @@ def main():
     p.add_argument("--binary", required=True)
     p.add_argument("--connections", type=int, default=4)
     p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--packet-workers", type=int, default=0, help="LQUIC packet schedulers only")
     p.add_argument("--seed", type=int, default=9369)
     p.add_argument("--formal", action="store_true", help="10 pairs, clean Linux checkout, 10s warm-up, 60s saturated")
     a = p.parse_args()
-    if not 1 <= a.connections <= 10000 or not 1 <= a.workers <= 128:
+    if not (1 <= a.connections <= 10000 and 1 <= a.workers <= 128 and 0 <= a.packet_workers <= 1024):
         p.error("invalid connection or worker count")
     args = [a.binary, "-connections", str(a.connections), "-workers", str(a.workers)]
-    preflight = json.loads(subprocess.check_output([*args, "-preflight"], text=True))
     revision = None
     if a.formal:
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True,
                                            cwd=Path(__file__).resolve().parent).strip()
-        if preflight["OS"] != "linux" or preflight.get("vcs.modified") != "false" or preflight.get("vcs.revision") != revision:
-            raise SystemExit("formal measurements require a clean Linux build of this revision")
         args.extend(["-warm", "10s", "-duration", "60s", "-pause", "0"])
+    preflight = json.loads(subprocess.check_output(
+        [*args, "-packet-workers", str(a.packet_workers), "-preflight"], text=True))
+    env = dict(vars(a), revision=revision, preflight=preflight)
+    try:
+        check_preflight(preflight, settings(env, "L", preflight=True), revision)
+    except ValueError as exc:
+        p.error(str(exc))
     a.output.mkdir(parents=True)
-    (a.output / "environment.json").write_text(json.dumps(dict(vars(a), revision=revision), default=str))
-    rows = []
-    rng = random.Random(a.seed)
+    (a.output / "environment.json").write_text(json.dumps(env, default=str, indent=2))
     with (a.output / "trials.jsonl").open("x") as log:
-        for i in range(10 if a.formal else 1):
-            for side in rng.sample("LQ", 2):
-                cmd = [*args, "-impl", "lquic" if side == "L" else "quic-go"]
-                path = a.output / f"{i}-{side}.jsonl"
-                with path.open("x") as trial:
-                    subprocess.run(cmd, stdout=trial, check=True, timeout=900)
-                records = [json.loads(line) for line in path.read_text().splitlines()]
-                meta = records[0]
-                if records[-1]["Phase"] != "complete":
-                    raise SystemExit(f"{path}: incomplete run")
-                fields = ("OS", "Arch", "Go", "Procs", "vcs.modified", "vcs.revision")
-                if any(meta.get(k) != preflight.get(k) for k in fields):
-                    raise SystemExit(f"{path}: runtime or build changed")
-                r = [rec for rec in records if rec["Phase"] == "measure"][-1]
-                if r["Connections"] != a.connections or (a.formal and r["Elapsed"] < 60e9):
-                    raise SystemExit(f"{path}: incomplete measurement")
-                row = {"case": "scale", "side": side, "round": i, "exit": 0, "req/s": r["PerSecond"],
-                       "p50": r["P50"] / 1000, "p99": r["P99"] / 1000, "rss": r["Usage"]["PeakRSS"]}
-                rows.append(row)
-                print(json.dumps(row), file=log, flush=True)
-                print(i, side, row["req/s"], "verified echoes/s", flush=True)
+        rows = [run_trial(args, env, i, side, log) for i, side in schedule(a.seed, a.formal)]
     if not a.formal:
         print("Smoke only. No performance verdict.")
         return
-    summary = {metric: dict(L=l, Q=q, ratio=ratio, lower95=lo, upper95=hi)
-               for _, metric, l, q, ratio, lo, hi in intervals(rows, a.seed)}
+    summary = summarize(rows, a.seed)
     print(summary)
     (a.output / "summary.json").write_text(json.dumps(summary, indent=2))
-    if summary["req/s"]["lower95"] < .95:
-        raise SystemExit("paired throughput lower bound below 0.95")
+    try:
+        check_target(summary)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 if __name__ == "__main__":
