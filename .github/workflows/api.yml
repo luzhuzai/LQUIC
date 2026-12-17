@@ -53,3 +53,17 @@ jobs:
             echo "Comparing $sha with $GITHUB_SHA"
             go -C tools/apicheck run -mod=readonly . "$sha" "$GITHUB_SHA"
           done <<< "$baselines"
+      - name: Exercise an external consumer through upgrade and rollback
+        if: github.event_name == 'push' && matrix.go == '1.27.x'
+        run: |
+          set -euo pipefail
+          previous=
+          while read -r tag; do
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$tag" != v0.0.* ]] || continue
+            if [[ $(git rev-parse "refs/tags/$tag^{commit}") != "$GITHUB_SHA" ]]; then
+              previous=$tag
+              break
+            fi
+          done < <(git tag --merged HEAD --sort=-version:refname)
+          test -n "$previous"
+          bash tools/apicheck/upgrade.sh "$previous" "$GITHUB_SHA"
