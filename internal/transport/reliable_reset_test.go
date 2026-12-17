@@ -226,7 +226,7 @@ func TestBoundedClosedStreamAccounting(t *testing.T) {
 		}
 		c.pending = nil
 	}
-	if len(c.retiredStreams.recent) != maxClosedStreams || len(c.resetCodes) != maxClosedStreams || len(c.retiredStreams.byType[2]) != 1 || c.streamManager.ReceiveStreamUsed(2) != 0 {
+	if c.retiredStreams.count != maxClosedStreams || len(c.retiredStreams.recent) != 2 || len(c.resetCodes) != maxClosedStreams || len(c.retiredStreams.byType[2]) != 1 || c.streamManager.ReceiveStreamUsed(2) != 0 {
 		t.Fatal("retired stream details were retained")
 	}
 	if err := c.receiveResetLocked(tlsquic.LevelApplication, 2, 10, 1, 0); err != nil {
