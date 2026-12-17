@@ -25,15 +25,30 @@ jobs:
       - name: Fetch the results without executing any archived code
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ inputs.run || '49991612054' }}
+          RUN_ID: ${{ inputs.run }}
         run: |
           set -euo pipefail
+          if [[ -z "$RUN_ID" ]]; then
+            RUN_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?status=completed&per_page=100" \
+              --jq '[.workflow_runs[] | select(.path == ".github/workflows/performance.yml" and .event == "push")][0].id')
+          fi
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '.path' | grep -Fx '.github/workflows/performance.yml'
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'paired-*' --dir "$RUNNER_TEMP/audit"
       - name: Recompute confidence intervals for diagnostics
         run: |
           set -euo pipefail
+          cat > "$RUNNER_TEMP/delays.py" <<'PY'
+          import json, statistics, sys
+          from compare import number
+          rows = [json.loads(line) for line in open(sys.argv[1])]
+          if rows and int(rows[0].get("rate", 0)):
+              for side in "LQ":
+                  group = [r for r in rows if r["side"] == side]
+                  print(side, "median per-trial values in us",
+                        {k: round(statistics.median(number(r[k]) for r in group), 2)
+                         for k in ["start_p99", "internal_p99", "p50", "p99"]})
+          PY
           count=0
           while IFS= read -r f; do
             dir=$(dirname "$f")
@@ -43,6 +58,7 @@ jobs:
             }
             python3 -B benchmarks/check.py "$dir" >> "$RUNNER_TEMP/stats" || true
             grep -E 'req/s|p50|p99|INCOMPLETE|INVALID|BELOW TARGET|checks passed' "$RUNNER_TEMP/stats" > "$RUNNER_TEMP/summary"
+            PYTHONPATH=benchmarks python3 -B "$RUNNER_TEMP/delays.py" "$dir/trials.jsonl" >> "$RUNNER_TEMP/summary"
             cat "$RUNNER_TEMP/summary" >> "$GITHUB_STEP_SUMMARY"
             echo "::notice::$(tr '\n' ' ' < "$RUNNER_TEMP/summary")"
             ((count+=1))
