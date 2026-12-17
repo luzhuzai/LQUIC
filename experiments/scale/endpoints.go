@@ -40,6 +40,7 @@ type endpoints struct {
 	connect  func(context.Context) (sender, error)
 	accept   func(context.Context) (openStream, error)
 	close    func() error
+	drops    func() uint64
 	accepted atomic.Int64
 	handlers sync.WaitGroup
 }
@@ -112,6 +113,7 @@ func start(cfg settings) (*endpoints, error) {
 			return nil, err
 		}
 		ep.close = listener.Close
+		ep.drops = listener.WorkerQueueDrops
 		ep.accept = func(ctx context.Context) (openStream, error) {
 			c, e := listener.Accept(ctx)
 			if e != nil {

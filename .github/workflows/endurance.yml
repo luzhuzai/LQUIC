@@ -1,0 +1,67 @@
+name: Linux 10000-connection endurance
+on:
+  push:
+    branches: ['codex/production-readiness']
+    paths: ['.github/workflows/endurance.yml']
+  workflow_dispatch:
+    inputs:
+      minutes:
+        type: choice
+        options: ['20', '60', '240']
+        description: Minutes on the same set of QUIC connections
+        default: '20'
+permissions:
+  contents: read
+jobs:
+  endurance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 265
+    defaults:
+      run:
+        working-directory: experiments/scale
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: experiments/scale/go.sum
+      - name: Check and build the measurement tool
+        run: |
+          go mod download
+          go mod verify
+          go test -mod=readonly -count=1 ./...
+          go build -mod=readonly -buildvcs=true -o "$RUNNER_TEMP/scale" .
+      - name: Check limits and verify each sweep
+        env:
+          MINUTES: ${{ inputs.minutes || '20' }}
+        run: |
+          set -euo pipefail
+          [[ "$MINUTES" =~ ^(20|60|240)$ ]]
+          mkdir "$RUNNER_TEMP/run"
+          cd "$RUNNER_TEMP/run"
+          if (( $(ulimit -Sn) < 16384 )); then ulimit -Sn 16384; fi
+          "$RUNNER_TEMP/scale" -connections 10000 -preflight > limits.json
+          trap 'echo "::error::$(tail -n 3 results.jsonl scale.stderr | tr "\n" " ")"' ERR
+          "$RUNNER_TEMP/scale" -connections 10000 -packet-workers 4 -workers 16 \
+            -warm 10s -duration "${MINUTES}m" -pause 100ms -sample 1m \
+            2>scale.stderr | tee results.jsonl
+          jq -es --arg sha "$GITHUB_SHA" --argjson mins "$MINUTES" '
+            [.[] | select(.Phase == "measure")] as $m |
+            .[0]["vcs.revision"] == $sha and .[0]["vcs.modified"] == "false" and
+            last.Phase == "complete" and last.Cycles == 1 and
+            .[-2].Phase == "closed" and .[-2].Delta.Sockets == 0 and
+            ($m | length) >= ($mins - 1) and $m[-1].Elapsed >= $mins * 60e9 and
+            all($m[]; .Connections == 10000 and .Verified >= 10000 and
+              .Verified % 10000 == 0 and .WorkerQueueDrops == 0) and
+            all(range(1; $m | length); . as $i |
+              $m[$i].Verified > $m[$i-1].Verified and $m[$i].Elapsed > $m[$i-1].Elapsed)
+          ' results.jsonl
+          echo "::notice::$(jq -cs '[.[]|select(.Phase=="measure")] as $m | {samples:($m|length),final:$m[-1],recovery:.[-2].Delta}' results.jsonl)"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: lquic-endurance-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/run
+          if-no-files-found: warn

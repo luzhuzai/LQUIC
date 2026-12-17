@@ -88,6 +88,7 @@ type report struct {
 	PerSecond         float64
 	Usage             resources
 	Delta             delta
+	WorkerQueueDrops  *uint64 `json:",omitempty"`
 }
 
 func run(ctx context.Context, cfg settings, w io.Writer) (err error) {
@@ -251,6 +252,10 @@ func exercise(parent context.Context, cfg settings, cycle int, before resources,
 					return err
 				}
 				r.Delta = change(r.Usage, base)
+				if ep.drops != nil {
+					drops := ep.drops()
+					r.WorkerQueueDrops = &drops
+				}
 				if err = enc.Encode(r); err != nil {
 					return err
 				}

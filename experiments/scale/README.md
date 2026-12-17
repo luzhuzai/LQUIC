@@ -52,3 +52,9 @@ python3 -B paired.py /tmp/scale-formal --binary /tmp/scale --formal --connection
 ```
 
 Only `--formal` runs ten randomized pairs with 10 seconds of warm-up and 60 seconds of closed-loop measurement per implementation, without inter-sweep pauses. It requires a clean Linux build of the current commit. The script retains the raw JSON lines, compares LQUIC to quic-go v0.66.0 and requires a **95% paired bootstrap lower bound of at least 0.95 for the throughput ratio**. Summary latency units are microseconds. These latencies describe saturated throughput, not an equal offered request rate. This experiment alone cannot establish release eligibility.
+
+## Continuous run
+
+The [Linux endurance workflow](../../.github/workflows/endurance.yml) keeps 10,000 distinct connections active on four packet workers. It records a sample every minute, checks the commit, verifies progress on every connection, and checks reclamation after shutdown. It reports cumulative `WorkerQueueDrops` only for LQUIC and rejects a nonzero value in the endurance job. A missing counter in a quic-go report means the measurement is unavailable.
+
+The default 20-minute run is a rehearsal. Dispatch the workflow with a longer duration or use the binary directly to collect uninterrupted endurance evidence. Keep the actual elapsed time and hardware configuration with every result. Multiple short runs cannot establish continuous uptime.

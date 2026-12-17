@@ -79,6 +79,9 @@ func TestSmallLoopback(t *testing.T) {
 					t.Fatal(err)
 				}
 				seen[r.Phase]++
+				if r.Phase == "measure" && (r.WorkerQueueDrops != nil) != (impl == "lquic") {
+					t.Fatalf("unexpected packet worker counters for %s: %+v", impl, r)
+				}
 				if r.Phase == "measure" && (r.Connections != 2 || r.Verified < 2 || r.Verified%2 != 0 || r.Elapsed < c.Duration || r.P50 <= 0 || r.P99 < r.P50) {
 					t.Fatalf("invalid measurement %+v", r)
 				}
