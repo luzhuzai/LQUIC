@@ -2,6 +2,10 @@ name: Compare release candidate with quic-go
 on:
   push:
     branches: ['codex/verify-v*']
+    paths-ignore:
+      - '.github/workflows/native.yml'
+      - '.github/workflows/publish.yml'
+      - '.github/workflows/performance.yml'
   workflow_dispatch:
 
 permissions:
