@@ -42,6 +42,12 @@ func (q *QUICConfig) Validate() error {
 	if n := q.MaxDatagramSize; n != 0 && (n < 1200 || n > 65527) {
 		return fmt.Errorf("%w: MaxDatagramSize %d must be zero or in [1200, 65527]", ErrInvalidConfig, n)
 	}
+	if q.HandshakeTimeout != 0 && q.HandshakeTimeout < time.Millisecond {
+		return fmt.Errorf("%w: HandshakeTimeout %s must be zero or at least 1ms", ErrInvalidConfig, q.HandshakeTimeout)
+	}
+	if q.KeepAlivePeriod != 0 && q.KeepAlivePeriod < time.Millisecond {
+		return fmt.Errorf("%w: KeepAlivePeriod %s must be zero or at least 1ms", ErrInvalidConfig, q.KeepAlivePeriod)
+	}
 	if q.MaxIdleTimeout != 0 && q.MaxIdleTimeout < time.Millisecond {
 		return fmt.Errorf("%w: MaxIdleTimeout %s must be zero or at least 1ms", ErrInvalidConfig, q.MaxIdleTimeout)
 	}

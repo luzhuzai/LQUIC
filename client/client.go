@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -169,10 +168,11 @@ func (c *Client) ConnectContext(ctx context.Context) (err error) {
 		tlsConfig.ServerName = host
 	}
 	stage = StageDial
-	udp, err := (&net.Dialer{}).DialUDP(connectCtx, "udp", netip.AddrPort{}, remote.AddrPort())
+	socketConn, err := (&net.Dialer{}).DialContext(connectCtx, "udp", remote.String())
 	if err != nil {
 		return err
 	}
+	udp := socketConn.(*net.UDPConn)
 	stage = StageHandshake
 	socket := udpio.NewWithBuffers(udp, c.config.QUICConfig.UDPReadBuffer, c.config.QUICConfig.UDPWriteBuffer)
 	initialDCID := make([]byte, 8)
@@ -201,6 +201,8 @@ func (c *Client) ConnectContext(ctx context.Context) (err error) {
 		}
 		cfg.Multipath = q.Multipath
 		cfg.CongestionControl = q.CongestionControl
+		cfg.HandshakeTimeout = q.HandshakeTimeout
+		cfg.KeepAlivePeriod = q.KeepAlivePeriod
 		cfg.EnableDatagrams = q.EnableDatagrams
 		cfg.MaxDatagramFrameSize = q.MaxDatagramFrameSize
 		if q.MaxDatagramSize > 0 {
@@ -235,17 +237,25 @@ func (c *Client) ConnectContext(ctx context.Context) (err error) {
 		_ = udp.Close()
 		return fmt.Errorf("initialize connection: %w", err)
 	}
-	if err = conn.Start(connectCtx); err != nil {
+	// Keep one budget across Retry and any connection replacement caused by
+	// version negotiation, including the synchronous Initial exchange.
+	handshakeCtx := connectCtx
+	if cfg.HandshakeTimeout > 0 {
+		var cancel context.CancelFunc
+		handshakeCtx, cancel = context.WithTimeoutCause(connectCtx, cfg.HandshakeTimeout, transport.ErrHandshakeTimeout)
+		defer cancel()
+	}
+	if err = conn.Start(handshakeCtx); err != nil {
 		_ = udp.Close()
 		conn.Close(err)
 		return fmt.Errorf("start: %w", err)
 	}
 	// This socket is private until the packet loop takes ownership.
 	// Wake a blocked Initial read or write as soon as setup is canceled.
-	stopInitial := context.AfterFunc(connectCtx, func() { _ = udp.Close() })
-	conn, err = c.negotiateInitial(connectCtx, socket, conn, cfg)
-	if !stopInitial() || connectCtx.Err() != nil {
-		err = connectCtx.Err()
+	stopInitial := context.AfterFunc(handshakeCtx, func() { _ = udp.Close() })
+	conn, err = c.negotiateInitial(handshakeCtx, socket, conn, cfg)
+	if !stopInitial() || handshakeCtx.Err() != nil {
+		err = context.Cause(handshakeCtx)
 	}
 	if err != nil {
 		_ = udp.Close()
@@ -285,10 +295,21 @@ func (c *Client) ConnectContext(ctx context.Context) (err error) {
 			return err
 		}
 		select {
-		case <-connectCtx.Done():
-			cause := connectCtx.Err()
+		case <-handshakeCtx.Done():
+			err := context.Cause(handshakeCtx)
+			// The packet loop can close the client concurrently when the
+			// transport timer fires. Preserve the original failure.
+			if cause := conn.Err(); cause != nil && errors.Is(err, context.Canceled) {
+				err = cause
+			}
+			conn.Close(err)
 			_ = c.Close()
-			return cause
+			return err
+		case <-loopCtx.Done():
+			if err := conn.Err(); err != nil {
+				return fmt.Errorf("lquic client: handshake: %w", err)
+			}
+			return errors.New("lquic client: connection stopped during handshake")
 		case <-conn.HandshakeDone():
 		}
 	}
@@ -354,15 +375,22 @@ func (c *Client) negotiateInitial(ctx context.Context, udp *udpio.Socket, conn *
 	retried := false
 	buf := make([]byte, 65535)
 	for {
-		if err := ctx.Err(); err != nil {
+		if err := context.Cause(ctx); err != nil {
 			return conn, err
+		}
+		if conn.State() == transport.StateClosed {
+			return conn, conn.Err()
 		}
 		for _, packet := range conn.DrainPathDatagrams() {
 			if _, err := udp.WriteToUDP(packet.Data, nil, packet.ECN); err != nil {
 				return conn, fmt.Errorf("send Initial: %w", err)
 			}
 		}
-		_ = udp.SetReadDeadline(time.Now().Add(25 * time.Millisecond))
+		readUntil := time.Now().Add(25 * time.Millisecond)
+		if deadline, ok := ctx.Deadline(); ok && deadline.Before(readUntil) {
+			readUntil = deadline
+		}
+		_ = udp.SetReadDeadline(readUntil)
 		n, _, ecn, err := udp.ReadFromUDP(buf)
 		if err == nil {
 			data := append([]byte(nil), buf[:n]...)

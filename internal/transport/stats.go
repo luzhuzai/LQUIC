@@ -23,6 +23,7 @@ type ConnectionStats struct {
 	PacketsReceived, BytesReceived                 uint64
 	LostPackets, PTOProbes, AuthenticationFailures uint64
 	KeyUpdates                                     uint64
+	KeepAliveProbes                                uint64 // PING frames queued due to inactivity
 	// Gauges refer to the current control path. Use Paths for the other
 	// paths' RTT and in-flight measurements.
 	LatestRTT, SmoothedRTT, MinRTT, RTTVariance time.Duration

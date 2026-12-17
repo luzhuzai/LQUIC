@@ -83,6 +83,11 @@ type ConnConfig struct {
 	Enable0RTT                bool
 	AcceptEarlyData           func(*tls.SessionState) bool
 	EarlyStreams              []EarlyStream
+	// HandshakeTimeout bounds the time from Start to TLS completion.
+	// Zero leaves the handshake subject to the idle timeout.
+	HandshakeTimeout time.Duration
+	// KeepAlivePeriod enables periodic PINGs on an idle connection when positive.
+	KeepAlivePeriod time.Duration
 	// OnLocalCID is called when a server-issued routing CID becomes active or
 	// retires. It must be safe to call while the connection lock is held.
 	OnLocalCID func(cid []byte, active bool)
@@ -201,6 +206,7 @@ type Connection struct {
 
 	handshakeConfirmed        bool
 	earlyDiscardAt            time.Time
+	handshakeDeadline         time.Time
 	lastPacketReceived        time.Time
 	newToken                  []byte
 	datagrams                 chan []byte
@@ -223,6 +229,12 @@ type Connection struct {
 func NewConnection(cfg ConnConfig) (*Connection, error) {
 	if cfg.Role > Server || cfg.TLSConfig == nil {
 		return nil, errors.New("transport: role and TLS config are required")
+	}
+	if cfg.HandshakeTimeout != 0 && cfg.HandshakeTimeout < time.Millisecond {
+		return nil, errors.New("transport: HandshakeTimeout must be zero or at least 1ms")
+	}
+	if cfg.KeepAlivePeriod != 0 && cfg.KeepAlivePeriod < time.Millisecond {
+		return nil, errors.New("transport: KeepAlivePeriod must be zero or at least 1ms")
 	}
 	if cfg.Role == Server && len(cfg.EarlyStreams) != 0 {
 		return nil, errors.New("transport: early stream submissions are client-only")
@@ -441,6 +453,9 @@ func (c *Connection) Start(ctx context.Context) error {
 	if c.state >= StateClosing {
 		return errors.New("transport: connection closed")
 	}
+	if c.cfg.HandshakeTimeout > 0 {
+		c.handshakeDeadline = time.Now().Add(c.cfg.HandshakeTimeout)
+	}
 	if err := c.tls.Start(ctx); err != nil {
 		return c.failLocked(err)
 	}
@@ -488,6 +503,10 @@ func (c *Connection) handleInputLocked(datagram []byte, path Path, ecn uint8, ba
 	}
 	if !c.started {
 		return errors.New("transport: Start must be called before HandleDatagram")
+	}
+	if c.state == StateHandshaking && !c.handshakeDeadline.IsZero() && !time.Now().Before(c.handshakeDeadline) {
+		c.expireLocked(ErrHandshakeTimeout)
+		return nil
 	}
 	if path == (Path{}) {
 		path = c.paths.active
@@ -647,23 +666,13 @@ func (c *Connection) OnTimer(now time.Time) error {
 		c.signalActivityLocked()
 		return nil
 	}
-	if timeout := c.idleTimeoutLocked(); timeout > 0 && !c.lastPacketReceived.IsZero() {
-		start := c.lastPacketReceived
-		if c.firstSendAfterReceive.After(start) {
-			start = c.firstSendAfterReceive
-		}
-		if now.Sub(start) >= max(timeout, multiplyDuration(c.currentPTO(), 3)) {
-			// RFC 9000 section 10.1 requires silent discard on idle timeout.
-			c.closeErr = ErrIdleTimeout
-			if c.streamManager != nil {
-				c.streamManager.AbortReads()
-			}
-			if c.tls != nil {
-				_ = c.tls.Close()
-			}
-			c.finishClosedLocked()
-			return nil
-		}
+	if c.state == StateHandshaking && !c.handshakeDeadline.IsZero() && !now.Before(c.handshakeDeadline) {
+		c.expireLocked(ErrHandshakeTimeout)
+		return nil
+	}
+	if at := c.idleDeadlineLocked(); !at.IsZero() && !now.Before(at) {
+		c.expireLocked(ErrIdleTimeout)
+		return nil
 	}
 	if err := c.probePathLocked(now); err != nil {
 		return err
@@ -703,6 +712,10 @@ func (c *Connection) OnTimer(now time.Time) error {
 				return err
 			}
 		}
+	}
+	if at := c.keepAliveDeadlineLocked(); !at.IsZero() && !now.Before(at) {
+		c.queueAppLocked(wire.PingFrame{})
+		c.stats.KeepAliveProbes++
 	}
 	if err := c.flushLocked(); err != nil {
 		c.initiateTransportCloseLocked(transportErrInternalError, 0, fmt.Sprintf("transport: timer flush: %v", err))
@@ -1282,6 +1295,7 @@ func (c *Connection) pumpTLSLocked() error {
 			if c.cfg.Role == Client && c.earlyAttempted && !c.earlyRejected && c.cachedPeerTP != nil && !resumptionTPCompatible(*c.cachedPeerTP, c.peerTP) {
 				return fmt.Errorf("%w: accepted 0-RTT with reduced limits", ErrTransportParameter)
 			}
+			c.handshakeDeadline = time.Time{}
 			c.state = StateEstablished
 			c.signalHandshakeLocked()
 			if err := c.startMultipathLocked(); err != nil {

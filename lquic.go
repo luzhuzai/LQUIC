@@ -16,9 +16,10 @@ import (
 // ErrStatelessReset identifies the peer's loss of connection state.
 // ErrNoSpareCID allows callers to retry rotation after a replacement arrives.
 var (
-	ErrIdleTimeout    = transport.ErrIdleTimeout
-	ErrStatelessReset = transport.ErrStatelessReset
-	ErrNoSpareCID     = transport.ErrNoSpareCID
+	ErrIdleTimeout      = transport.ErrIdleTimeout
+	ErrHandshakeTimeout = transport.ErrHandshakeTimeout
+	ErrStatelessReset   = transport.ErrStatelessReset
+	ErrNoSpareCID       = transport.ErrNoSpareCID
 )
 
 // Conn is an LQUIC transport connection.
@@ -69,6 +70,12 @@ type QUICConfig struct {
 	MaxBufferedBytes               uint64
 	MaxStreamBufferedBytes         uint64
 	MaxIdleTimeout                 time.Duration
+	// HandshakeTimeout bounds the entire TLS handshake, including Retry and
+	// version negotiation. Zero leaves the idle and caller deadlines in force.
+	HandshakeTimeout time.Duration
+	// KeepAlivePeriod requests a PING after a period of inactivity, capped
+	// at half the negotiated idle timeout. Zero disables keep-alives.
+	KeepAlivePeriod time.Duration
 }
 
 // NormalizeQUICConfig returns a copy with defaults for commonly required

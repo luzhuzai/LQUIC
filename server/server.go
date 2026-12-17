@@ -366,6 +366,8 @@ func (s *Server) handleDatagramOn(udp *net.UDPConn, data []byte, addr *net.UDPAd
 			cfg.PreferVersions = len(q.Versions) > 0
 			cfg.Multipath = q.Multipath
 			cfg.CongestionControl = q.CongestionControl
+			cfg.HandshakeTimeout = q.HandshakeTimeout
+			cfg.KeepAlivePeriod = q.KeepAlivePeriod
 			cfg.EnableDatagrams = q.EnableDatagrams
 			cfg.MaxDatagramFrameSize = q.MaxDatagramFrameSize
 			if q.MaxDatagramSize > 0 {

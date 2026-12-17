@@ -190,13 +190,11 @@ func (c *Connection) nextDeadlineLocked() time.Time {
 		}
 		return at
 	}
-	if idle := c.idleTimeoutLocked(); idle > 0 && !c.lastPacketReceived.IsZero() {
-		start := c.lastPacketReceived
-		if c.firstSendAfterReceive.After(start) {
-			start = c.firstSendAfterReceive
-		}
-		add(start.Add(max(idle, multiplyDuration(c.currentPTO(), 3))))
+	if c.state == StateHandshaking {
+		add(c.handshakeDeadline)
 	}
+	add(c.idleDeadlineLocked())
+	add(c.keepAliveDeadlineLocked())
 	add(c.earlyDiscardAt)
 	add(c.keyUpdate.readPreviousExpiry)
 	probe := func(v *pathValidation) {

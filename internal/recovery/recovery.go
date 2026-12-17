@@ -663,6 +663,12 @@ func (c *Controller) LossAlarm() (Space, time.Time) {
 
 // PTO returns the probe timeout for a space, including exponential backoff.
 func (c *Controller) PTO(space Space, maxAckDelay time.Duration) time.Duration {
+	return multiplyDurationSaturated(c.BasePTO(space, maxAckDelay), ptoBackoff(c.ptoCount))
+}
+
+// BasePTO returns the RTT-based probe timeout without exponential backoff.
+// Idle deadlines must remain finite even if no further packets arrive.
+func (c *Controller) BasePTO(space Space, maxAckDelay time.Duration) time.Duration {
 	d := c.state(space)
 	if d == nil {
 		return 0
@@ -681,7 +687,7 @@ func (c *Controller) PTO(space Space, maxAckDelay time.Duration) time.Duration {
 		}
 		pto = addDurationSaturated(pto, maxAckDelay)
 	}
-	return multiplyDurationSaturated(pto, ptoBackoff(c.ptoCount))
+	return pto
 }
 
 // PTODeadline returns the connection's current PTO deadline for a packet

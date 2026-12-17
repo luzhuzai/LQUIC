@@ -1,8 +1,10 @@
 package transport
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 
 	"github.com/luzhuzai/LQUIC/internal/flowcontrol"
 	"github.com/luzhuzai/LQUIC/internal/streams"
@@ -10,10 +12,11 @@ import (
 )
 
 var (
-	ErrIdleTimeout  = errors.New("transport: negotiated idle timeout expired")
-	errStreamLimit  = errors.New("transport: peer exceeded advertised stream count")
-	errStreamState  = errors.New("transport: invalid stream state")
-	errCryptoBuffer = errors.New("transport: CRYPTO buffering limit exceeded")
+	ErrHandshakeTimeout = fmt.Errorf("transport: handshake timeout: %w", context.DeadlineExceeded)
+	ErrIdleTimeout      = errors.New("transport: negotiated idle timeout expired")
+	errStreamLimit      = errors.New("transport: peer exceeded advertised stream count")
+	errStreamState      = errors.New("transport: invalid stream state")
+	errCryptoBuffer     = errors.New("transport: CRYPTO buffering limit exceeded")
 )
 
 func errorCode(err error) uint64 {
