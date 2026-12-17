@@ -230,3 +230,21 @@ func TestComposePreservesPriorityBoundary(t *testing.T) {
 		t.Fatalf("crossed control boundary, packed %d", n)
 	}
 }
+
+func TestReadyJobDoesNotWaitForStaleClock(t *testing.T) {
+	s := NewScheduler()
+	defer s.Stop()
+	c := bareConnectionForCloseTest()
+	// Simulate the consumer sampling now before a producer gets the lock.
+	earlier := time.Now().Add(-time.Second)
+	s.Attach(c, "woken")
+	defer s.Detach(c)
+	if got, key, alarm := s.Next(earlier); got != c || key != "woken" || alarm != nil {
+		t.Fatal("ready work was delayed by a stale clock sample")
+	}
+	c.pacingDue = time.Now().Add(time.Hour)
+	s.Rearm(c)
+	if got, _, alarm := s.Next(time.Now()); got != nil || alarm == nil {
+		t.Fatal("a future pacing deadline ran before it was due")
+	}
+}
