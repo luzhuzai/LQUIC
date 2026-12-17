@@ -2187,7 +2187,7 @@ func (c *Connection) sendStreamLocked(streamID uint64, data []byte, fin bool, wa
 	}
 	// A newly queued FIN still needs delivery confirmation. Its ACK or a
 	// later reset will perform the terminal stream check.
-	if n == 0 && sendFin && c.mergeFINLocked(streamID, off) {
+	if n == 0 && sendFin && mergePendingFIN(c.pending, streamID, off) {
 		c.wakeLocked()
 		return n, err
 	}

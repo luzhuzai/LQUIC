@@ -60,8 +60,16 @@ func TestUDPSenderOwnershipAndFailure(t *testing.T) {
 	var sender UDPSender[testUDPRoute]
 	route := testUDPRoute{socket: socket}
 	first := sender.Submit(c, route, newBatch(0, 16))
-	if len(first) != 16 || len(events) != 16 || sender.Pending() {
+	if !socket.CanTryWrite(nil) {
+		if first != nil {
+			t.Fatal("blocking-only socket bypassed send queue")
+		}
+		sender.Stop()
+	} else if len(first) != 16 {
 		t.Fatalf("first burst not sent immediately: %v", c.Err())
+	}
+	if len(events) != 16 || sender.Pending() {
+		t.Fatalf("first burst not delivered: %v", c.Err())
 	}
 	ReleaseBatch(c, first)
 	next, last := newBatch(16, 16), newBatch(32, 1)
