@@ -18,9 +18,9 @@ const (
 type retiredStreamRange struct{ first, last uint64 }
 type closedStream struct{ id, final uint64 }
 type retiredStreams struct {
-	byType [4][]retiredStreamRange
-	recent []closedStream
-	cursor int
+	byType            [4][]retiredStreamRange
+	recent            []closedStream
+	head, used, count int // first slot, occupied slots, and logical streams
 }
 
 func (r *retiredStreams) contains(id uint64) bool {
@@ -47,33 +47,71 @@ func (r *retiredStreams) add(id, final uint64) (uint64, bool) {
 		}
 	}
 	r.byType[id&3] = a
-	if len(r.recent) < maxClosedStreams {
-		if len(r.recent) == cap(r.recent) && len(r.recent) >= 512 {
-			// Avoid a backing array larger than the fixed replay window.
-			v := make([]closedStream, len(r.recent), maxClosedStreams)
-			copy(v, r.recent)
-			r.recent = v
-		}
-		r.recent = append(r.recent, closedStream{id, final})
-		return 0, false
+	return r.push(id, final)
+}
+
+// In the FIFO, a run of consecutive IDs of one stream type with identical
+// final sizes takes two records, the first and last. QUIC stream IDs use
+// only 62 bits, so the high bit distinguishes the start of a run. A single
+// entry still stores the full final size. Mixed traffic costs no more slots
+// than the uncompressed FIFO.
+const runStart uint64 = 1 << 63
+
+// The ring grows in powers of two and is never larger than maxClosedStreams.
+func (r *retiredStreams) entry(i int) *closedStream {
+	return &r.recent[(r.head+i)&(len(r.recent)-1)]
+}
+
+func (r *retiredStreams) pop() uint64 {
+	first := r.entry(0)
+	id := first.id &^ runStart
+	if first.id&runStart != 0 && id+4 < r.entry(1).id {
+		first.id += 4
+	} else {
+		// For a two-stream run the remaining endpoint is now a singleton.
+		r.head = (r.head + 1) & (len(r.recent) - 1)
+		r.used--
 	}
-	old := r.recent[r.cursor].id
-	r.recent[r.cursor] = closedStream{id, final}
-	r.cursor = (r.cursor + 1) % maxClosedStreams
-	return old, true
+	return id
+}
+
+func (r *retiredStreams) push(id, final uint64) (old uint64, evicted bool) {
+	if r.count == maxClosedStreams {
+		old, evicted = r.pop(), true
+	} else {
+		r.count++
+	}
+	if r.used > 0 {
+		last := r.entry(r.used - 1)
+		if last.id+4 == id && last.final == final {
+			if r.used > 1 && r.entry(r.used-2).id&runStart != 0 {
+				last.id = id
+				return
+			}
+			last.id |= runStart
+		}
+	}
+	if r.used == len(r.recent) {
+		grown := make([]closedStream, max(1, 2*r.used))
+		n := copy(grown, r.recent[r.head:])
+		copy(grown[n:], r.recent[:r.head])
+		r.recent, r.head = grown, 0
+	}
+	*r.entry(r.used) = closedStream{id, final}
+	r.used++
+	return
 }
 
 // Only consult the bounded FIFO after the interval index confirms a
 // replay. In-order traffic never searches the FIFO. Search newest first.
 func (r *retiredStreams) finalSize(id uint64) (uint64, bool) {
-	for i := r.cursor - 1; i >= 0; i-- {
-		if r.recent[i].id == id {
-			return r.recent[i].final, true
+	for i := r.used - 1; i >= 0; i-- {
+		s := r.entry(i)
+		if s.id == id {
+			return s.final, true
 		}
-	}
-	for i := len(r.recent) - 1; i >= r.cursor; i-- {
-		if r.recent[i].id == id {
-			return r.recent[i].final, true
+		if s.id&runStart != 0 && id&3 == s.id&3 && id >= s.id&^runStart && id < r.entry(i+1).id {
+			return s.final, true
 		}
 	}
 	return 0, false
