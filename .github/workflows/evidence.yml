@@ -1,5 +1,10 @@
 name: Verify archived comparison evidence
 on:
+  push:
+    branches: ['codex/production-readiness']
+    paths:
+      - '.github/workflows/evidence.yml'
+      - 'benchmarks/check_matrix.py'
   workflow_dispatch:
     inputs:
       run:
@@ -19,16 +24,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Fetch the results without executing any archived code
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ inputs.run }}
         run: |
           set -euo pipefail
+          if [[ -z "$RUN_ID" ]]; then
+            RUN_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/performance.yml/runs?event=push&per_page=1" \
+              --jq '.workflow_runs[0].id')
+          fi
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > "$RUNNER_TEMP/run.json"
           jq -e '.path == ".github/workflows/performance.yml" and .status == "completed"' "$RUNNER_TEMP/run.json"
-          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'paired-*' --dir "$RUNNER_TEMP/audit"
+          echo "::notice::Auditing run $RUN_ID at $(jq -r .head_sha "$RUNNER_TEMP/run.json")"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" > "$RUNNER_TEMP/artifacts.json"
+          attempt=$(jq -er '.run_attempt' "$RUNNER_TEMP/run.json")
+          jq -er --arg suffix "-$attempt" '
+            [.artifacts[] | select(.name | endswith($suffix))] |
+            if length == 5 then .[] | [.id,.name,.digest] | @tsv else error("expected five artifacts from the same attempt") end
+          ' "$RUNNER_TEMP/artifacts.json" > "$RUNNER_TEMP/index"
+          while IFS=$'\t' read -r id name digest; do
+            [[ "$id" =~ ^[0-9]+$ && "$name" =~ ^paired-(rpc|raw|h3)-[0-9]+-[0-9]+$ ]]
+            archive="$RUNNER_TEMP/$name.zip"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$archive"
+            [[ "sha256:$(sha256sum "$archive" | cut -d ' ' -f 1)" == "$digest" ]]
+            python3 -m zipfile -e "$archive" "$RUNNER_TEMP/audit/$name"
+          done < "$RUNNER_TEMP/index"
       - name: Recompute confidence intervals for diagnostics
         run: |
           set -euo pipefail
@@ -62,4 +85,4 @@ jobs:
         run: |
           set -euo pipefail
           sha=$(jq -er '.head_sha' "$RUNNER_TEMP/run.json")
-          python3 -B benchmarks/check_matrix.py "$RUNNER_TEMP/audit" --sha "$sha"
+          python3 -B benchmarks/check_matrix.py "$RUNNER_TEMP/audit" --sha "$sha" --check-source

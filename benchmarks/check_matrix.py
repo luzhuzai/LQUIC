@@ -1,10 +1,14 @@
 """Recheck five archived release comparisons from a single Actions run."""
 import argparse
 import csv
+import hashlib
+import io
 import json
 import math
 import random
 import re
+import subprocess
+import tarfile
 from pathlib import Path
 
 from check import audit
@@ -60,7 +64,22 @@ def validate_trials(root, case, args):
                 raise ValueError(f"{metric} disagrees with histogram")
 
 
-def validate_matrix(roots, sha):
+def source_digest(sha):
+    """Hash the tested Git tree without running code from the candidate."""
+    if not re.fullmatch("[0-9a-f]{40}", sha):
+        raise ValueError("use the full tested commit")
+    archive = subprocess.check_output(["git", "archive", "--format=tar", sha],
+                                      cwd=Path(__file__).resolve().parent.parent)
+    digest = hashlib.sha256()
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
+        files = {Path(m.name): m for m in tree if m.isfile()
+                 and Path(m.name).suffix in {".go", ".py", ".mod", ".sum"}}
+        for path, member in sorted(files.items()):
+            digest.update(path.as_posix().encode() + b"\0" + tree.extractfile(member).read())
+    return digest.hexdigest()
+
+
+def validate_matrix(roots, sha, expected_source=None):
     if not re.fullmatch("[0-9a-f]{40}", sha):
         raise ValueError("use the full tested commit")
     expected, builds = SCENARIOS.copy(), set()
@@ -76,6 +95,8 @@ def validate_matrix(roots, sha):
                 or meta["toolchain"] != "go version go1.27.5 linux/amd64"
                 or "github.com/quic-go/quic-go v0.66.0" not in meta["modules"].splitlines()):
             raise ValueError("wrong revision, source hash, toolchain or reference")
+        if expected_source is not None and meta["source"] != expected_source:
+            raise ValueError("source digest differs from the Git tree")
         builds.add((meta["source"], meta["modules"]))
         required = dict(procs=2, rounds=10, seconds=60, warm_seconds=10, connections=1,
                         split=True, histograms=True, seed=9369, counters=False)
@@ -91,17 +112,19 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("root", type=Path, help="directory containing the five unpacked artifacts")
     p.add_argument("--sha", required=True)
+    p.add_argument("--check-source", action="store_true", help="rehash the commit in the local Git repository")
     opts = p.parse_args()
     roots = sorted(path.parent for path in opts.root.rglob("environment.json"))
     passed = True
     try:
-        validate_matrix(roots, opts.sha)
+        digest = source_digest(opts.sha) if opts.check_source else None
+        validate_matrix(roots, opts.sha, digest)
         for root in roots:
             missing, failed = audit(root)
             print(root, sorted(missing | failed) or "passed")
             if missing or failed:
                 passed = False
-    except (OSError, KeyError, ValueError, TypeError, ArithmeticError) as exc:
+    except (OSError, subprocess.CalledProcessError, tarfile.TarError, KeyError, ValueError, TypeError, ArithmeticError) as exc:
         p.error(str(exc))
     return 0 if passed else 1
 

@@ -41,6 +41,11 @@ class Matrix(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_matrix(self.roots, "1"*40)
 
+    def test_consistent_but_wrong_source(self):
+        validate_matrix(self.roots, self.sha, "f"*64)
+        with self.assertRaisesRegex(ValueError, "source digest"):
+            validate_matrix(self.roots, self.sha, "a"*64)
+
     def test_wrong_input(self):
         root = self.roots[0]
         env = root / "environment.json"

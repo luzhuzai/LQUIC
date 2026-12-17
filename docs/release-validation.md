@@ -18,7 +18,7 @@ Report CPU per operation and resident memory separately. At a fixed rate, a dela
 
 ## Recheck an archived run
 
-Use the [evidence workflow](../.github/workflows/evidence.yml) with the ID of a completed comparison. For an offline check, unpack all five artifacts into separate subdirectories of one directory. Run `python3 -B benchmarks/check_matrix.py DIRECTORY --sha COMMIT` with the full tested SHA. The check matches the five workloads, build metadata, peer order and payload sizes, recomputes request rates and both latency percentiles, and applies the interval checks to every scenario. Verify artifact provenance and digests separately. A passing archive covers only the performance requirements for that revision.
+Use the [evidence workflow](../.github/workflows/evidence.yml) with the ID of a completed comparison. Changes to the audit workflow or matrix checker on the development branch recheck the latest candidate push. The workflow requires the five artifact digests to match GitHub's records for a single attempt. For an offline check, unpack all five artifacts into separate subdirectories of one directory. Run `python3 -B benchmarks/check_matrix.py DIRECTORY --sha COMMIT --check-source` with the full tested SHA available in the clone. This recomputes the benchmark source digest from the Git archive without running the archived code. The check matches the five workloads, build metadata, peer order and payload sizes, recomputes request rates and both latency percentiles, and applies the interval checks to every scenario. Verify artifact provenance and digests separately. A passing archive covers only the performance requirements for that revision.
 
 ## Additional evidence by milestone
 
