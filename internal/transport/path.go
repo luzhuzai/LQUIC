@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 // Path identifies a UDP route. IPv4 addresses should be unmapped.

@@ -8,9 +8,9 @@ import (
 	"slices"
 	"time"
 
-	"LQUIC/internal/packetprotection"
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/packetprotection"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 var ErrVersionNegotiation = errors.New("transport: VERSION_NEGOTIATION_ERROR")

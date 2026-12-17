@@ -5,7 +5,7 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 func TestVersionNegotiationResponse(t *testing.T) {

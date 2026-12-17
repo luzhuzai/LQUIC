@@ -5,9 +5,9 @@ import (
 	"errors"
 	"time"
 
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/wire"
-	"LQUIC/multipath"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/multipath"
 )
 
 // PathForID returns the current validated socket tuple of a multipath route.

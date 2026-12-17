@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/client"
-	"LQUIC/internal/transport"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/client"
+	"github.com/luzhuzai/LQUIC/internal/transport"
 	"golang.org/x/net/http/httpguts"
 )
 

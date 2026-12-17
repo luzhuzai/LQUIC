@@ -4,8 +4,8 @@ import (
 	"errors"
 	"time"
 
-	"LQUIC/internal/packetprotection"
-	"LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/packetprotection"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
 )
 
 // ErrAEADLimit is AEAD_LIMIT_REACHED (RFC 9001 section 6.6).

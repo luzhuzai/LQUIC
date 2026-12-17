@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/server"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 type clientResult struct {

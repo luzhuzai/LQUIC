@@ -10,7 +10,7 @@ import (
 	"sort"
 	"time"
 
-	"LQUIC/internal/congestion"
+	"github.com/luzhuzai/LQUIC/internal/congestion"
 )
 
 var (

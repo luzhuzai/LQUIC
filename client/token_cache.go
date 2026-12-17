@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/transport"
 )
 
 // TokenCache stores NEW_TOKEN values separately from TLS session tickets.

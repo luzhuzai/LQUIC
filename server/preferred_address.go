@@ -7,7 +7,7 @@ import (
 	"net"
 	"net/netip"
 
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 // Bind concrete unicast addresses. A wildcard has no unambiguous value for

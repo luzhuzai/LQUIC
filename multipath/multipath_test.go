@@ -3,7 +3,7 @@ package multipath
 import (
 	"testing"
 
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 func TestManagerPathLifecycleAndSelection(t *testing.T) {

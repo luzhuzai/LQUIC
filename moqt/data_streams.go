@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 
-	"LQUIC/webtransport"
+	"github.com/luzhuzai/LQUIC/webtransport"
 )
 
 // Read a preamble on its own goroutine: a stalled subgroup must not prevent

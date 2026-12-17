@@ -1,6 +1,6 @@
 package transport
 
-import "LQUIC/internal/wire"
+import "github.com/luzhuzai/LQUIC/internal/wire"
 
 // A partial write can exhaust both limits in a single operation. Advertise
 // each once per limit so retrying a blocked Write does not flood the peer.

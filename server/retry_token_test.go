@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 func TestRetryTokenRoundTripAndAddressBinding(t *testing.T) {

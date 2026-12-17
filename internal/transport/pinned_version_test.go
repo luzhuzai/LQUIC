@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 func TestPinnedV2VersionInformation(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 	"testing/iotest"
 	"time"
 
-	"LQUIC/internal/qpack"
+	"github.com/luzhuzai/LQUIC/internal/qpack"
 )
 
 func TestDatagramCapsuleStreaming(t *testing.T) {

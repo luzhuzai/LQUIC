@@ -4,9 +4,9 @@ import (
 	"slices"
 	"time"
 
-	"LQUIC/internal/recovery"
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/recovery"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 // Even with maximum-width QUIC integers, 64 ranges fit a 1200-byte packet.

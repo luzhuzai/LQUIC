@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/client"
-	"LQUIC/http3"
-	"LQUIC/server"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/client"
+	"github.com/luzhuzai/LQUIC/http3"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 func TestQUICStreamRoundTrip(t *testing.T) {

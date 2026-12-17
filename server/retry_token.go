@@ -11,7 +11,7 @@ import (
 	"net"
 	"time"
 
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 const (

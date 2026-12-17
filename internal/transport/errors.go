@@ -4,9 +4,9 @@ import (
 	"crypto/tls"
 	"errors"
 
-	"LQUIC/internal/flowcontrol"
-	"LQUIC/internal/streams"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/flowcontrol"
+	"github.com/luzhuzai/LQUIC/internal/streams"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 var (

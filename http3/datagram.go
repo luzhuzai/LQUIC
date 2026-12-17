@@ -8,7 +8,7 @@ import (
 	"slices"
 	"sync"
 
-	"LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/transport"
 )
 
 const errDatagram = 0x33

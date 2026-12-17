@@ -17,10 +17,10 @@ import (
 	"sync"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/internal/transport"
-	"LQUIC/internal/udpio"
-	"LQUIC/internal/wire"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/udpio"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 const defaultALPN = "lquic"
@@ -114,6 +114,12 @@ func New(config Config) (*Server, error) {
 	}
 	if config.TLSConfig == nil {
 		return nil, errors.New("lquic server: TLSConfig is required")
+	}
+	if config.TLSConfig.MaxVersion != 0 && config.TLSConfig.MaxVersion < tls.VersionTLS13 {
+		return nil, fmt.Errorf("%w: TLSConfig.MaxVersion must allow TLS 1.3", lquic.ErrInvalidConfig)
+	}
+	if err := config.QUICConfig.Validate(); err != nil {
+		return nil, err
 	}
 	config.TLSConfig = config.TLSConfig.Clone()
 	// Connections use cloned tls.Config values. Give this endpoint one stable

@@ -2,10 +2,10 @@ module lquic-compare
 
 go 1.27.5
 
-replace LQUIC => ..
+replace github.com/luzhuzai/LQUIC => ..
 
 require (
-	LQUIC v0.0.0
+	github.com/luzhuzai/LQUIC v0.0.0
 	github.com/quic-go/quic-go v0.66.0
 )
 

@@ -4,9 +4,9 @@ import (
 	"errors"
 	"testing"
 
-	"LQUIC/internal/streams"
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/streams"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 func TestCancelBlockedEarlyReplay(t *testing.T) {

@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"LQUIC/internal/packetprotection"
-	"LQUIC/internal/recovery"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/packetprotection"
+	"github.com/luzhuzai/LQUIC/internal/recovery"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 // ErrKeyUpdateError is the QUIC KEY_UPDATE_ERROR transport error.

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"LQUIC/internal/flowcontrol"
+	"github.com/luzhuzai/LQUIC/internal/flowcontrol"
 )
 
 var (
@@ -164,6 +164,7 @@ func (m *Manager) releaseBuffer(n uint64) {
 
 type Stream struct {
 	callbacks               *abortCallback
+	deadlines               *streamDeadlines
 	earlyData               bool
 	mu                      sync.Mutex
 	manager                 *Manager
@@ -284,7 +285,13 @@ func (s *Stream) Receive(offset uint64, data []byte, fin bool) error {
 	return nil
 }
 
-func (s *Stream) Readable() <-chan struct{} { return s.readable }
+// Readable signals new data or a changed read deadline. Fetch it again
+// before each wait, as a deadline change wakes all readers.
+func (s *Stream) Readable() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readable
+}
 func (s *Stream) signalReadable() {
 	b := s.buffer[s.readOffset/blockSize]
 	if b != nil && b.has(int(s.readOffset%blockSize)) {
@@ -315,6 +322,11 @@ func (s *Stream) ReadWithCredit(p []byte, connWindow, streamWindow uint64) (int,
 	}
 	if s.resetCode != nil && s.readOffset >= s.reliableSize || s.readCanceled {
 		return 0, ErrStreamReset, true
+	}
+	if s.deadlines != nil {
+		if err := deadlineError(s.deadlines.read); err != nil {
+			return 0, err, false
+		}
 	}
 	n := s.buffer.read(s.readOffset, p)
 	if n == 0 {
@@ -408,6 +420,11 @@ func (s *Stream) WriteWithFIN(p []byte, fin bool) (offset uint64, n int, err err
 	}
 	offset = s.sendOffset
 	if len(p) > 0 {
+		if s.deadlines != nil {
+			if err := deadlineError(s.deadlines.write); err != nil {
+				return offset, 0, err
+			}
+		}
 		accepted, e := s.manager.sender.Reserve(s.id, offset, uint64(len(p)))
 		if e != nil {
 			return offset, 0, e

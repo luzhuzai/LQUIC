@@ -11,8 +11,8 @@ import (
 	"net"
 	"time"
 
-	"LQUIC/internal/packetprotection"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/packetprotection"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 // NEW_TOKEN can be used from a different UDP port than the issuing

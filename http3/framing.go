@@ -4,7 +4,7 @@ import (
 	"io"
 	"sync"
 
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 func appendHTTP3Varint(dst []byte, v uint64) ([]byte, error) {

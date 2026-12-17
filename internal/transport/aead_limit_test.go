@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"LQUIC/internal/packetprotection"
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/packetprotection"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 func TestSealLimitSharedAcrossPaths(t *testing.T) {

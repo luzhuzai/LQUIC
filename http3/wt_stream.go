@@ -7,8 +7,8 @@ import (
 	"io"
 	"sync"
 
-	"LQUIC/internal/transport"
-	"LQUIC/webtransport"
+	"github.com/luzhuzai/LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/webtransport"
 )
 
 type acceptedWTStream struct {

@@ -1,6 +1,6 @@
 // Package webtransport implements the stream, datagram, and session APIs
 // for WebTransport over HTTP/3 (draft-ietf-webtrans-http3-16 and -17).
-// LQUIC/http3 supplies the native transport and multiplexes CONNECT streams.
+// github.com/luzhuzai/LQUIC/http3 supplies the native transport and multiplexes CONNECT streams.
 package webtransport
 
 import (

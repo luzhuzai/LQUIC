@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"LQUIC/webtransport"
+	"github.com/luzhuzai/LQUIC/webtransport"
 )
 
 type adapterTestTransport struct {

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/transport"
 )
 
 func (p *peerControlState) priorityUpdate(typ uint64, payload []byte) (uint64, error) {

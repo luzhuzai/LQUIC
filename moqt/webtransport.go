@@ -7,7 +7,7 @@ import (
 	"io"
 	"sync"
 
-	"LQUIC/webtransport"
+	"github.com/luzhuzai/LQUIC/webtransport"
 )
 
 const StreamSetup uint64 = 0x2f00

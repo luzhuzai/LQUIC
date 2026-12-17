@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 func peerCID(seq, floor uint64) wire.NewConnectionIDFrame {

@@ -121,3 +121,43 @@ jobs:
       - run: go test -mod=readonly -count=1 -v ./...
       - run: go vet -mod=readonly ./...
       - run: python3 -B -m unittest test_compare
+
+  consumer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: Install the pushed revision from a separate module
+        if: github.event_name == 'push'
+        env:
+          GONOPROXY: github.com/luzhuzai/LQUIC
+          GONOSUMDB: github.com/luzhuzai/LQUIC
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir consumer
+          cd consumer
+          go mod init example.org/lquic-consumer
+          go get "github.com/luzhuzai/LQUIC@$GITHUB_SHA"
+          cat > main.go <<'GO'
+          package main
+          import (
+              "github.com/luzhuzai/LQUIC"
+              "github.com/luzhuzai/LQUIC/http3"
+              "time"
+          )
+          type deadlineStream interface {
+              SetReadDeadline(time.Time) error
+              SetWriteDeadline(time.Time) error
+              SetDeadline(time.Time) error
+          }
+          var _ deadlineStream = (*lquic.Stream)(nil)
+          func main() {
+              if err := new(lquic.QUICConfig).Validate(); err != nil { panic(err) }
+              http3.NewTransport(nil, nil).Close()
+          }
+          GO
+          go mod tidy
+          go run .

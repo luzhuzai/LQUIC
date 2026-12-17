@@ -3,8 +3,8 @@ package transport
 import (
 	"testing"
 
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 func streamQueue(ids ...uint64) []queuedFrame {

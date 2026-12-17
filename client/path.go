@@ -9,8 +9,8 @@ import (
 	"syscall"
 	"time"
 
-	"LQUIC/internal/transport"
-	"LQUIC/internal/udpio"
+	"github.com/luzhuzai/LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/udpio"
 )
 
 func socketPath(socket *udpio.Socket) transport.Path {

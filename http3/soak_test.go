@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"LQUIC/server"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 // TestHTTP3Soak stresses stream retirement, cumulative flow control, QPACK

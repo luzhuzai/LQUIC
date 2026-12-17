@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	lquic "LQUIC"
+	lquic "github.com/luzhuzai/LQUIC"
 )
 
 func TestPublicConnectionConfigErrors(t *testing.T) {

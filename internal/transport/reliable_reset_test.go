@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"LQUIC/internal/recovery"
-	"LQUIC/internal/streams"
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/recovery"
+	"github.com/luzhuzai/LQUIC/internal/streams"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 func resetConnection() *Connection {

@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/server"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 // The relay only inspects the invariant header form and UDP datagram

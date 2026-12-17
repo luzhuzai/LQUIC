@@ -32,22 +32,22 @@ go test -count=1 -v -run '^TestStreamingDuplexAndTrailers$' ./http3
 
 ### 在其他 Go 模块中使用 LQUIC
 
-模块路径为 `LQUIC`，根包名为 `lquic`。用 `replace` 指向本地仓库。从上一步的仓库根目录开始，在同级目录创建一个演示项目。
+模块路径为 `github.com/luzhuzai/LQUIC`，根包名为 `lquic`。从仓库根目录开始，在同级目录创建 HTTP/3 示例项目。
 
 ```sh
 cd ..
 mkdir lquic-demo
 cd lquic-demo
 go mod init example.com/lquic-demo
-go mod edit -require=LQUIC@v0.0.0 -replace=LQUIC=../LQUIC
+go get github.com/luzhuzai/LQUIC@v0.1.0
 mkdir server client
 ```
 
-接入已有项目时，把 `../LQUIC` 改成实际的仓库路径。`v0.0.0` 是本地依赖的占位版本。添加导入语句后执行 `go mod tidy`。
+如需使用本地源码，在 `go get` 前执行 `go mod edit -replace=github.com/luzhuzai/LQUIC=../LQUIC`。添加导入语句后执行 `go mod tidy`。
 
 ## HTTP/3
 
-导入 `"LQUIC/http3"` 后，服务端将 `http.Handler` 传给 `http3.NewServer`，客户端将 `http3.NewTransport` 返回的 `http.RoundTripper` 交给 `http.Client`。两个构造函数都会设置 ALPN `h3`。客户端通过 UDP 发送 HTTPS 请求，不会回退到 TCP。
+导入 `"github.com/luzhuzai/LQUIC/http3"` 后，服务端将 `http.Handler` 传给 `http3.NewServer`，客户端将 `http3.NewTransport` 返回的 `http.RoundTripper` 交给 `http.Client`。两个构造函数都会设置 ALPN `h3`。客户端通过 UDP 发送 HTTPS 请求，不会回退到 TCP。
 
 ```go
 func serve(addr string, handler http.Handler, cfg *tls.Config) error {
@@ -84,7 +84,7 @@ import (
 	"log"
 	"net/http"
 
-	"LQUIC/http3"
+	"github.com/luzhuzai/LQUIC/http3"
 )
 
 func main() {
@@ -117,7 +117,7 @@ import (
 	"os"
 	"time"
 
-	"LQUIC/http3"
+	"github.com/luzhuzai/LQUIC/http3"
 )
 
 func main() {
@@ -176,7 +176,7 @@ Hello from LQUIC
 <details>
 <summary><strong>在双向流上发送消息并校验回显</strong></summary>
 
-示例假定服务端读取到 EOF 后原样回写并关闭发送方向。`st.Close()` 只结束本端发送，仍可继续读取响应。`OpenStreamSync(ctx)` 的上下文只约束开流过程，下面的独立客户端在超时时关闭连接以中断后续 I/O。
+示例假定服务端读取到 EOF 后原样回写并关闭发送方向。`st.Close()` 只结束本端发送，仍可继续读取响应。`OpenStreamSync(ctx)` 的上下文只约束开流过程。通过 `SetReadDeadline`、`SetWriteDeadline` 或 `SetDeadline` 可限制流的读写时间。超时错误匹配 `os.ErrDeadlineExceeded`，时间零值可清除截止时间。部分写入后只重试未发送的字节。下面的独立客户端在超时时关闭连接以中断后续 I/O。
 
 ```go
 package echo
@@ -189,7 +189,7 @@ import (
 	"errors"
 	"io"
 
-	"LQUIC/client"
+	"github.com/luzhuzai/LQUIC/client"
 )
 
 func Echo(ctx context.Context, addr, name string, roots *x509.CertPool, body []byte) ([]byte, error) {
@@ -247,7 +247,7 @@ func Echo(ctx context.Context, addr, name string, roots *x509.CertPool, body []b
 
 ## 配置与观测
 
-通过 `import lquic "LQUIC"` 导入根包。原生端点和 HTTP/3 共用 [`lquic.QUICConfig`](lquic.go)。下表是托管端点的默认值。显式设置零流额度时，使用底层 `ConnConfig.TransportParameters`。
+通过 `import lquic "github.com/luzhuzai/LQUIC"` 导入根包。原生端点和 HTTP/3 共用 [`lquic.QUICConfig`](lquic.go)。可用 `q.Validate()` 在开启套接字前检查配置。托管端点遇到无效参数时返回匹配 `lquic.ErrInvalidConfig` 的错误。下表是托管端点的默认值。显式设置零流额度时，使用底层 `ConnConfig.TransportParameters`。
 
 | 参数 | 默认值 | 调整方式 |
 | --- | --- | --- |

@@ -9,8 +9,8 @@ import (
 	"errors"
 	"time"
 
-	"LQUIC/internal/transport"
-	"LQUIC/multipath"
+	"github.com/luzhuzai/LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/multipath"
 )
 
 // ErrStatelessReset identifies the peer's loss of connection state.
@@ -47,7 +47,8 @@ type QUICConfig struct {
 	QuarterWindowUpdates   bool
 	Multipath              *multipath.Config
 	DisableActiveMigration bool
-	// QUICVersion is the 32-bit wire version. Zero selects QUIC v1.
+	// QUICVersion is the client's initial wire version. Zero selects the
+	// first entry in Versions, or QUIC v1 if the list is empty.
 	QUICVersion               uint32
 	Versions                  []uint32 // ordered wire versions, set by ConfigureVersions
 	CongestionControl         string   // "newreno" (default) or "cubic", "bbr", "bbr2"
@@ -82,6 +83,9 @@ func NormalizeQUICConfig(config *QUICConfig) *QUICConfig {
 			normalized.Multipath = &v
 		}
 		normalized.Versions = append([]uint32(nil), config.Versions...)
+		if normalized.QUICVersion == 0 && len(normalized.Versions) > 0 {
+			normalized.QUICVersion = normalized.Versions[0]
+		}
 	}
 	if normalized.ActiveConnectionIDLimit == 0 {
 		normalized.ActiveConnectionIDLimit = 4

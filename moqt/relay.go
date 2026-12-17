@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"LQUIC/webtransport"
+	"github.com/luzhuzai/LQUIC/webtransport"
 )
 
 const (

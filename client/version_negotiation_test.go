@@ -3,7 +3,7 @@ package client
 import (
 	"testing"
 
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 func TestSelectVersionAvoidsAttemptedAndUnsupportedVersions(t *testing.T) {

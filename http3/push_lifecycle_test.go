@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"LQUIC/internal/qpack"
-	"LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/qpack"
+	"github.com/luzhuzai/LQUIC/internal/transport"
 )
 
 func TestPushDigestOrderAndBoundaries(t *testing.T) {

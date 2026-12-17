@@ -5,7 +5,7 @@ import (
 	"errors"
 	"math/bits"
 
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 // RFC 9000 §7.5 allows endpoints to bound CRYPTO buffering. Each encryption

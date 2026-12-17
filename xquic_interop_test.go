@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"LQUIC/client"
-	"LQUIC/http3"
-	"LQUIC/server"
+	"github.com/luzhuzai/LQUIC/client"
+	"github.com/luzhuzai/LQUIC/http3"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 // XQUIC_BIN points to the official XQUIC build/tests directory. Keeping these

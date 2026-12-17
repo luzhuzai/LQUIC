@@ -5,8 +5,8 @@ import (
 	"slices"
 	"time"
 
-	"LQUIC/internal/wire"
-	"LQUIC/multipath"
+	"github.com/luzhuzai/LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/multipath"
 )
 
 func (c *Connection) primaryAbandonedLocked() bool {

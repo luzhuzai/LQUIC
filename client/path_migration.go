@@ -6,9 +6,9 @@ import (
 	"net"
 	"time"
 
-	"LQUIC/internal/transport"
-	"LQUIC/internal/udpio"
-	"LQUIC/multipath"
+	"github.com/luzhuzai/LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/udpio"
+	"github.com/luzhuzai/LQUIC/multipath"
 )
 
 // MigratePath changes the local UDP address of an established path. Paths

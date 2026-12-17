@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"LQUIC/internal/transport"
-	"LQUIC/webtransport"
+	"github.com/luzhuzai/LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/webtransport"
 )
 
 type wtConn struct {

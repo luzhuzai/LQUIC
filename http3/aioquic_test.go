@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/server"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 // TestAioquicH3Peer is driven by scripts/test-aioquic.py. The two peers

@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/client"
-	"LQUIC/multipath"
-	"LQUIC/server"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/client"
+	"github.com/luzhuzai/LQUIC/multipath"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 func TestMultipathUDP(t *testing.T) {

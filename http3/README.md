@@ -1,6 +1,6 @@
 # Native HTTP/3 and WebTransport
 
-`LQUIC/http3` runs [HTTP/3](https://www.rfc-editor.org/rfc/rfc9114.html) over the repository's native QUIC endpoints. Configure the server with a certificate and use a client TLS configuration that trusts it. Both endpoints negotiate ALPN `h3`.
+`github.com/luzhuzai/LQUIC/http3` runs [HTTP/3](https://www.rfc-editor.org/rfc/rfc9114.html) over the repository's native QUIC endpoints. Configure the server with a certificate and use a client TLS configuration that trusts it. Both endpoints negotiate ALPN `h3`.
 
 ```go
 srv := http3.NewServer(handler, serverTLS, nil)

@@ -1,4 +1,4 @@
-module LQUIC
+module github.com/luzhuzai/LQUIC
 
 go 1.26.0
 

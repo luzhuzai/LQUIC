@@ -7,8 +7,8 @@ import (
 	"hash"
 	"net"
 
-	"LQUIC/internal/transport"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 // resetToken is a PRF of the opaque, server-selected CID. This permits

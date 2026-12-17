@@ -19,10 +19,10 @@ import (
 	"log"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/client"
-	"LQUIC/examples/internal/demotls"
-	"LQUIC/server"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/client"
+	"github.com/luzhuzai/LQUIC/examples/internal/demotls"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 func main() {

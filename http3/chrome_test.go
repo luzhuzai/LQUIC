@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/server"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 // Use the browser as an independent client in a disposable profile. A single

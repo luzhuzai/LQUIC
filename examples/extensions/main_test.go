@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"LQUIC/examples/internal/demotls"
-	"LQUIC/server"
+	"github.com/luzhuzai/LQUIC/examples/internal/demotls"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 func TestVerifiedLocalEcho(t *testing.T) {

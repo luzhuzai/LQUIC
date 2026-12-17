@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	lquic "LQUIC"
+	lquic "github.com/luzhuzai/LQUIC"
 )
 
 func TestConfigureTLSConfigClonesAndSetsHTTP3ALPN(t *testing.T) {

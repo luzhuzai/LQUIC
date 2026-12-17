@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/server"
-	"LQUIC/webtransport"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/server"
+	"github.com/luzhuzai/LQUIC/webtransport"
 )
 
 func testWebTransport(t *testing.T, limits *WebTransportLimits) (*Transport, string, <-chan *webtransport.Session) {

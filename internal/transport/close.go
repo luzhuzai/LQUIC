@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"time"
 
-	"LQUIC/internal/recovery"
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/recovery"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 // ConnectionCloseError preserves the wire error space and origin. Remote

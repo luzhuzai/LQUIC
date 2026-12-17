@@ -6,7 +6,7 @@ import (
 	"io"
 	"time"
 
-	"LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/transport"
 )
 
 const (

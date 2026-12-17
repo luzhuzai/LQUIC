@@ -32,22 +32,22 @@ go test -count=1 -v -run '^TestStreamingDuplexAndTrailers$' ./http3
 
 ### Use LQUIC in another Go module
 
-The module path is `LQUIC` and the root package is `lquic`. Use a local checkout and a `replace` directive. From the root of the clone above, create a sibling module for the example below.
+The module path is `github.com/luzhuzai/LQUIC` and the root package is `lquic`. From the root of the clone, create a sibling module for the HTTP/3 example.
 
 ```sh
 cd ..
 mkdir lquic-demo
 cd lquic-demo
 go mod init example.com/lquic-demo
-go mod edit -require=LQUIC@v0.0.0 -replace=LQUIC=../LQUIC
+go get github.com/luzhuzai/LQUIC@v0.1.0
 mkdir server client
 ```
 
-In an existing module, adjust `../LQUIC` to point to your checkout. `v0.0.0` is a local placeholder. Run `go mod tidy` after adding the imports.
+For local development, run `go mod edit -replace=github.com/luzhuzai/LQUIC=../LQUIC` before `go get`. Run `go mod tidy` after adding the imports.
 
 ## HTTP/3
 
-Import `"LQUIC/http3"` and pass an `http.Handler` to `http3.NewServer`. On the client, use `http3.NewTransport` as the `http.RoundTripper` for an `http.Client`. Both constructors select the `h3` ALPN. The client sends HTTPS requests over UDP and does not fall back to TCP.
+Import `"github.com/luzhuzai/LQUIC/http3"` and pass an `http.Handler` to `http3.NewServer`. On the client, use `http3.NewTransport` as the `http.RoundTripper` for an `http.Client`. Both constructors select the `h3` ALPN. The client sends HTTPS requests over UDP and does not fall back to TCP.
 
 ```go
 func serve(addr string, handler http.Handler, cfg *tls.Config) error {
@@ -84,7 +84,7 @@ import (
 	"log"
 	"net/http"
 
-	"LQUIC/http3"
+	"github.com/luzhuzai/LQUIC/http3"
 )
 
 func main() {
@@ -117,7 +117,7 @@ import (
 	"os"
 	"time"
 
-	"LQUIC/http3"
+	"github.com/luzhuzai/LQUIC/http3"
 )
 
 func main() {
@@ -176,7 +176,7 @@ Use **streams** for ordered, reliable bytes. For updates that can tolerate loss,
 <details>
 <summary><strong>Echo a message on a bidirectional stream</strong></summary>
 
-The peer reads to EOF, echoes the bytes and closes its send side. Calling `st.Close()` ends local writes and still allows reads. The context passed to `OpenStreamSync` only covers stream creation. This example owns the entire connection, so it closes the client to interrupt blocked I/O on cancellation.
+The peer reads to EOF, echoes the bytes and closes its send side. Calling `st.Close()` ends local writes and still allows reads. The context passed to `OpenStreamSync` only covers stream creation. Use `SetReadDeadline`, `SetWriteDeadline` or `SetDeadline` for stream I/O. Expiration returns an error matching `os.ErrDeadlineExceeded`. A zero time clears the deadline. After a partial write, retry only the unsent bytes. This example owns the entire connection, so it closes the client to interrupt blocked I/O on cancellation.
 
 ```go
 package echo
@@ -189,7 +189,7 @@ import (
 	"errors"
 	"io"
 
-	"LQUIC/client"
+	"github.com/luzhuzai/LQUIC/client"
 )
 
 func Echo(ctx context.Context, addr, name string, roots *x509.CertPool, body []byte) ([]byte, error) {
@@ -247,7 +247,7 @@ For migration, multiple paths or ECN, use `HandleDatagramFrom` and `DrainPathDat
 
 ## Configuration
 
-Import the root package with `import lquic "LQUIC"`. Native endpoints and HTTP/3 share [`lquic.QUICConfig`](lquic.go). Managed endpoints fill in these defaults. To advertise an explicit zero stream limit, set `ConnConfig.TransportParameters` in the packet API.
+Import the root package with `import lquic "github.com/luzhuzai/LQUIC"`. Native endpoints and HTTP/3 share [`lquic.QUICConfig`](lquic.go). Call `q.Validate()` to check settings without opening a socket. Both managed endpoints reject invalid settings with `lquic.ErrInvalidConfig` and fill in these defaults. To advertise an explicit zero stream limit, set `ConnConfig.TransportParameters` in the packet API.
 
 | Setting | Default | How to change it |
 | --- | --- | --- |

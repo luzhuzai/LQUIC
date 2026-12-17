@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	l "LQUIC"
+	l "github.com/luzhuzai/LQUIC"
 )
 
 // Both peers are pinned to the same single version. Any fallback or

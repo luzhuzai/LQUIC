@@ -3,8 +3,8 @@ package transport
 import (
 	"errors"
 
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 // StreamPriority follows RFC 9218. Unset streams use the protocol defaults.

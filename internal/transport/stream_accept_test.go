@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"LQUIC/internal/packetprotection"
-	"LQUIC/internal/streams"
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/packetprotection"
+	"github.com/luzhuzai/LQUIC/internal/streams"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 func TestImplicitOpenInOrderWithSparseIDs(t *testing.T) {

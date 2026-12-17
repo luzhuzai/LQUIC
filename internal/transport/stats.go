@@ -1,8 +1,8 @@
 package transport
 
 import (
-	"LQUIC/internal/udpio"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/udpio"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 	"math/bits"
 	"time"
 )

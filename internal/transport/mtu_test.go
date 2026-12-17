@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"testing"
 
-	"LQUIC/internal/recovery"
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/recovery"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 func TestLargeProbeRequiresAckAndHonorsPeerLimit(t *testing.T) {

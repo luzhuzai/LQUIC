@@ -1,0 +1,50 @@
+name: Compare release candidate with quic-go
+on:
+  push:
+    branches: ['codex/verify-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  paired:
+    name: ${{ matrix.case }} @ ${{ matrix.rate }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {case: rpc, rate: 0}
+          - {case: h3, rate: 0}
+          - {case: raw, rate: 0}
+          - {case: rpc, rate: 9000}
+          - {case: h3, rate: 480}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: benchmarks/go.sum
+      - name: Compare matched endpoints and audit every trial
+        env:
+          CASE: ${{ matrix.case }}
+          RATE: ${{ matrix.rate }}
+        run: |
+          set -euo pipefail
+          python3 -B benchmarks/compare.py "$RUNNER_TEMP/results" \
+            --cases "$CASE" --rate "$RATE" --split --procs 2 \
+            --rounds 10 --warm-seconds 10 --seconds 60 --histograms | tee "$RUNNER_TEMP/report.txt"
+          python3 -B benchmarks/check.py "$RUNNER_TEMP/results" | tee -a "$RUNNER_TEMP/report.txt"
+      - name: Preserve the results including failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: paired-${{ matrix.case }}-${{ matrix.rate }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/report.txt
+            ${{ runner.temp }}/results
+          if-no-files-found: error

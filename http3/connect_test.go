@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"LQUIC/internal/qpack"
+	"github.com/luzhuzai/LQUIC/internal/qpack"
 )
 
 func TestConnectDuplex(t *testing.T) {

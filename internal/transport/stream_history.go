@@ -3,7 +3,7 @@ package transport
 import (
 	"sort"
 
-	"LQUIC/internal/streams"
+	"github.com/luzhuzai/LQUIC/internal/streams"
 )
 
 const (

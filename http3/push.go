@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"LQUIC/internal/qpack"
-	"LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/qpack"
+	"github.com/luzhuzai/LQUIC/internal/transport"
 )
 
 // PushHandler receives one promised request and its streaming response.

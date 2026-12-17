@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/server"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 // TestAioquicHTTPDatagramPeer is driven by scripts/test-aioquic.py.

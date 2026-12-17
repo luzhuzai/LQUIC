@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"LQUIC/internal/congestion"
+	"github.com/luzhuzai/LQUIC/internal/congestion"
 )
 
 var epoch = time.Unix(1_700_000_000, 0)

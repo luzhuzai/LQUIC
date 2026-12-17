@@ -6,7 +6,7 @@ import (
 	"io"
 	"testing"
 
-	lquic "LQUIC"
+	lquic "github.com/luzhuzai/LQUIC"
 )
 
 type priorityRecorder struct {

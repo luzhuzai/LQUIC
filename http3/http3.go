@@ -15,11 +15,11 @@ import (
 	"sync"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/internal/qpack"
-	"LQUIC/internal/transport"
-	"LQUIC/server"
-	"LQUIC/webtransport"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/internal/qpack"
+	"github.com/luzhuzai/LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/server"
+	"github.com/luzhuzai/LQUIC/webtransport"
 	"golang.org/x/net/http/httpguts"
 )
 

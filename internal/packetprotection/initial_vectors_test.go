@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 // Independent known-answer vectors from RFC 9001 and RFC 9369, Appendix A,

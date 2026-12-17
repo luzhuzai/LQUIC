@@ -6,7 +6,7 @@ import (
 	"io"
 	"sync"
 
-	"LQUIC/webtransport"
+	"github.com/luzhuzai/LQUIC/webtransport"
 )
 
 // WebTransportLimits sets the receive windows advertised in HTTP/3 SETTINGS.

@@ -7,7 +7,7 @@ import (
 	"net"
 	"time"
 
-	"LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/transport"
 )
 
 // ErrNoPreferredAddress means the server did not advertise a usable address.

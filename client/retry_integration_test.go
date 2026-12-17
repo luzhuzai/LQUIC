@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/client"
-	"LQUIC/server"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/client"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 func TestAddressValidatedRetryHandshake(t *testing.T) {

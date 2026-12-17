@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/server"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 // Use an endpoint without RESET_STREAM_AT: RFC 9297 is independent of

@@ -9,9 +9,9 @@ import (
 	"os"
 	"strconv"
 
-	l "LQUIC"
-	lc "LQUIC/client"
-	ls "LQUIC/server"
+	l "github.com/luzhuzai/LQUIC"
+	lc "github.com/luzhuzai/LQUIC/client"
+	ls "github.com/luzhuzai/LQUIC/server"
 	q "github.com/quic-go/quic-go"
 	"lquic-compare/internal/load"
 )

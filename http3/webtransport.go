@@ -8,10 +8,10 @@ import (
 	"net/url"
 	"strings"
 
-	lquic "LQUIC"
-	"LQUIC/internal/transport"
-	"LQUIC/webtransport"
 	"github.com/dunglas/httpsfv"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/webtransport"
 )
 
 const (

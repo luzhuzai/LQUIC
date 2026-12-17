@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/http3"
-	"LQUIC/server"
-	"LQUIC/webtransport"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/http3"
+	"github.com/luzhuzai/LQUIC/server"
+	"github.com/luzhuzai/LQUIC/webtransport"
 )
 
 // Exercise the complete path through two WebTransport CONNECT sessions on one

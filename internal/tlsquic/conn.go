@@ -9,7 +9,7 @@ import (
 	"errors"
 	"sync"
 
-	"LQUIC/internal/packetprotection"
+	"github.com/luzhuzai/LQUIC/internal/packetprotection"
 )
 
 // Role identifies which endpoint is using this TLS connection.

@@ -10,7 +10,7 @@ import (
 	"slices"
 	"sync"
 
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 // PathID identifies a QUIC path. The current draft limits it to uint32.

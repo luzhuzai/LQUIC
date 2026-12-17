@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"time"
 
-	"LQUIC/internal/recovery"
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/wire"
-	"LQUIC/multipath"
+	"github.com/luzhuzai/LQUIC/internal/recovery"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/multipath"
 )
 
 // The handshake path remains in Connection. Other paths only have 1-RTT

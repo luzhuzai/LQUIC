@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 
-	"LQUIC/internal/streams"
-	"LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/streams"
+	"github.com/luzhuzai/LQUIC/internal/transport"
 )
 
 const (
@@ -29,15 +29,8 @@ func ConfigureVersions(config *QUICConfig, versions ...uint32) error {
 	if config == nil || len(versions) == 0 {
 		return errors.New("lquic: config and at least one version required")
 	}
-	for i, v := range versions {
-		if v != QUICVersion1 && v != QUICVersion2 {
-			return fmt.Errorf("lquic: unsupported QUIC version %#08x", v)
-		}
-		for _, prev := range versions[:i] {
-			if v == prev {
-				return errors.New("lquic: duplicate QUIC version")
-			}
-		}
+	if err := validateVersions(versions); err != nil {
+		return err
 	}
 	config.QUICVersion = versions[0]
 	config.Versions = append([]uint32(nil), versions...)

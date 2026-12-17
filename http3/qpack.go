@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"LQUIC/internal/qpack"
-	"LQUIC/internal/streams"
-	"LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/qpack"
+	"github.com/luzhuzai/LQUIC/internal/streams"
+	"github.com/luzhuzai/LQUIC/internal/transport"
 )
 
 const (

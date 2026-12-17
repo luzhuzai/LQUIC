@@ -17,9 +17,9 @@ import (
 	"sync"
 	"time"
 
-	l "LQUIC"
-	lh "LQUIC/http3"
-	ls "LQUIC/server"
+	l "github.com/luzhuzai/LQUIC"
+	lh "github.com/luzhuzai/LQUIC/http3"
+	ls "github.com/luzhuzai/LQUIC/server"
 	q "github.com/quic-go/quic-go"
 	qh "github.com/quic-go/quic-go/http3"
 	"lquic-compare/internal/load"

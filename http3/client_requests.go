@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/transport"
 )
 
 // ErrRequestRejected means that a request could not be admitted after GOAWAY,

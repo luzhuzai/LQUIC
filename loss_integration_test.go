@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/client"
-	"LQUIC/internal/wire"
-	"LQUIC/server"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/client"
+	"github.com/luzhuzai/LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 // Exercise real encrypted packets through a userspace UDP link. The proxy

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"LQUIC/internal/streams"
+	"github.com/luzhuzai/LQUIC/internal/streams"
 )
 
 // Per direction, IDs lower than opened are implicitly open (RFC 9000 §3.2).

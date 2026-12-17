@@ -1,7 +1,7 @@
 package transport
 
 import (
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 	"time"
 )
 

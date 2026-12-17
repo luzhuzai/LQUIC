@@ -12,14 +12,14 @@ import (
 	"sync"
 	"time"
 
-	"LQUIC/internal/congestion"
-	"LQUIC/internal/packetprotection"
-	"LQUIC/internal/recovery"
-	"LQUIC/internal/streams"
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/udpio"
-	"LQUIC/internal/wire"
-	"LQUIC/multipath"
+	"github.com/luzhuzai/LQUIC/internal/congestion"
+	"github.com/luzhuzai/LQUIC/internal/packetprotection"
+	"github.com/luzhuzai/LQUIC/internal/recovery"
+	"github.com/luzhuzai/LQUIC/internal/streams"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/udpio"
+	"github.com/luzhuzai/LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/multipath"
 )
 
 type Role uint8
@@ -2238,7 +2238,6 @@ func (s *Stream) Priority() StreamPriority {
 func (s *Stream) WasEarlyData() bool { return s.inner.WasEarlyData() }
 
 func (s *Stream) Read(p []byte) (int, error) {
-
 	for {
 		connWindow, streamWindow := s.conn.cfg.TransportParameters.InitialMaxData, s.conn.localStreamReceiveLimit(s.ID())
 		if s.conn.cfg.AutoTuneReceiveWindow {
@@ -2271,8 +2270,10 @@ func (s *Stream) Read(p []byte) (int, error) {
 		if s.conn.perf != nil {
 			start = time.Now()
 		}
+		ready, at := s.inner.ReadWait()
 		select {
-		case <-s.inner.Readable():
+		case <-ready:
+		case <-deadlineTimer(at):
 		case <-s.ReadDone():
 			if s.conn.State() >= StateClosing {
 				return 0, s.conn.closedError()
@@ -2372,15 +2373,18 @@ func (s *Stream) Write(p []byte) (int, error) {
 		if n != 0 {
 			continue
 		}
+		changed, at, deadlineErr := s.inner.WriteWait()
+		if deadlineErr != nil {
+			return total, deadlineErr
+		}
 		var start time.Time
 		if s.conn.perf != nil {
 			start = time.Now()
 		}
 		select {
 		case <-wait:
-			if s.conn.perf != nil {
-				s.conn.recordWait(start, true)
-			}
+		case <-changed:
+		case <-deadlineTimer(at):
 		case <-s.WriteAborted():
 			if _, stopped := s.StopCode(); stopped {
 				return total, streams.ErrStopped
@@ -2392,6 +2396,9 @@ func (s *Stream) Write(p []byte) (int, error) {
 
 		case <-s.conn.closed:
 			return total, s.conn.closedError()
+		}
+		if s.conn.perf != nil {
+			s.conn.recordWait(start, true)
 		}
 	}
 	return total, nil

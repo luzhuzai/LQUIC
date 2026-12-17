@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/wire"
-	"LQUIC/multipath"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/multipath"
 )
 
 func newMigratableRoute(t *testing.T) (*Connection, *mpRoute) {

@@ -1,9 +1,9 @@
 package lquic
 
 import (
-	"LQUIC/internal/streams"
-	"LQUIC/internal/transport"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/streams"
+	"github.com/luzhuzai/LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 // ConnectionCloseError is returned by Conn.Err for local or peer protocol closes.

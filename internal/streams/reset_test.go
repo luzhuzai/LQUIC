@@ -5,7 +5,7 @@ import (
 	"math/rand/v2"
 	"testing"
 
-	"LQUIC/internal/flowcontrol"
+	"github.com/luzhuzai/LQUIC/internal/flowcontrol"
 )
 
 func testStream(t *testing.T, receive, send bool) (*Manager, *Stream) {

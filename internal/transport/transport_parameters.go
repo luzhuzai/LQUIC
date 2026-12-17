@@ -6,7 +6,7 @@ import (
 	"slices"
 	"sort"
 
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 const (

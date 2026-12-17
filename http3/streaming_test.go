@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"LQUIC/internal/qpack"
-	"LQUIC/server"
+	"github.com/luzhuzai/LQUIC/internal/qpack"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 func testHTTP3(t *testing.T, h http.HandlerFunc, configure ...func(*Server)) (*Transport, string) {

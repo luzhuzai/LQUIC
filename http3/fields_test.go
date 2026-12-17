@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"LQUIC/internal/qpack"
+	"github.com/luzhuzai/LQUIC/internal/qpack"
 )
 
 func section(pairs ...string) []qpack.HeaderField {

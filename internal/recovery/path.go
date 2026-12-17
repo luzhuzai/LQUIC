@@ -4,7 +4,7 @@ import (
 	"sort"
 	"time"
 
-	"LQUIC/internal/congestion"
+	"github.com/luzhuzai/LQUIC/internal/congestion"
 )
 
 // ECNMark is the two-bit IP ECN field. Senders never originate CE.

@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	lquic "LQUIC"
-	"LQUIC/client"
-	"LQUIC/server"
+	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/client"
+	"github.com/luzhuzai/LQUIC/server"
 )
 
 func newNativePair(t *testing.T, clientConfig, serverConfig *lquic.QUICConfig) (context.Context, *client.Client, *lquic.Conn, *lquic.Conn) {

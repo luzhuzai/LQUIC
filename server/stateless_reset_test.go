@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"LQUIC/internal/packetprotection"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/packetprotection"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 func TestStatelessResetPacket(t *testing.T) {

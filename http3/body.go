@@ -12,9 +12,9 @@ import (
 	"strings"
 	"sync"
 
-	"LQUIC/internal/qpack"
-	"LQUIC/internal/transport"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/qpack"
+	"github.com/luzhuzai/LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 	"golang.org/x/net/http/httpguts"
 )
 

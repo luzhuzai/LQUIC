@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"LQUIC/internal/qpack"
-	"LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/qpack"
+	"github.com/luzhuzai/LQUIC/internal/transport"
 	"golang.org/x/net/http/httpguts"
 )
 

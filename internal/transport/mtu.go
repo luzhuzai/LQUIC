@@ -4,9 +4,9 @@ import (
 	"errors"
 	"time"
 
-	"LQUIC/internal/recovery"
-	"LQUIC/internal/tlsquic"
-	"LQUIC/internal/wire"
+	"github.com/luzhuzai/LQUIC/internal/recovery"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 // Discovery is conservative on migration. Only ACKs of explicitly padded
