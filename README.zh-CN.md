@@ -35,11 +35,12 @@ go test -count=1 -v -run '^TestStreamingDuplexAndTrailers$' ./http3
 模块路径为 `github.com/luzhuzai/LQUIC`，根包名为 `lquic`。从仓库根目录开始，在同级目录创建 HTTP/3 示例项目。
 
 ```sh
+revision=$(git rev-parse HEAD)
 cd ..
 mkdir lquic-demo
 cd lquic-demo
 go mod init example.com/lquic-demo
-go get github.com/luzhuzai/LQUIC@v0.2.0
+go get "github.com/luzhuzai/LQUIC@$revision"
 mkdir server client
 ```
 
@@ -331,6 +332,8 @@ Go 标准库 `crypto/tls.QUICConn` 负责 TLS 1.3 握手和密钥事件。LQUIC 
 [与 XQUIC 互通时](xquic_interop_test.go)，LQUIC 测试客户端为适配示例服务端显式提供 P-256 密钥份额。主库沿用 Go 的默认 TLS 组配置。
 
 ## 开发
+
+[Linux 网络测试](experiments/network/README.md)覆盖 QUIC v1 和 v2，以及 NewReno、Cubic、BBR 和 BBRv2。双机测试验证直连与弱网下的传输和与 quic-go 的双向互通。CI 冒烟测试共享宿主机，不能据此判定生产网络性能。
 
 [持续集成](.github/workflows/native.yml) 在 Linux、macOS 和 Windows 上运行 Go 1.27.x 测试，并在 Linux 上检查 Go 1.26.x 兼容性。
 

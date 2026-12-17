@@ -210,6 +210,9 @@ func TestManagedQueueFullAndWake(t *testing.T) {
 		if s.inner.SendOffset() != uint64(len(data)) || len(done) > 0 {
 			t.Fatal("full queue consumed credit")
 		}
+		if p := c.Stats().Performance; p.QueueFull == 0 || p.FlowBlocked != 0 {
+			t.Fatalf("queue full events = %d, flow control blocks = %d", p.QueueFull, p.FlowBlocked)
+		}
 		if err := c.RunDue(time.Now()); err != nil {
 			t.Fatal(err)
 		}
@@ -218,6 +221,9 @@ func TestManagedQueueFullAndWake(t *testing.T) {
 			t.Fatal(err)
 		}
 		c.drainWritesLocked()
+		if got := c.Stats().Performance.QueueHigh; got != maxPending {
+			t.Fatalf("peak pending frames = %d, want %d", got, maxPending)
+		}
 		last := c.pending[len(c.pending)-1].frame.(wire.StreamFrame)
 		if !last.Fin || string(last.Data) != "a" || last.Offset != uint64(len(data)) || len(c.pending) > maxPending {
 			t.Fatal(last)

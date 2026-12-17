@@ -90,6 +90,7 @@ func TestMTUFallbackRetainsDataAndFIN(t *testing.T) {
 
 func TestCoalescedFINAndAck(t *testing.T) {
 	c := resetConnection()
+	c.perf = new(PerformanceStats)
 	c.cfg.MaxDatagramSize = 1200
 	c.state, c.handshakeConfirmed, c.addressValidated = StateEstablished, true, true
 	_, key, err := packetprotection.InitialSecrets([]byte("12345678"))
@@ -120,6 +121,9 @@ func TestCoalescedFINAndAck(t *testing.T) {
 	c.recovery.Congestion.Window = 0
 	if err = c.flushLocked(); err != nil || len(c.out) != 1 || len(c.pending) != 1 || c.spaces[2].ackPending {
 		t.Fatalf("blocked ACK fallback %v", err)
+	}
+	if p := c.Stats().Performance; p.CongestionBlocked != 1 || p.FlowBlocked != 0 || p.PacingBlocked != 0 {
+		t.Fatalf("congestion blocks = %d, flow control blocks = %d, pacing blocks = %d", p.CongestionBlocked, p.FlowBlocked, p.PacingBlocked)
 	}
 	c.recovery.Congestion.Window = 12000
 	c.spaces[2].scheduleAck(time.Now(), true, 0)

@@ -545,8 +545,13 @@ func (c *Controller) detectLost(space Space, d *detector, now time.Time, flight 
 }
 
 func (c *Controller) onCongestionAck(acked []SentPacket, now time.Time, flight int) {
-	if c.cubic != nil && flight < c.Congestion.Window/2 {
-		c.cubic.Pause()
+	// AppLimited marks the tail of a drained queue. A long-running sender
+	// can still have data queued while falling far short of its window.
+	// Use pre-ACK flight and exempt pacing delays (RFC 9002 §7.8).
+	if flight < c.Congestion.Window/2 && c.PacingReady(now) {
+		if c.cubic != nil {
+			c.cubic.Pause()
+		}
 		return
 	}
 	var cubicAcked int
@@ -873,7 +878,14 @@ func (c *Controller) BytesInFlight() int { return c.Congestion.BytesInFlight }
 // 1.25 cwnd per smoothed RTT (RFC 9002 §7.7).
 func (c *Controller) PacingRate() float64 {
 	if c.bbr == nil {
-		return 1.25 * float64(c.Congestion.Window) / max(c.RTT.Smoothed, c.granularity).Seconds()
+		// A loss timer's 1 ms granularity can span many RTTs on a fast
+		// path. Using it as a floor can starve CUBIC of the flight needed
+		// for window growth. Keep the fallback for zero-length samples.
+		rtt := c.RTT.Smoothed
+		if rtt <= 0 {
+			rtt = time.Millisecond
+		}
+		return 1.25 * float64(c.Congestion.Window) / rtt.Seconds()
 	}
 	return c.bbr.PacingRate()
 }

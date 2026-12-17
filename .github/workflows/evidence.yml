@@ -1,0 +1,65 @@
+name: Verify archived comparison evidence
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: ID of the paired comparison run in this repository
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Fetch the results without executing any archived code
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > "$RUNNER_TEMP/run.json"
+          jq -e '.path == ".github/workflows/performance.yml" and .status == "completed"' "$RUNNER_TEMP/run.json"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'paired-*' --dir "$RUNNER_TEMP/audit"
+      - name: Recompute confidence intervals for diagnostics
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/delays.py" <<'PY'
+          import json, statistics, sys
+          from compare import number
+          rows = [json.loads(line) for line in open(sys.argv[1])]
+          if rows and int(rows[0].get("rate", 0)):
+              for side in "LQ":
+                  group = [r for r in rows if r["side"] == side]
+                  print(side, "median per-trial values in us",
+                        {k: round(statistics.median(number(r[k]) for r in group), 2)
+                         for k in ["start_p99", "internal_p99", "p50", "p99"]})
+          PY
+          count=0
+          while IFS= read -r f; do
+            dir=$(dirname "$f")
+            python3 -B benchmarks/compare.py "$dir" --summary > "$RUNNER_TEMP/stats" || {
+              echo "::warning::Incomplete sample set"
+              continue
+            }
+            python3 -B benchmarks/check.py "$dir" >> "$RUNNER_TEMP/stats" || true
+            grep -E 'req/s|p50|p99|INCOMPLETE|INVALID|BELOW TARGET|checks passed' "$RUNNER_TEMP/stats" > "$RUNNER_TEMP/summary"
+            PYTHONPATH=benchmarks python3 -B "$RUNNER_TEMP/delays.py" "$dir/trials.jsonl" >> "$RUNNER_TEMP/summary"
+            cat "$RUNNER_TEMP/summary" >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::$(tr '\n' ' ' < "$RUNNER_TEMP/summary")"
+            ((count+=1))
+          done < <(find "$RUNNER_TEMP/audit" -name environment.json -type f | sort)
+          test "$count" -eq 5
+      - name: Check workload coverage, raw histograms and every interval
+        run: |
+          set -euo pipefail
+          sha=$(jq -er '.head_sha' "$RUNNER_TEMP/run.json")
+          python3 -B benchmarks/check_matrix.py "$RUNNER_TEMP/audit" --sha "$sha"

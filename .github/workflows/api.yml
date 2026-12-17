@@ -1,0 +1,54 @@
+name: Go API compatibility
+on:
+  push:
+    branches: ['main', 'codex/production-readiness', 'codex/verify-v*', 'release/v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Reference tag or commit for the public Go API
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.26.x', '1.27.x']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: ${{ matrix.go }}
+          cache-dependency-path: tools/apicheck/go.sum
+      - name: Verify the isolated comparison tool
+        run: |
+          go -C tools/apicheck mod download
+          go -C tools/apicheck mod verify
+          go -C tools/apicheck test -mod=readonly ./...
+          go -C tools/apicheck vet -mod=readonly ./...
+          bash tools/apicheck/baselines_test.sh
+      - name: Compare release and change baselines
+        env:
+          BASE: ${{ inputs.baseline }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          baselines=$(bash tools/apicheck/baselines.sh)
+          while read -r sha; do
+            echo "Comparing $sha with $GITHUB_SHA"
+            go -C tools/apicheck run -mod=readonly . "$sha" "$GITHUB_SHA"
+          done <<< "$baselines"

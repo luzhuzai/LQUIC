@@ -1,6 +1,7 @@
 package http3
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	lquic "github.com/luzhuzai/LQUIC"
+	"github.com/luzhuzai/LQUIC/qlog"
 	"github.com/luzhuzai/LQUIC/server"
 )
 
@@ -60,7 +62,26 @@ func TestChromeHTTP3(t *testing.T) {
 	cfg := ConfigureTLSConfig(&tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}}})
 	digest := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
 	pin := base64.StdEncoding.EncodeToString(digest[:])
-	q := &lquic.QUICConfig{}
+	// Keep the browser startup, QUIC handshake and HTTP request stages
+	// distinguishable when a headless process times out on a CI host.
+	var events bytes.Buffer
+	recorder, err := qlog.New(&events, 256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := recorder.Close(); err != nil {
+			t.Error(err)
+		}
+		if t.Failed() {
+			b := events.Bytes()
+			t.Logf("handshake starts=%d completed=%d packets in=%d out=%d lost=%d dropped events=%d",
+				bytes.Count(b, []byte("handshake_started")), bytes.Count(b, []byte("handshake_completed")),
+				bytes.Count(b, []byte("transport:packet_received")), bytes.Count(b, []byte("transport:packet_sent")),
+				bytes.Count(b, []byte("recovery:packet_lost")), recorder.Dropped())
+		}
+	}()
+	q := &lquic.QUICConfig{QLog: recorder}
 	if err = lquic.ConfigureVersions(q, lquic.QUICVersion1); err != nil {
 		t.Fatal(err)
 	}
@@ -109,13 +130,14 @@ func TestChromeHTTP3(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "--headless", "--dump-dom", "--no-first-run", "--no-default-browser-check",
-		"--disable-background-networking", "--disable-sync", "--no-proxy-server", "--user-data-dir="+t.TempDir(),
+		"--disable-component-update", "--disable-extensions", "--disable-background-networking", "--disable-sync", "--no-proxy-server", "--user-data-dir="+t.TempDir(),
 		"--enable-quic", "--origin-to-force-quic-on="+addr, "--ignore-certificate-errors-spki-list="+pin, "https://"+addr+"/")
 	cmd.WaitDelay = 2 * time.Second
+	started := time.Now()
 	output, err := cmd.CombinedOutput()
 	mu.Lock()
 	defer mu.Unlock()
-	t.Logf("requests=%v client addresses=%d", paths, len(peers))
+	t.Logf("browser time=%s requests=%v client addresses=%d HTTP/3 stats=%+v", time.Since(started), paths, len(peers), srv.Stats())
 	if err != nil || !strings.Contains(string(output), `<main id="result">ok0ok1ok2ok3</main>`) || len(peers) != 1 || !paths["/"] {
 		t.Fatalf("browser HTTP/3 failed: %v\n%.1500s", err, output)
 	}

@@ -1,0 +1,91 @@
+name: Single-host Linux QUIC preflight
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/verify-v0.3.*', 'codex/production-readiness']
+    paths-ignore:
+      - '.github/workflows/evidence.yml'
+      - 'docs/**'
+      - 'tools/**'
+
+permissions:
+  contents: read
+
+jobs:
+  network:
+    name: Single-host netem and interop (QUIC v${{ matrix.version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [1, 2]
+    defaults:
+      run:
+        working-directory: experiments/network
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: experiments/network/go.sum
+      - name: Build and test the isolated network module
+        run: |
+          go mod download
+          go mod verify
+          go test -mod=readonly -race -count=1 ./...
+          go vet -mod=readonly ./...
+          python3 -B -m unittest test_paired test_netns test_matrix
+          go build -mod=readonly -buildvcs=true -o "$RUNNER_TEMP/netprobe" .
+      - name: Check both dual-version receivers and the matrix CLI on loopback
+        if: matrix.version == 1
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/network-smoke.XXXXXXXX")
+          probe="$RUNNER_TEMP/netprobe"
+          openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=probe.test \
+            -addext subjectAltName=DNS:probe.test -keyout "$dir/key" -out "$dir/cert"
+          "$probe" -serve -side L -addr 127.0.0.1:4433 -cert "$dir/cert" -key "$dir/key" >"$dir/L.log" 2>&1 &
+          l=$!
+          "$probe" -serve -side Q -addr 127.0.0.1:4434 -cert "$dir/cert" -key "$dir/key" >"$dir/Q.log" 2>&1 &
+          q=$!
+          trap 'kill "$l" "$q" 2>/dev/null || true; rm -f "$dir/key"' EXIT
+          for side in L Q; do
+            for attempt in {1..50}; do
+              if grep -q 'listening on' "$dir/$side.log"; then break; fi
+              sleep 0.1
+            done
+            grep 'listening on' "$dir/$side.log" || { cat "$dir/$side.log"; exit 1; }
+          done
+          python3 -B matrix.py run "$dir/out" --binary "$probe" --host 127.0.0.1 \
+            --name probe.test --cert "$dir/cert" --smoke
+          test ! -e "$dir/out/summary.json"
+      - name: Prepare Linux network tools
+        run: |
+          if ! command -v ethtool || ! command -v tc; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y iproute2 ethtool
+          fi
+          sudo modprobe sch_netem
+      - name: Exercise congestion control and cross-implementation uploads with loss in both directions
+        env:
+          VERSION: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          python3 -B netns.py --version "$VERSION" --binary "$RUNNER_TEMP/netprobe" "$RUNNER_TEMP/preflight" 2>&1 | tee "$RUNNER_TEMP/netns.log" || {
+            echo "::error::$(head -n 3 "$RUNNER_TEMP/netns.log" | tr '\n' ' ') $(tail -n 8 "$RUNNER_TEMP/netns.log" | tr '\n' ' ')"
+            exit 1
+          }
+          echo "::notice::$(grep ' verified ' "$RUNNER_TEMP/netns.log" | tr '\n' ' ')"
+      - name: Keep per-case evidence including failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: single-host-v${{ matrix.version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/preflight
+          if-no-files-found: warn

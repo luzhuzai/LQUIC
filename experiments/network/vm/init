@@ -1,0 +1,22 @@
+#!/bin/busybox sh
+set -eu
+export PATH=/bin
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+for mod in /modules/*; do
+    [ -f "$mod" ] && insmod "$mod"
+done
+ip link set lo up
+ip link set eth0 up
+if [ -e /key ]; then
+    ip addr add 192.0.2.2/30 dev eth0
+    /netprobe -serve -side L -addr 192.0.2.2:4433 -cert /cert -key /key &
+    /netprobe -serve -side Q -addr 192.0.2.2:4434 -cert /cert -key /key &
+    wait
+else
+    ip addr add 192.0.2.1/30 dev eth0
+    sh /uploads
+    poweroff -f
+fi

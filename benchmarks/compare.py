@@ -87,6 +87,12 @@ def summarize(rows, seed):
               f"{median:6.3f} [{low:.3f}, {high:.3f}]")
 
 
+def endpoint_pair(side, fixed_client, fixed_server):
+    """The standalone benchmarks use L and Q for homogeneous endpoints."""
+    client, server = fixed_client or side, fixed_server or side
+    return client if client == server else client + server
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
@@ -100,6 +106,7 @@ def main():
     parser.add_argument("--counters", action="store_true")
     parser.add_argument("--concurrency", type=int)
     parser.add_argument("--rate", type=int, default=0)
+    parser.add_argument("--timerfd", action="store_true", help="diagnose scheduled arrivals using Linux timerfd")
     parser.add_argument("--warm", type=int, default=0)
     parser.add_argument("--procs", type=int, default=os.cpu_count())
     parser.add_argument("--connections", type=int, default=1)
@@ -135,6 +142,8 @@ def main():
             parser.error("per-client counters require one connection")
     if args.fixed_client and args.fixed_server:
         parser.error("only one endpoint can be fixed")
+    if args.timerfd and (platform.system() != "Linux" or args.rate <= 0):
+        parser.error("--timerfd requires Linux and a positive --rate")
     if args.download and not args.background_mbps or not 0 <= args.background_mbps <= 100000:
         parser.error("invalid background rate or direction")
     if args.streams is not None and not 1 <= args.streams <= (1 << 60):
@@ -174,7 +183,8 @@ def main():
     rows = []
     with tempfile.TemporaryDirectory() as work, log.open("w") as f:
         for binary, pkg in [("h3", "."), ("raw", "./raw"), ("bulk", "./bulk")]:
-            subprocess.run(["go", "build", "-mod=readonly", "-o", work+"/"+binary, pkg], cwd=ROOT, check=True)
+            flags = ["-tags=lquic_timerfd"] if args.timerfd else []
+            subprocess.run(["go", "build", "-mod=readonly", *flags, "-o", work+"/"+binary, pkg], cwd=ROOT, check=True)
         for i in range(args.rounds):
             for case in args.cases:
                 binary, size, workers, n = CASES[case]
@@ -188,9 +198,7 @@ def main():
                     if args.samples and binary != "bulk":
                         env["SAMPLES"] = str(out/f"{i}-{case}-{side}.bin")
                     with tempfile.TemporaryFile() as stream:
-                        implementation = side
-                        if args.fixed_client or args.fixed_server:
-                            implementation = (args.fixed_client or side) + (args.fixed_server or side)
+                        implementation = endpoint_pair(side, args.fixed_client, args.fixed_server)
                         power_start = power_state()
                         load_start = os.getloadavg()
                         wall_start = time.time_ns()

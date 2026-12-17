@@ -129,17 +129,44 @@ func TestAppLimitedUsesSendTime(t *testing.T) {
 	initial := c.Congestion.Window
 	for i := range 2 {
 		c.SetAppLimited(i == 0)
-		pn := uint64(i)
-		if err := c.OnPacketSent(Application, SentPacket{Number: pn, SentAt: now, Bytes: 1200, InFlight: true, AckEliciting: true}); err != nil {
-			t.Fatal(err)
+		pn := uint64(i * 5)
+		send(t, c, Application, pn, now, NotECT)
+		// Reach half the window without giving the other four packets
+		// growth credit. A mixed ACK must honor each packet's snapshot.
+		c.SetAppLimited(true)
+		for j := uint64(1); j < 5; j++ {
+			send(t, c, Application, pn+j, now, NotECT)
 		}
 		c.SetAppLimited(i != 0)
 		now = now.Add(time.Millisecond)
-		if _, _, err := c.OnAckReceived(Application, []Range{{pn, pn}}, 0, now); err != nil {
-			t.Fatal(err)
-		}
+		ack(t, c, Application, pn, pn+4, now, nil)
 		if c.Congestion.Window != initial+1200*i {
 			t.Fatal("ACK used current application state", i, c.Congestion.Window)
+		}
+	}
+}
+
+func TestNewRenoUnderusedFlight(t *testing.T) {
+	c := controller(t, "newreno")
+	initial := c.Congestion.Window
+	for i := range uint64(4) {
+		send(t, c, Application, i, epoch, NotECT)
+	}
+	ack(t, c, Application, 0, 3, epoch.Add(40*time.Microsecond), nil)
+	if c.Congestion.Window != initial {
+		t.Fatalf("underused flight grew cwnd from %d to %d", initial, c.Congestion.Window)
+	}
+}
+
+func TestPacedFlightCanGrow(t *testing.T) {
+	for _, name := range []string{"newreno", "cubic"} {
+		c := controller(t, name)
+		initial := c.Congestion.Window
+		send(t, c, Application, 0, epoch, NotECT)
+		c.nextPacingTime = epoch.Add(time.Millisecond)
+		ack(t, c, Application, 0, 0, epoch.Add(40*time.Microsecond), nil)
+		if c.Congestion.Window != initial+1200 {
+			t.Errorf("%s paced flight cwnd %d, want %d", name, c.Congestion.Window, initial+1200)
 		}
 	}
 }

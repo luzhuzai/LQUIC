@@ -2,6 +2,7 @@ package recovery
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -316,5 +317,63 @@ func TestLossAlarmPreemptsPTO(t *testing.T) {
 	lost, probe := c.OnLossDetectionTimeout(Application, alarm)
 	if probe || len(lost) != 1 || lost[0].Number != 0 {
 		t.Fatal(probe, lost)
+	}
+}
+
+func TestWindowPacingUsesMeasuredRTT(t *testing.T) {
+	for _, name := range []string{"newreno", "cubic"} {
+		t.Run(name, func(t *testing.T) {
+			for _, rtt := range []time.Duration{0, time.Nanosecond, 40 * time.Microsecond, time.Millisecond, 25 * time.Millisecond, math.MaxInt64} {
+				c := controller(t, name)
+				if rate := c.PacingRate(); rate != 1.25*12000/(333*time.Millisecond).Seconds() {
+					t.Fatalf("initial pacing rate %g", rate)
+				}
+				c.updateRTT(rtt, 0, false)
+				want := rtt
+				if want == 0 {
+					want = time.Millisecond
+				}
+				if rate := c.PacingRate(); rate != 1.25*12000/want.Seconds() {
+					t.Fatalf("RTT %v: pacing rate %g", rtt, rate)
+				}
+
+				// Drain the burst at a single instant. Even an interval shorter
+				// than a nanosecond must not permit another packet immediately.
+				for pn := range uint64(10) {
+					send(t, c, Application, pn, epoch, NotECT)
+				}
+				next := c.NextSendTime()
+				if c.PacingReady(epoch) || !c.PacingReady(next) || !next.After(epoch) {
+					t.Fatalf("RTT %v: unbounded burst, deadline %v", rtt, next)
+				}
+				if c.CanSend(1) {
+					t.Fatalf("RTT %v: exhausted cwnd permits another byte", rtt)
+				}
+				if rtt == time.Nanosecond && next.Sub(epoch) != time.Nanosecond {
+					t.Fatalf("sub-nanosecond budget rounded to %v", next.Sub(epoch))
+				}
+				if rtt == 40*time.Microsecond && !c.PacingReady(epoch.Add(rtt)) {
+					t.Fatal("pacer still blocked after one measured RTT")
+				}
+			}
+		})
+	}
+}
+
+func TestCubicDoesNotGrowOnAnIdleFlight(t *testing.T) {
+	for _, packets := range []uint64{1, 5} {
+		c := controller(t, "cubic")
+		initial := c.Congestion.Window
+		// Below half a window, the independent flight guard applies. At
+		// exactly half, only the send-time application limit suppresses growth.
+		c.SetAppLimited(packets == 5)
+		for pn := range packets {
+			send(t, c, Application, pn, epoch, NotECT)
+		}
+		c.SetAppLimited(false)
+		ack(t, c, Application, 0, packets-1, epoch.Add(40*time.Microsecond), nil)
+		if c.Congestion.Window != initial {
+			t.Fatalf("cwnd grew for %d idle packets", packets)
+		}
 	}
 }

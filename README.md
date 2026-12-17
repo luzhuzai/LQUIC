@@ -35,11 +35,12 @@ go test -count=1 -v -run '^TestStreamingDuplexAndTrailers$' ./http3
 The module path is `github.com/luzhuzai/LQUIC` and the root package is `lquic`. From the root of the clone, create a sibling module for the HTTP/3 example.
 
 ```sh
+revision=$(git rev-parse HEAD)
 cd ..
 mkdir lquic-demo
 cd lquic-demo
 go mod init example.com/lquic-demo
-go get github.com/luzhuzai/LQUIC@v0.2.0
+go get "github.com/luzhuzai/LQUIC@$revision"
 mkdir server client
 ```
 
@@ -331,6 +332,8 @@ Run these checks from the repository root. The [benchmark module](benchmarks/go.
 The [LQUIC client configuration for XQUIC tests](xquic_interop_test.go) includes a P-256 key share for the sample server. The library uses Go's default TLS groups.
 
 ## Development
+
+The [Linux network tests](experiments/network/README.md) exercise both QUIC versions with NewReno, Cubic, BBR and BBRv2. Use the two-host matrix to verify direct and impaired paths and both directions of interop with quic-go. The CI smoke runs share a host and cannot establish network performance.
 
 [CI](.github/workflows/native.yml) runs the native tests on Linux, macOS and Windows with Go 1.27.x and also checks Go 1.26.x on Linux.
 
