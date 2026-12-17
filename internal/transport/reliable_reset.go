@@ -72,6 +72,11 @@ func (c *Connection) resetSendLocked(st *streams.Stream, code uint64, size *uint
 		return err
 	}
 	id := st.ID()
+	// BeginReset serialized with the last admitted write. Include any
+	// staged frames in the same reliable-prefix rewrite as pending data.
+	if c.writes.Enabled() {
+		c.drainWritesLocked()
+	}
 	// Retain obligations for bytes below the committed prefix in every
 	// outstanding packet, including PTO copies and independent MP paths.
 	edit := func(v any) any {

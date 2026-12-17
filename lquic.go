@@ -47,6 +47,10 @@ type QUICConfig struct {
 	QLog *qlog.Recorder
 	// EnablePerformanceStats collects local wait histograms and queue counters.
 	EnablePerformanceStats bool
+	// StreamTrace enables local per-stream timing. The callback can run
+	// concurrently and under protocol locks. It must not block or call back
+	// into LQUIC. StreamSent is reported by managed UDP endpoints only.
+	StreamTrace func(StreamEvent)
 	// AutoTuneReceiveWindow allows sustained consumption to grow receive
 	// windows up to the configured connection and stream buffer budgets.
 	AutoTuneReceiveWindow bool

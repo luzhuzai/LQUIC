@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -17,6 +18,7 @@ func (s *Socket) configure() {
 	if err != nil {
 		return
 	}
+	s.raw = raw
 	_ = raw.Control(func(fd uintptr) {
 		// Dual-stack wildcard sockets can receive both traffic classes.
 		v4 := unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_RECVTOS, 1) == nil
@@ -85,9 +87,7 @@ func appendControl(b []byte, level, typ int32, data []byte) []byte {
 	return b
 }
 
-func (s *Socket) writeMsg(payload []byte, addr *net.UDPAddr, mark uint8, seg uint16) (int, error) {
-	var control [64]byte
-	oob := control[:0]
+func (s *Socket) appendSendControl(oob []byte, addr *net.UDPAddr, mark uint8, seg uint16) []byte {
 	if mark != 0 {
 		peer := addr
 		if peer == nil {
@@ -104,8 +104,66 @@ func (s *Socket) writeMsg(payload []byte, addr *net.UDPAddr, mark uint8, seg uin
 	if seg != 0 {
 		oob = appendGSO(oob, seg)
 	}
+	return oob
+}
+
+func (s *Socket) writeMsg(payload []byte, addr *net.UDPAddr, mark uint8, seg uint16, try bool) (int, error) {
+	if try && s.raw != nil && (addr == nil || addr.Zone == "" && addr.IP.To16() != nil) {
+		return s.trySend(payload, addr, mark, seg)
+	}
+	var control [64]byte
+	oob := s.appendSendControl(control[:0], addr, mark, seg)
 	n, _, err := s.WriteMsgUDP(payload, oob, addr)
 	return n, err
+}
+
+// Use Control and MSG_DONTWAIT so even another writer sleeping in the
+// Go poller on a shared socket cannot block this worker. Keep the callback
+// and sockaddr storage in the pool, clearing caller buffers after the call.
+type sendAttempt struct {
+	v4        unix.SockaddrInet4
+	v6        unix.SockaddrInet6
+	addr      unix.Sockaddr
+	control   [64]byte
+	data, oob []byte
+	send      func(uintptr)
+	n         int
+	err       error
+}
+
+var attempts = sync.Pool{New: func() any {
+	a := new(sendAttempt)
+	a.send = func(fd uintptr) {
+		for {
+			a.n, a.err = unix.SendmsgN(int(fd), a.data, a.oob, a.addr, unix.MSG_DONTWAIT)
+			if a.err != unix.EINTR {
+				return
+			}
+		}
+	}
+	return a
+}}
+
+func (s *Socket) trySend(data []byte, addr *net.UDPAddr, mark uint8, seg uint16) (int, error) {
+	a := attempts.Get().(*sendAttempt)
+	if addr != nil {
+		if ip := addr.IP.To4(); ip != nil && s.LocalAddr().(*net.UDPAddr).IP.To4() != nil {
+			a.v4.Port, a.v4.Addr = addr.Port, [4]byte(ip)
+			a.addr = &a.v4
+		} else {
+			a.v6.Port, a.v6.Addr = addr.Port, [16]byte(addr.IP.To16())
+			a.addr = &a.v6
+		}
+	}
+	a.data, a.oob = data, s.appendSendControl(a.control[:0], addr, mark, seg)
+	err := s.raw.Control(a.send)
+	n, sendErr := a.n, a.err
+	a.data, a.oob, a.addr, a.err = nil, nil, nil, nil
+	attempts.Put(a)
+	if err != nil {
+		return 0, err
+	}
+	return n, sendErr
 }
 
 func unsupported(err error) bool {

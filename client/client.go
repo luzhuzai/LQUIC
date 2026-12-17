@@ -64,6 +64,7 @@ type Client struct {
 	connecting   bool
 	earlyStreams []transport.EarlyStream
 	writer       sync.Mutex
+	sender       transport.UDPSender[writeRoute]
 	sockets      map[transport.Path]*udpio.Socket
 	migrating    bool
 }
@@ -194,7 +195,7 @@ func (c *Client) ConnectContext(ctx context.Context) (err error) {
 		early[i] = transport.EarlyStream{Data: append([]byte(nil), request.Data...)}
 	}
 	c.mu.Unlock()
-	cfg := transport.ConnConfig{EnablePerformanceStats: c.config.QUICConfig.EnablePerformanceStats, SocketBuffers: socket.Buffers, EnableECN: socket.CanECN(), Role: transport.Client, TLSConfig: tlsConfig,
+	cfg := transport.ConnConfig{StreamTrace: c.config.QUICConfig.StreamTrace, EnablePerformanceStats: c.config.QUICConfig.EnablePerformanceStats, SocketBuffers: socket.Buffers, EnableECN: socket.CanECN(), Role: transport.Client, TLSConfig: tlsConfig,
 		LocalConnID: localCID, PeerConnID: initialDCID, InitialDestinationCID: initialDCID, HasInitialDestinationCID: true,
 		MaxDatagramSize: 1200, Enable0RTT: c.config.Enable0RTT, EarlyStreams: early}
 	if q := c.config.QUICConfig; q != nil {
@@ -357,7 +358,11 @@ func (c *Client) Close() error {
 		if conn.State() == transport.StateEstablished {
 			_ = conn.CloseWithTransportError(0, 0, "")
 		}
-		_ = c.flush(conn)
+		// Bound the last flush, including a writer already in the Go poller.
+		for _, socket := range sockets {
+			_ = socket.SetWriteDeadline(time.Now().Add(250 * time.Millisecond))
+		}
+		c.flush(conn)
 		if conn.Err() == nil {
 			conn.Close(errors.New("client closed"))
 		} else {
@@ -385,11 +390,17 @@ func (c *Client) negotiateInitial(ctx context.Context, udp *udpio.Socket, conn *
 		if conn.State() == transport.StateClosed {
 			return conn, conn.Err()
 		}
-		for _, packet := range conn.DrainPathDatagrams() {
+		packets := conn.DrainPathDatagrams()
+		for i, packet := range packets {
 			if _, err := udp.WriteToUDP(packet.Data, nil, packet.ECN); err != nil {
+				transport.ReleaseBatch(conn, packets)
 				return conn, fmt.Errorf("send Initial: %w", err)
 			}
+			if conn.StreamTraceEnabled() {
+				transport.RecordDatagramsSent(packets[i : i+1])
+			}
 		}
+		transport.ReleaseBatch(conn, packets)
 		readUntil := time.Now().Add(25 * time.Millisecond)
 		if deadline, ok := ctx.Deadline(); ok && deadline.Before(readUntil) {
 			readUntil = deadline

@@ -76,5 +76,11 @@ func (w *responseWriter) writePushPromise(payload []byte) error {
 	if isTunnel(w.req, w.status) {
 		return errors.New("http3: PUSH_PROMISE not allowed on established tunnel")
 	}
+	// Preserve the order in which QPACK sections were encoded on this stream.
+	if w.pending != nil {
+		if err := w.flushPending(false); err != nil {
+			return err
+		}
+	}
 	return writeFrame(w.stream, framePushPromise, payload)
 }

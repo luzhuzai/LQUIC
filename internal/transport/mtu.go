@@ -57,7 +57,10 @@ func (c *Connection) bulkPending() bool {
 }
 func (c *Connection) streamPayload(id uint64) int {
 	// STREAM data can be retransmitted with a longer CID, offset or PN.
-	return c.packetLimit() - 1 - 20 - 4 - 16 - 1 - wire.VarIntLen(id) - 8 - 4
+	return c.streamPayloadBase() - wire.VarIntLen(id)
+}
+func (c *Connection) streamPayloadBase() int {
+	return c.packetLimit() - 1 - 20 - 4 - 16 - 1 - 8 - 4
 }
 func (c *Connection) probeMTULocked() error {
 	m := &c.mtu

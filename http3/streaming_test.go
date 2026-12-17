@@ -24,16 +24,16 @@ func testHTTP3(t *testing.T, h http.HandlerFunc, configure ...func(*Server)) (*T
 	ts := httptest.NewTLSServer(http.NotFoundHandler())
 	config := ConfigureTLSConfig(ts.TLS)
 	ts.Close()
-	ep, err := server.New(server.Config{Addr: "127.0.0.1:0", TLSConfig: config})
+	s := NewServer(h, config, nil)
+	for _, fn := range configure {
+		fn(s)
+	}
+	ep, err := server.New(server.Config{Addr: "127.0.0.1:0", TLSConfig: config, QUICConfig: s.QUICConfig})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = ep.Start(); err != nil {
 		t.Fatal(err)
-	}
-	s := NewServer(h, config, nil)
-	for _, fn := range configure {
-		fn(s)
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); _ = s.Serve(ep) }()

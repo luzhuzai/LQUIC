@@ -37,8 +37,18 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			case transport.StateHandshaking, transport.StateInitial:
 				_ = p.conn.CloseWithTransportError(0, 0, "")
 			}
-			s.flushPeer(key, p)
-			delete(peers, key)
+			// The worker may be blocked on a full send queue. Keep observing
+			// ctx while it drains, including any pending CONNECTION_CLOSE.
+			if !p.worker.sendMu.TryLock() {
+				continue
+			}
+			if !p.worker.sender.Pending() {
+				s.flushPeerLocked(key, p)
+				if !p.worker.sender.Pending() {
+					delete(peers, key)
+				}
+			}
+			p.worker.sendMu.Unlock()
 		}
 		if len(peers) > 0 {
 			select {

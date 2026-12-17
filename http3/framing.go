@@ -46,17 +46,26 @@ func writeVarint(w io.Writer, v uint64) error {
 	return writeAllHTTP3(w, b)
 }
 
+const (
+	maxInlineBody    = 1024
+	maxInlineMessage = 1400 // QPACK block and body, excluding frame prefixes
+)
+
+type frameBuffer struct {
+	data [maxInlineMessage + 16]byte
+	n    int
+}
+
+var inlineFrames = sync.Pool{New: func() any { return new(frameBuffer) }}
+
 // A Stream.Write can immediately send a packet. Coalesce short frames into
 // one write, and avoid copying a potentially large body for long ones.
-var inlineFrames = sync.Pool{New: func() any { return new([1536]byte) }}
-
 func writeFrame(w io.Writer, typ uint64, payload []byte) error {
-	const inline = 1024
 	var dst []byte
-	if len(payload) <= inline {
-		store := inlineFrames.Get().(*[1536]byte)
+	if len(payload) <= maxInlineBody {
+		store := inlineFrames.Get().(*frameBuffer)
 		defer inlineFrames.Put(store)
-		dst = store[:0]
+		dst = store.data[:0]
 	} else {
 		dst = make([]byte, 0, 16)
 	}
@@ -68,7 +77,7 @@ func writeFrame(w io.Writer, typ uint64, payload []byte) error {
 	if err != nil {
 		return err
 	}
-	if len(payload) <= inline {
+	if len(payload) <= maxInlineBody {
 		return writeAllHTTP3(w, append(buf, payload...))
 	}
 	if err = writeAllHTTP3(w, buf); err != nil {
@@ -91,27 +100,33 @@ func writeAllHTTP3(w io.Writer, data []byte) error {
 	return nil
 }
 
-// writeResponseStart sends the implicit HEADERS and an already available
-// DATA frame together. No waiting for the handler's next Write or return.
+// prepareMessage reserves the payload directly after the frame prefixes so
+// a request body can be read straight into its final position. Callers bound
+// len(block)+size by maxInlineMessage, so all varints below fit in two bytes.
+func prepareMessage(block []byte, size int) (*frameBuffer, []byte) {
+	store := inlineFrames.Get().(*frameBuffer)
+	b, _ := wire.AppendVarInt(store.data[:0], frameHeaders)
+	b, _ = wire.AppendVarInt(b, uint64(len(block)))
+	b = append(b, block...)
+	if size > 0 {
+		b, _ = wire.AppendVarInt(b, frameData)
+		b, _ = wire.AppendVarInt(b, uint64(size))
+	}
+	store.n = len(b) + size
+	return store, store.data[len(b):store.n]
+}
+
+// Stream the implicit HEADERS and first DATA frame together without
+// waiting for a subsequent Write or the handler to return.
 func writeResponseStart(w io.Writer, block, data []byte) error {
-	if len(block)+len(data) > 1400 {
+	if len(block)+len(data) > maxInlineMessage {
 		if err := writeFrame(w, frameHeaders, block); err != nil {
 			return err
 		}
 		return writeFrame(w, frameData, data)
 	}
-	store := inlineFrames.Get().(*[1536]byte)
+	store, payload := prepareMessage(block, len(data))
 	defer inlineFrames.Put(store)
-	b := store[:0]
-	for i, p := range [2][]byte{block, data} {
-		typ := uint64(frameHeaders)
-		if i == 1 {
-			typ = frameData
-		}
-		// Frame types and both lengths are bounded above.
-		b, _ = wire.AppendVarInt(b, typ)
-		b, _ = wire.AppendVarInt(b, uint64(len(p)))
-		b = append(b, p...)
-	}
-	return writeAllHTTP3(w, b)
+	copy(payload, data)
+	return writeAllHTTP3(w, store.data[:store.n])
 }

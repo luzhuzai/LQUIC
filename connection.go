@@ -77,3 +77,16 @@ var (
 func NewConnection(config ConnConfig) (*Conn, error) {
 	return transport.NewConnection(config)
 }
+
+// StreamEvent is a local timing sample delivered to QUICConfig.StreamTrace.
+type StreamEvent = transport.StreamEvent
+type StreamEventKind = transport.StreamEventKind
+
+const (
+	StreamOpened        = transport.StreamOpened
+	StreamQueued        = transport.StreamQueued
+	StreamSent          = transport.StreamSent
+	StreamReceived      = transport.StreamReceived
+	StreamHandlerDone   = transport.StreamHandlerDone
+	StreamPacingBlocked = transport.StreamPacingBlocked
+)
