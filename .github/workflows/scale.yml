@@ -55,7 +55,11 @@ jobs:
             duration=2s
             if (( n == 10000 )); then duration=60s; fi
             "$RUNNER_TEMP/scale" -impl "$IMPL" -packet-workers "$PACKET_WORKERS" -workers 16 -connections "$n" \
-              -duration "$duration" -sample 15s -cycles 2 2> "$n.stderr" | tee "$n.jsonl" || {
+              -duration "$duration" -sample 15s -cycles 2 -failure-heap "$n.heap" 2> "$n.stderr" | tee "$n.jsonl" || {
+              if [[ -s "$n.heap" ]]; then
+                go tool pprof -inuse_space -top -nodecount=12 "$RUNNER_TEMP/scale" "$n.heap" > "$n.heap.txt"
+                echo "::notice::$(head -n 11 "$n.heap.txt" | tr '\n' ' ')"
+              fi
               echo "::error::$(tail -n 2 "$n.jsonl" "$n.stderr" | tr '\n' ' ')"
               exit 1
             }

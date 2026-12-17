@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -102,5 +104,23 @@ func TestInterruptedRun(t *testing.T) {
 	var out bytes.Buffer
 	if err := run(ctx, defaults(), &out); err == nil || !bytes.Contains(out.Bytes(), []byte(`"Phase":"failure"`)) || bytes.Contains(out.Bytes(), []byte(`"Phase":"complete"`)) {
 		t.Fatalf("cancellation incorrectly reported: err=%v output=%s", err, out.String())
+	}
+}
+
+func TestFailureHeapCreatedOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "last.heap")
+	if err := writeFailureHeap(path); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil || !bytes.HasPrefix(before, []byte{0x1f, 0x8b}) {
+		t.Fatalf("expected compressed profile, got %d bytes and %v", len(before), err)
+	}
+	if err := writeFailureHeap(path); err == nil {
+		t.Fatal("overwrote a prior profile")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(after, before) {
+		t.Fatalf("profile changed: %v", err)
 	}
 }

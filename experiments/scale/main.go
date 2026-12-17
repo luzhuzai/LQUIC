@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"runtime"
 	"runtime/debug"
+	"runtime/pprof"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -66,6 +67,7 @@ func main() {
 	flag.Int64Var(&c.ResidualMiB, "retained-mib", c.ResidualMiB, "max heap growth after closing, relative to process baseline")
 	flag.Int64Var(&c.GrowthMiB, "growth-mib", c.GrowthMiB, "max live heap growth relative to post-warm-up")
 	flag.BoolVar(&c.PreflightOnly, "preflight", false, "check limits and exit without opening sockets")
+	failureHeap := flag.String("failure-heap", "", "write a heap profile after a failed run, without overwriting existing files")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
@@ -75,8 +77,23 @@ func main() {
 	defer stop()
 	if err := run(ctx, c, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		if *failureHeap != "" {
+			if saveErr := writeFailureHeap(*failureHeap); saveErr != nil {
+				fmt.Fprintln(os.Stderr, "failure profile:", saveErr)
+			}
+		}
 		os.Exit(1)
 	}
+}
+
+// Capture the post-cleanup heap only after recording the original failure.
+// Avoid extra collections, profiler work or disk IO in timed sections.
+func writeFailureHeap(path string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	return errors.Join(pprof.WriteHeapProfile(f), f.Close())
 }
 
 type report struct {
