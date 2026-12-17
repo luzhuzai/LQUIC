@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -27,13 +28,17 @@ type QUICConfig = lquic.QUICConfig
 
 // Config controls one outbound UDP QUIC connection.
 type Config struct {
-	TokenCache     TokenCache
-	RemoteAddr     string
-	TLSConfig      *tls.Config
-	QUICConfig     *QUICConfig
-	Enable0RTT     bool                   // enable use of cached TLS tickets for submitted replay-safe streams
-	SessionCache   tls.ClientSessionCache // defaults to an LRU cache when Enable0RTT is true
+	TokenCache   TokenCache
+	RemoteAddr   string
+	TLSConfig    *tls.Config
+	QUICConfig   *QUICConfig
+	Enable0RTT   bool                   // enable use of cached TLS tickets for submitted replay-safe streams
+	SessionCache tls.ClientSessionCache // defaults to an LRU cache when Enable0RTT is true
+	// ConnectTimeout is the budget for resolution, dialing and handshake.
+	// A deadline supplied to ConnectContext takes precedence.
 	ConnectTimeout time.Duration
+	// Resolver looks up RemoteAddr. Nil selects net.DefaultResolver.
+	Resolver *net.Resolver
 }
 
 // NewSessionCache creates a standard TLS session cache used for TLS resumption
@@ -101,9 +106,7 @@ func New(config Config) (*Client, error) {
 
 // Connect opens the UDP socket and waits for the QUIC/TLS handshake.
 func (c *Client) Connect() error {
-	ctx, cancel := context.WithTimeout(context.Background(), c.config.ConnectTimeout)
-	defer cancel()
-	return c.ConnectContext(ctx)
+	return c.ConnectContext(context.Background())
 }
 
 // SubmitReplaySafeEarlyStream queues a complete client-initiated bidirectional stream
@@ -128,8 +131,10 @@ func (c *Client) SubmitReplaySafeEarlyStream(data []byte) error {
 	return nil
 }
 
-// ConnectContext connects with caller-controlled cancellation.
-func (c *Client) ConnectContext(ctx context.Context) error {
+// ConnectContext connects with caller-controlled cancellation. A failed
+// network attempt returns a *ConnectError. Once connected, canceling ctx
+// does not affect the lifetime of the connection.
+func (c *Client) ConnectContext(ctx context.Context) (err error) {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -146,9 +151,15 @@ func (c *Client) ConnectContext(ctx context.Context) error {
 	defer cancelConnect()
 	stopCloseWatch := context.AfterFunc(c.ctx, cancelConnect)
 	defer stopCloseWatch()
-	remote, err := net.ResolveUDPAddr("udp", c.config.RemoteAddr)
+	stage := StageResolve
+	defer func() {
+		if err != nil {
+			err = &ConnectError{Stage: stage, Err: err}
+		}
+	}()
+	remote, err := resolveUDPAddr(connectCtx, c.config.Resolver, c.config.RemoteAddr)
 	if err != nil {
-		return fmt.Errorf("lquic client: resolve address: %w", err)
+		return err
 	}
 	tlsConfig := c.config.TLSConfig.Clone()
 	if tlsConfig.ServerName == "" && remote.IP != nil {
@@ -157,10 +168,12 @@ func (c *Client) ConnectContext(ctx context.Context) error {
 		host, _, _ := net.SplitHostPort(c.config.RemoteAddr)
 		tlsConfig.ServerName = host
 	}
-	udp, err := net.DialUDP("udp", nil, remote)
+	stage = StageDial
+	udp, err := (&net.Dialer{}).DialUDP(connectCtx, "udp", netip.AddrPort{}, remote.AddrPort())
 	if err != nil {
-		return fmt.Errorf("lquic client: dial UDP: %w", err)
+		return err
 	}
+	stage = StageHandshake
 	socket := udpio.NewWithBuffers(udp, c.config.QUICConfig.UDPReadBuffer, c.config.QUICConfig.UDPWriteBuffer)
 	initialDCID := make([]byte, 8)
 	if _, err = rand.Read(initialDCID); err != nil {
@@ -170,7 +183,7 @@ func (c *Client) ConnectContext(ctx context.Context) error {
 	localCID := make([]byte, 8)
 	if _, err = rand.Read(localCID); err != nil {
 		_ = udp.Close()
-		return fmt.Errorf("lquic client: generate connection ID: %w", err)
+		return fmt.Errorf("generate connection ID: %w", err)
 	}
 	c.mu.Lock()
 	early := make([]transport.EarlyStream, len(c.earlyStreams))
@@ -220,20 +233,26 @@ func (c *Client) ConnectContext(ctx context.Context) error {
 	conn, err := transport.NewConnection(cfg)
 	if err != nil {
 		_ = udp.Close()
-		return fmt.Errorf("lquic client: initialize connection: %w", err)
+		return fmt.Errorf("initialize connection: %w", err)
 	}
 	if err = conn.Start(connectCtx); err != nil {
 		_ = udp.Close()
 		conn.Close(err)
-		return fmt.Errorf("lquic client: start handshake: %w", err)
+		return fmt.Errorf("start: %w", err)
 	}
+	// This socket is private until the packet loop takes ownership.
+	// Wake a blocked Initial read or write as soon as setup is canceled.
+	stopInitial := context.AfterFunc(connectCtx, func() { _ = udp.Close() })
 	conn, err = c.negotiateInitial(connectCtx, socket, conn, cfg)
+	if !stopInitial() || connectCtx.Err() != nil {
+		err = connectCtx.Err()
+	}
 	if err != nil {
 		_ = udp.Close()
 		if conn != nil {
 			conn.Close(err)
 		}
-		return fmt.Errorf("lquic client: initial negotiation: %w", err)
+		return fmt.Errorf("initial negotiation: %w", err)
 	}
 	loopCtx, loopCancel := context.WithCancel(c.ctx)
 	c.mu.Lock()
@@ -241,8 +260,8 @@ func (c *Client) ConnectContext(ctx context.Context) error {
 		c.mu.Unlock()
 		loopCancel()
 		_ = udp.Close()
-		conn.Close(errors.New("client closed"))
-		return errors.New("lquic client: client closed while connecting")
+		conn.Close(context.Canceled)
+		return context.Canceled
 	}
 	c.input = make(chan udpInput, 64)
 	c.conn, c.udp, c.loopCancel = conn, udp, loopCancel
@@ -252,8 +271,6 @@ func (c *Client) ConnectContext(ctx context.Context) error {
 	_ = socket.SetReadDeadline(time.Time{})
 	go c.packetLoop(loopCtx, socket, conn)
 	go c.drive(loopCtx, conn)
-	deadline := time.NewTimer(time.Until(deadlineOf(connectCtx, c.config.ConnectTimeout)))
-	defer deadline.Stop()
 
 	for {
 		switch conn.State() {
@@ -265,17 +282,13 @@ func (c *Client) ConnectContext(ctx context.Context) error {
 				err = errors.New("connection closed during handshake")
 			}
 			_ = c.Close()
-			return fmt.Errorf("lquic client: handshake: %w", err)
+			return err
 		}
 		select {
-		case <-ctx.Done():
+		case <-connectCtx.Done():
+			cause := connectCtx.Err()
 			_ = c.Close()
-			return ctx.Err()
-		case <-loopCtx.Done():
-			return errors.New("lquic client: connection stopped during handshake")
-		case <-deadline.C:
-			_ = c.Close()
-			return errors.New("lquic client: handshake timeout")
+			return cause
 		case <-conn.HandshakeDone():
 		}
 	}
