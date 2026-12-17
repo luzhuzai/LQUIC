@@ -28,12 +28,16 @@ func (c *Connection) enableWritesLocked() {
 // Preserve the connection's single priority scheduler. Only the engine
 // sees pending and handles packetization, path limits, pacing and recovery.
 func (c *Connection) drainWritesLocked() {
+	// Each stream appears only once per drain. BufferWrite already folded
+	// FIN into any data in that stream's batch. Only older frames can
+	// match a standalone FIN. Save the length as append may move pending.
+	previous := len(c.pending)
 	depth, since := c.writes.Drain(func(f wire.StreamFrame) {
 		if c.state >= StateClosing {
 			f.ReleaseData()
 			return
 		}
-		if f.Fin && len(f.Data) == 0 && c.mergeFINLocked(f.StreamID, f.Offset) {
+		if f.Fin && len(f.Data) == 0 && mergePendingFIN(c.pending[:previous], f.StreamID, f.Offset) {
 			return
 		}
 		c.pending = append(c.pending, queuedFrame{level: tlsquic.LevelApplication, frame: f})
@@ -47,15 +51,24 @@ func (c *Connection) drainWritesLocked() {
 	}
 }
 
-func (c *Connection) mergeFINLocked(id, off uint64) bool {
-	for i := len(c.pending) - 1; i >= 0; i-- {
-		prev, ok := c.pending[i].frame.(wire.StreamFrame)
+// FIN coalescing is optional. Empty streams have no data to merge, and
+// control frames or standalone FINs can push the queue beyond maxPending.
+// Limit the search even when the peer grants a very large stream count.
+func mergePendingFIN(pending []queuedFrame, id, off uint64) bool {
+	if off == 0 {
+		return false
+	}
+	if len(pending) > maxPending {
+		pending = pending[len(pending)-maxPending:]
+	}
+	for i := len(pending) - 1; i >= 0; i-- {
+		prev, ok := pending[i].frame.(wire.StreamFrame)
 		if !ok || prev.StreamID != id {
 			continue
 		}
-		if c.pending[i].level == tlsquic.LevelApplication && !prev.Fin && prev.Offset+uint64(len(prev.Data)) == off {
+		if pending[i].level == tlsquic.LevelApplication && !prev.Fin && prev.Offset+uint64(len(prev.Data)) == off {
 			prev.Fin = true
-			c.pending[i].frame = prev
+			pending[i].frame = prev
 			return true
 		}
 		break
