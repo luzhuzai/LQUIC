@@ -1,0 +1,47 @@
+name: Diagnose HTTP/3 dispatch latency
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/production-readiness']
+    paths: ['benchmarks/dispatch.py', 'benchmarks/test_dispatch.py', '.github/workflows/dispatch.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  timings:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: benchmarks/go.sum
+      - name: Verify timing analysis
+        run: cd benchmarks && python3 -B -m unittest test_compare test_dispatch
+      - name: Measure all four endpoint pairs serially on one runner
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/dispatch"
+          mkdir "$work"
+          trap 'echo "::error::$(tail -n 6 "$work/log" | tr "\n" " ")"' ERR
+          for client in L Q; do
+            python3 -B benchmarks/compare.py "$work/$client" \
+              --cases rpc --split --rate 9000 --procs 2 --rounds 3 \
+              --warm-seconds 3 --seconds 10 --fixed-client "$client" --samples 2>&1 | tee -a "$work/log"
+          done
+          python3 -B benchmarks/dispatch.py "$work/L" "$work/Q" 2>> "$work/log" | tee "$work/timing.jsonl"
+          echo 'Diagnostic medians, no release verdict' >> "$GITHUB_STEP_SUMMARY"
+          while read -r row; do
+            echo "::notice::$row"
+            echo "- `$row`" >> "$GITHUB_STEP_SUMMARY"
+          done < "$work/timing.jsonl"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: scheduled-http3-timings-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dispatch
+          retention-days: 7

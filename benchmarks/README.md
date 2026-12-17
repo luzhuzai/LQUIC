@@ -101,3 +101,21 @@ sh benchmarks/local_matrix.sh /tmp/lquic-local mix memory latency cpu1 cpu3 cpu4
 ```
 
 可只传需要的组。每个场景单独落盘，独立编译，保留源码散列。每组按 10 对、每次 10 秒预热和 60 秒正式测量执行。混合负载与多连接各两个场景，64 KiB 同载三个场景，每档 CPU 并行度各四个场景。单场景约 24 分钟。latency 沿用开发机的临时参考值 1,600 请求/秒。其他平台应先做容量曲线。比较程序出错时立即退出，单纯指标未达标则继续独立场景，最终返回非零。供电切换及外部负载异常保留供审核，不自动剔除样本。
+
+## 诊断同载延迟
+
+在同一台机器上串行测量四种客户端与服务端组合。下面的短测试只用于定位瓶颈，不计入发布验收。
+
+```sh
+work=$(mktemp -d)
+for client in L Q; do
+  python3 -B benchmarks/compare.py "$work/$client" --cases rpc --split --rate 9000 --procs 2 --rounds 3 --warm-seconds 3 --seconds 10 --fixed-client "$client" --samples
+done
+python3 -B benchmarks/dispatch.py "$work/L" "$work/Q"
+```
+
+`endpoints` 的第一位是客户端，第二位是服务端。L 代表 LQUIC，Q 代表 quic-go。各字段为每轮统计值的中位数。时间单位是微秒。
+
+- `dispatch` 从计划开始时间计至工作协程开始请求，`exchange` 从请求开始计至完成，`total` 包含两段时间。三个分布的同一百分位可能对应不同请求，不能直接相加。
+- `tail_wait_pct` 只取总耗时达到当轮 P99 的请求，计算这些请求的调度等待总和占其总耗时之和的百分比。
+- `late_slot_pct` 表示调度等待达到或超过一个请求间隔的比例。启动滞后可能与定时器、调度或仍在处理的前序请求有关。

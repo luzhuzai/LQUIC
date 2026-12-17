@@ -87,6 +87,12 @@ def summarize(rows, seed):
               f"{median:6.3f} [{low:.3f}, {high:.3f}]")
 
 
+def endpoint_pair(side, fixed_client, fixed_server):
+    """The standalone benchmarks use L and Q for homogeneous endpoints."""
+    client, server = fixed_client or side, fixed_server or side
+    return client if client == server else client + server
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("output", type=Path)
@@ -188,9 +194,7 @@ def main():
                     if args.samples and binary != "bulk":
                         env["SAMPLES"] = str(out/f"{i}-{case}-{side}.bin")
                     with tempfile.TemporaryFile() as stream:
-                        implementation = side
-                        if args.fixed_client or args.fixed_server:
-                            implementation = (args.fixed_client or side) + (args.fixed_server or side)
+                        implementation = endpoint_pair(side, args.fixed_client, args.fixed_server)
                         power_start = power_state()
                         load_start = os.getloadavg()
                         wall_start = time.time_ns()
