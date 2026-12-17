@@ -1,7 +1,7 @@
 name: Go API compatibility
 on:
   push:
-    branches: ['main', 'codex/production-readiness', 'codex/verify-v*']
+    branches: ['main', 'codex/production-readiness', 'codex/verify-v*', 'release/v*']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -39,29 +39,16 @@ jobs:
           go -C tools/apicheck mod verify
           go -C tools/apicheck test -mod=readonly ./...
           go -C tools/apicheck vet -mod=readonly ./...
-      - name: Compare the release baseline and the pull request base
+          bash tools/apicheck/baselines_test.sh
+      - name: Compare release and change baselines
         env:
           BASE: ${{ inputs.baseline }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          if [[ -z "$BASE" ]]; then
-            BASE=$(git tag --merged HEAD --sort=-version:refname | grep -E '^v1\.[0-9]+\.[0-9]+$' | sed -n '1p' || true)
-            if [[ -z "$BASE" ]]; then
-              # A preview used a local-only module. Use the canonical Go
-              # module baseline until the stable line has its first release.
-              if git rev-parse --verify -q refs/tags/v0.1.0 >/dev/null; then
-                BASE=refs/tags/v0.1.0
-              else
-                BASE=$(git merge-base HEAD origin/codex/verify-v0.1.0)
-              fi
-            fi
-          fi
-          check() {
-            local sha
-            sha=$(git rev-parse --verify --end-of-options "$1^{commit}")
+          baselines=$(bash tools/apicheck/baselines.sh)
+          while read -r sha; do
             echo "Comparing $sha with $GITHUB_SHA"
             go -C tools/apicheck run -mod=readonly . "$sha" "$GITHUB_SHA"
-          }
-          check "$BASE"
-          if [[ -n "$PR_BASE" ]]; then check "$PR_BASE"; fi
+          done <<< "$baselines"
