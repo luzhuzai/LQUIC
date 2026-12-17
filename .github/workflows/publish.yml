@@ -1,0 +1,38 @@
+name: Publish verified release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Verify release branch, tag and successful checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          api="repos/$GITHUB_REPOSITORY"
+          head=$(gh api "$api/git/ref/heads/release/$TAG" --jq .object.sha)
+          test "$head" = "$GITHUB_SHA"
+          test "$(gh api "$api/commits/$TAG" --jq .sha)" = "$head"
+          check_run() {
+            gh api "$api/actions/workflows/$1/runs?head_sha=$head&branch=codex%2Fverify-$TAG&event=push" \
+              --jq '.workflow_runs[0].conclusion' | grep -qx success
+          }
+          check_run native.yml
+          # The preview is backed by same-source local measurements. Later
+          # versions must also pass the complete candidate performance matrix.
+          if [[ "$TAG" != v0.0.1 ]]; then
+            check_run performance.yml
+          fi
+          gh api "$api/contents/releases/$TAG.md?ref=$head" --jq .content | base64 --decode > notes.md
+          test -s notes.md
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "LQUIC $TAG" --notes-file notes.md

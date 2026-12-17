@@ -98,3 +98,22 @@ jobs:
           go-version: '1.27.x'
       - name: Run XQUIC interop with native LQUIC endpoints
         run: bash scripts/test-xquic.sh
+
+  comparison:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: benchmarks
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: benchmarks/go.sum
+      - run: go mod verify
+      - run: go test -mod=readonly -count=1 -v ./...
+      - run: go vet -mod=readonly ./...
+      - run: python3 -B -m unittest test_compare
