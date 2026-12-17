@@ -15,7 +15,7 @@ func (s *Stream) ResetAt(finalSize, code, reliable uint64) error {
 	if !s.canRead {
 		return ErrStreamClosed
 	}
-	if reliable > finalSize || s.finalSize != nil && *s.finalSize != finalSize || finalSize < s.readOffset {
+	if reliable > finalSize || s.hasFinalSize && s.finalSize != finalSize || finalSize < s.readOffset {
 		return ErrFinalSize
 	}
 	oldLimit := finalSize
@@ -29,7 +29,8 @@ func (s *Stream) ResetAt(finalSize, code, reliable uint64) error {
 	if err := s.manager.receiver.OnFinalSize(s.id, finalSize); err != nil {
 		return err
 	}
-	s.finalSize, s.resetCode, s.reliableSize = &finalSize, &code, reliable
+	s.finalSize, s.hasFinalSize = finalSize, true
+	s.resetCode, s.reliableSize = &code, reliable
 	if reliable <= s.readOffset {
 		s.discardBufferedLocked()
 	} else if removed := s.buffer.truncate(reliable, oldLimit); removed > 0 {
@@ -50,7 +51,7 @@ func (s *Stream) recordConsumedLocked() (uint64, uint64) {
 		count = s.manager.receiver.StreamUsed(s.id)
 	} else if s.resetCode != nil {
 		// The discarded suffix no longer competes for receive capacity.
-		count = *s.finalSize - (s.reliableSize - min(s.reliableSize, s.readOffset))
+		count = s.finalSize - (s.reliableSize - min(s.reliableSize, s.readOffset))
 	}
 	return s.manager.receiver.Consume(s.id, count)
 }
@@ -58,10 +59,10 @@ func (s *Stream) recordConsumedLocked() (uint64, uint64) {
 func (s *Stream) ReceiveFinalSize() (uint64, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.finalSize == nil {
+	if !s.hasFinalSize {
 		return 0, false
 	}
-	return *s.finalSize, true
+	return s.finalSize, true
 }
 
 func (m *Manager) Consumed() uint64              { return m.receiver.Consumed() }

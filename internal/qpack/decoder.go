@@ -192,8 +192,14 @@ func (d *Decoder) Decode(streamID uint64, block []byte, canceled <-chan struct{}
 // within this frame. No decoder lock is held while reading the transport.
 type fieldReader struct {
 	io.LimitedReader
-	one [1]byte
+	one    [1]byte
+	fields *bufio.Reader
+	abort  chan struct{}
 }
+
+// A reader is owned exclusively by a single DecodeFrom invocation. Reuse
+// its scratch storage only after all references in the active map are gone.
+var fieldReaders = sync.Pool{New: func() any { return new(fieldReader) }}
 
 func (r *fieldReader) ReadByte() (byte, error) {
 	_, err := io.ReadFull(&r.LimitedReader, r.one[:])
@@ -218,7 +224,15 @@ func (d *Decoder) DecodeFrom(streamID uint64, src io.Reader, length uint64, canc
 	if length > 4*d.fieldLimit+20 {
 		return nil, ErrFieldSectionSize
 	}
-	r := fieldReader{LimitedReader: io.LimitedReader{R: src, N: int64(length)}}
+	r := fieldReaders.Get().(*fieldReader)
+	r.R, r.N = src, int64(length)
+	defer func() {
+		r.R = nil
+		if r.fields != nil {
+			r.fields.Reset(nil)
+		}
+		fieldReaders.Put(r)
+	}()
 	defer func() {
 		if err == io.EOF || err == io.ErrUnexpectedEOF {
 			if r.N > 0 {
@@ -235,7 +249,7 @@ func (d *Decoder) DecodeFrom(streamID uint64, src io.Reader, length uint64, canc
 	if err != nil {
 		return nil, err
 	}
-	encoded, err := readInt(&r, b, 8)
+	encoded, err := readInt(r, b, 8)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +257,7 @@ func (d *Decoder) DecodeFrom(streamID uint64, src io.Reader, length uint64, canc
 	if err != nil {
 		return nil, err
 	}
-	delta, err := readInt(&r, b, 7)
+	delta, err := readInt(r, b, 7)
 	if err != nil {
 		return nil, err
 	}
@@ -274,10 +288,18 @@ func (d *Decoder) DecodeFrom(streamID uint64, src io.Reader, length uint64, canc
 			d.mu.Unlock()
 			return nil, errors.New("qpack: concurrent sections on one stream")
 		}
-		abort = make(chan struct{})
+		if r.abort == nil {
+			r.abort = make(chan struct{})
+		}
+		abort = r.abort
 		d.active[streamID] = abort
 		defer func() {
 			d.mu.Lock()
+			// Cancel closes the channel and clears this entry. Never reuse
+			// a closed signal, even on a different stream or connection.
+			if d.active[streamID] == nil {
+				r.abort = nil
+			}
 			delete(d.active, streamID)
 			d.mu.Unlock()
 		}()
@@ -290,7 +312,19 @@ func (d *Decoder) DecodeFrom(streamID uint64, src io.Reader, length uint64, canc
 		}
 	}
 	d.mu.Unlock()
-	fields, err := d.decodeFields(&r.LimitedReader, base, required)
+	// Do not prefetch beyond the prefix until the table is ready. Preserve
+	// the existing buffer sizes for larger field sections.
+	var reader *bufio.Reader
+	if r.N <= 256 {
+		if r.fields == nil {
+			r.fields = bufio.NewReaderSize(nil, 256)
+		}
+		reader = r.fields
+		reader.Reset(&r.LimitedReader)
+	} else {
+		reader = bufio.NewReaderSize(&r.LimitedReader, int(min(r.N, 4096)))
+	}
+	fields, err := d.decodeFields(reader, &r.LimitedReader, base, required)
 	if err != nil {
 		return nil, err
 	}
@@ -379,8 +413,7 @@ func requiredInserts(encoded, inserted, maxEntries uint64) (uint64, error) {
 	return required, nil
 }
 
-func (d *Decoder) decodeFields(src *io.LimitedReader, base, required uint64) ([]HeaderField, error) {
-	r := bufio.NewReaderSize(src, int(min(src.N, 4096)))
+func (d *Decoder) decodeFields(r *bufio.Reader, src *io.LimitedReader, base, required uint64) ([]HeaderField, error) {
 	fields := make([]HeaderField, 0, min(8, src.N))
 	var size, highest uint64
 	for src.N > 0 || r.Buffered() > 0 {

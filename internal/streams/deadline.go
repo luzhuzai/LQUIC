@@ -35,11 +35,12 @@ func (s *Stream) SetDeadlines(read, write *time.Time) {
 	if read != nil && d.read != *read {
 		d.read = *read
 		// A read can be blocked before its first deadline is installed.
-		// Wake every reader on the old channel and preserve notification
-		// of any data that arrived between Read and ReadWait.
-		close(s.readable)
-		s.readable = make(chan struct{}, 1)
-		s.signalReadable()
+		// Wake all current readers. The next wait checks for buffered
+		// data when it installs the new notification channel.
+		if s.readable != nil {
+			close(s.readable)
+			s.readable = nil
+		}
 	}
 	if write != nil && d.write != *write {
 		d.write = *write
@@ -55,9 +56,9 @@ func (s *Stream) ReadWait() (<-chan struct{}, time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.deadlines == nil {
-		return s.readable, time.Time{}
+		return s.readableLocked(), time.Time{}
 	}
-	return s.readable, s.deadlines.read
+	return s.readableLocked(), s.deadlines.read
 }
 
 // WriteWait only wakes writers on this stream when their deadline changes.

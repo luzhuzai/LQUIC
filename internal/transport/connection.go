@@ -945,11 +945,9 @@ func (c *Connection) handleFrameLocked(level tlsquic.EncryptionLevel, space int,
 		}
 		// Receiving bytes does not return credit until the application
 		// consumes them. A canceled read discards incoming bytes immediately.
-		select {
-		case <-st.ReadDone():
+		if st.ReadEnded() {
 			c.extendReceiveCreditLocked(st)
 			c.maybeReapStreamLocked(x.StreamID, st)
-		default:
 		}
 		if level == tlsquic.LevelEarly {
 			c.acceptedEarly = true
@@ -2336,9 +2334,7 @@ func (c *Connection) updateCreditLocked(st *streams.Stream, reading bool) bool {
 		c.streamManager.ExtendReceiveLimits(next, 0)
 		c.pending = append(c.pending, queuedFrame{level: tlsquic.LevelApplication, frame: wire.MaxDataFrame{Maximum: next}})
 	}
-	select {
-	case <-st.ReadDone():
-	default:
+	if !st.ReadEnded() {
 		if _, final := st.ReceiveFinalSize(); !final {
 			id := st.ID()
 			limit = c.streamManager.ReceiveStreamLimit(id)

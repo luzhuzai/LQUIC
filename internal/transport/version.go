@@ -68,10 +68,12 @@ func (c *Connection) processVersionLocked(peer *VersionInformation) error {
 			// RFC 9368 section 8's special case for pre-extension v1 peers.
 			peer = &VersionInformation{Chosen: wire.Version1, Available: []wire.Version{wire.Version1}}
 		} else if c.cfg.Version == wire.Version2 && c.originalVersion == wire.Version2 &&
-			!c.cfg.AfterVersionNegotiation && len(c.cfg.Versions) == 1 && c.cfg.Versions[0] == wire.Version2 {
-			// RFC 9368 section 4 permits an absent parameter on a direct
-			// handshake. Limit this to explicitly pinned v2, where there
-			// is no alternative version. We still send our own parameter
+			!c.cfg.AfterVersionNegotiation &&
+			(c.cfg.Role == Server || len(c.cfg.Versions) == 1 && c.cfg.Versions[0] == wire.Version2) {
+			// RFC 9368 section 4 permits a server to complete the handshake
+			// without the client's parameter. Keep the original version
+			// because the peer offered no alternatives. Clients still
+			// require pinned v2 here. We always send our own parameter
 			// (RFC 9369 section 4) and validate every received one.
 			return nil
 		} else {

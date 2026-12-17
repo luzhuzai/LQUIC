@@ -231,8 +231,8 @@ func (s *Server) serveConn(conn *transport.Connection) {
 }
 
 func (s *Server) serveIncomingStream(stream *transport.Stream, wt *wtConn, peer *peerControlState) {
-	stop := s.headerDeadline(stream)
-	defer stop()
+	deadline := s.headerDeadline(stream)
+	defer deadline.stop()
 	// A WebTransport data stream is part of an admitted session, even
 	// during graceful shutdown. Other streams consume a request slot.
 	if wt == nil {
@@ -244,7 +244,7 @@ func (s *Server) serveIncomingStream(stream *transport.Stream, wt *wtConn, peer 
 	}
 	typ, err := readVarint(stream)
 	if err != nil {
-		if !stop() {
+		if !deadline.stop() {
 			_ = peer.decoder.Cancel(stream.ID())
 		} else if errors.Is(err, io.ErrUnexpectedEOF) {
 			peer.frameError(err)
@@ -255,7 +255,7 @@ func (s *Server) serveIncomingStream(stream *transport.Stream, wt *wtConn, peer 
 	}
 	if typ == wtBidiStreamType && wt != nil && peer.supportsWebTransport() {
 		sessionID, e := readVarint(stream)
-		if !stop() {
+		if !deadline.stop() {
 			return
 		}
 		if e != nil {
@@ -275,7 +275,7 @@ func (s *Server) serveIncomingStream(stream *transport.Stream, wt *wtConn, peer 
 		defer s.endRequest()
 	}
 	fields, err := peer.readHeaders(stream, &typ)
-	if !stop() {
+	if !deadline.stop() {
 		_ = peer.decoder.Cancel(stream.ID())
 		return
 	}
@@ -566,17 +566,30 @@ func (w *responseRecorder) Write(p []byte) (int, error) {
 }
 
 func (p *peerControlState) writeRequest(w *transport.Stream, req *http.Request) error {
-	if ConnectProtocol(req) != "" && p.getSetting(settingEnableConnectProtocol) != 1 {
-		return errors.New("http3: peer did not advertise extended CONNECT")
-	}
-	fields, err := requestFields(req)
+	block, err := p.encodeRequest(w, req)
 	if err != nil {
 		return err
 	}
-	return p.writeFields(w, fields)
+	return writeFrame(w, frameHeaders, block)
+}
+
+func (p *peerControlState) encodeRequest(w *transport.Stream, req *http.Request) ([]byte, error) {
+	if ConnectProtocol(req) != "" && p.getSetting(settingEnableConnectProtocol) != 1 {
+		return nil, errors.New("http3: peer did not advertise extended CONNECT")
+	}
+	var scratch [12]qpack.HeaderField
+	fields, err := requestFieldsInto(req, scratch[:0])
+	if err != nil {
+		return nil, err
+	}
+	return p.encodeFields(w, fields)
 }
 
 func requestFields(req *http.Request) ([]qpack.HeaderField, error) {
+	return requestFieldsInto(req, nil)
+}
+
+func requestFieldsInto(req *http.Request, fields []qpack.HeaderField) ([]qpack.HeaderField, error) {
 	protocol := ConnectProtocol(req)
 	if err := checkCapsuleHeaders(req, req.Header, 0); err != nil {
 		return nil, err
@@ -613,7 +626,10 @@ func requestFields(req *http.Request) ([]qpack.HeaderField, error) {
 	if method == http.MethodTrace && hasBody {
 		return nil, errors.New("http3: TRACE cannot carry content")
 	}
-	fields := make([]qpack.HeaderField, 4, 5+len(req.Header))
+	if cap(fields) < 5+len(req.Header) {
+		fields = make([]qpack.HeaderField, 0, 5+len(req.Header))
+	}
+	fields = fields[:4]
 	fields[0] = qpack.HeaderField{Name: ":method", Value: method}
 	fields[1] = qpack.HeaderField{Name: ":scheme", Value: "https"}
 	fields[2] = qpack.HeaderField{Name: ":authority", Value: authority}
@@ -694,18 +710,40 @@ func (p *peerControlState) writeResponseHeaders(w *transport.Stream, header http
 }
 
 func (p *peerControlState) writeMarkedResponse(w *transport.Stream, header http.Header, status int, names neverIndexSet) error {
-	fields, err := responseFields(header, status)
+	block, err := p.encodeResponse(w, header, status, names)
 	if err != nil {
 		return err
 	}
-	names.apply(fields)
-	return p.writeFields(w, fields)
+	return writeFrame(w, frameHeaders, block)
+}
+
+// Store the first value of each header in one allocation. Cap each slice
+// at one so appends by an application cannot overwrite a neighboring header.
+type headerValues []string
+
+func (v *headerValues) add(h http.Header, name, value string, remaining int) {
+	key := http.CanonicalHeaderKey(name)
+	if values := h[key]; values != nil {
+		h[key] = append(values, value)
+		return
+	}
+	if len(*v) == 0 {
+		*v = make([]string, remaining)
+	}
+	(*v)[0] = value
+	h[key] = (*v)[:1:1]
+	*v = (*v)[1:]
 }
 
 func decodeRequest(fields []qpack.HeaderField) (*http.Request, error) {
-	values := make(map[string][]string)
-	regularSeen := false
-	for _, f := range fields {
+	// A request has at most five distinct pseudo-fields, each single-valued.
+	// Regular fields go directly into the request's canonical header map.
+	pseudo := make(map[string]string)
+	header := make(http.Header)
+	var values headerValues
+	var host string
+	var hostSeen, regularSeen bool
+	for i, f := range fields {
 		if !validValue(f.Value) {
 			return nil, errors.New("http3: invalid request field value")
 		}
@@ -713,45 +751,64 @@ func decodeRequest(fields []qpack.HeaderField) (*http.Request, error) {
 			if regularSeen {
 				return nil, errors.New("http3: pseudo-header after regular header")
 			}
-			if _, exists := values[f.Name]; exists {
+			switch f.Name {
+			case ":method", ":scheme", ":authority", ":path", ":protocol":
+			default:
+				return nil, errors.New("http3: unknown request pseudo-header")
+			}
+			if _, exists := pseudo[f.Name]; exists {
 				return nil, fmt.Errorf("http3: duplicate pseudo-header %q", f.Name)
 			}
-		} else {
-			regularSeen = true
-			if isForbiddenHeader(f.Name) && !(f.Name == "te" && isTrailersTE(f.Value)) {
-				return nil, fmt.Errorf("http3: forbidden connection-specific header %q", f.Name)
-			}
-			if !validFieldName(f.Name) {
-				return nil, fmt.Errorf("http3: invalid header field %q", f.Name)
-			}
+			pseudo[f.Name] = f.Value
+			continue
 		}
-		values[f.Name] = append(values[f.Name], f.Value)
+		regularSeen = true
+		if isForbiddenHeader(f.Name) && !(f.Name == "te" && isTrailersTE(f.Value)) {
+			return nil, fmt.Errorf("http3: forbidden connection-specific header %q", f.Name)
+		}
+		if !validFieldName(f.Name) {
+			return nil, fmt.Errorf("http3: invalid header field %q", f.Name)
+		}
+		if f.Name == "host" {
+			if hostSeen {
+				return nil, errors.New("http3: multiple Host headers")
+			}
+			host, hostSeen = f.Value, true
+			continue
+		}
+		values.add(header, f.Name, f.Value, len(fields)-i)
 	}
-	method, scheme, authority, path := first(values, ":method"), first(values, ":scheme"), first(values, ":authority"), first(values, ":path")
-	if _, present := values[":authority"]; !present {
+	method, scheme, path := pseudo[":method"], pseudo[":scheme"], pseudo[":path"]
+	authority, present := pseudo[":authority"]
+	if !present {
 		if method == http.MethodConnect {
 			return nil, errors.New("http3: CONNECT requires :authority")
 		}
-		authority = first(values, "host")
+		authority = host
 	}
-	if cookies := values["cookie"]; len(cookies) > 1 {
-		values["cookie"] = []string{strings.Join(cookies, "; ")}
+	if hostSeen && host != authority {
+		return nil, errors.New("http3: Host header does not match :authority")
+	}
+	if cookies := header["Cookie"]; len(cookies) > 1 {
+		header.Set("Cookie", strings.Join(cookies, "; "))
 	}
 	if !httpguts.ValidHeaderFieldName(method) || !validAuthority(authority) {
 		return nil, errors.New("http3: malformed method or authority")
 	}
-	protocol := first(values, ":protocol")
-	_, extended := values[":protocol"]
+	protocol, extended := pseudo[":protocol"]
 	if extended && (method != http.MethodConnect || !httpguts.ValidHeaderFieldName(protocol)) {
 		return nil, errors.New("http3: invalid :protocol")
 	}
 	var err error
-	u := new(url.URL)
+	var u *url.URL
 	if method == http.MethodConnect && !extended {
-		if values[":scheme"] != nil || values[":path"] != nil || !validConnectAuthority(authority) {
+		_, hasScheme := pseudo[":scheme"]
+		_, hasPath := pseudo[":path"]
+		if hasScheme || hasPath || !validConnectAuthority(authority) {
 			return nil, errors.New("http3: invalid standard CONNECT target")
 		}
 		path = authority
+		u = new(url.URL)
 	} else {
 		if !strings.EqualFold(scheme, "https") || len(scheme) != len("https") || !validPath(method, path) {
 			return nil, errors.New("http3: malformed scheme or path")
@@ -762,26 +819,12 @@ func decodeRequest(fields []qpack.HeaderField) (*http.Request, error) {
 			return nil, err
 		}
 	}
-	for name := range values {
-		if strings.HasPrefix(name, ":") && name != ":method" && name != ":scheme" && name != ":authority" && name != ":path" && name != ":protocol" {
-			return nil, errors.New("http3: unknown request pseudo-header")
-		}
-	}
-	req := &http.Request{Method: method, URL: &url.URL{Scheme: scheme, Host: authority, Path: u.Path, RawPath: u.RawPath, RawQuery: u.RawQuery, ForceQuery: u.ForceQuery}, Host: authority, Header: make(http.Header), Body: http.NoBody, RequestURI: path, Proto: "HTTP/3.0", ProtoMajor: 3}
-	for name, vals := range values {
-		if !strings.HasPrefix(name, ":") && name != "host" {
-			for _, v := range vals {
-				req.Header.Add(http.CanonicalHeaderKey(name), v)
-			}
-		}
-	}
+	u.Scheme, u.Host = scheme, authority
+	req := &http.Request{Method: method, URL: u, Host: authority, Header: header, Body: http.NoBody, RequestURI: path, Proto: "HTTP/3.0", ProtoMajor: 3}
 	if protocol != "" {
 		req = req.WithContext(context.WithValue(req.Context(), connectProtocolKey{}, protocol))
 	}
-	if hostValues := values["host"]; len(hostValues) > 1 || (len(hostValues) == 1 && hostValues[0] != authority) {
-		return nil, errors.New("http3: Host header does not match :authority")
-	}
-	if method == http.MethodConnect && (values["trailer"] != nil || values["content-length"] != nil) {
+	if method == http.MethodConnect && (header["Trailer"] != nil || header["Content-Length"] != nil) {
 		return nil, errors.New("http3: CONNECT body metadata is forbidden")
 	}
 	if err = checkCapsuleHeaders(req, req.Header, 0); err != nil {
@@ -810,9 +853,11 @@ func decodeRequest(fields []qpack.HeaderField) (*http.Request, error) {
 func decodeResponse(req *http.Request, fields []qpack.HeaderField) (*http.Response, error) {
 	var err error
 	status := 0
+	var statusText string
 	header := make(http.Header)
+	var values headerValues
 	regularSeen := false
-	for _, f := range fields {
+	for i, f := range fields {
 		if !validValue(f.Value) {
 			return nil, errors.New("http3: invalid response field value")
 		}
@@ -820,6 +865,7 @@ func decodeResponse(req *http.Request, fields []qpack.HeaderField) (*http.Respon
 			if regularSeen || f.Name != ":status" || status != 0 || len(f.Value) != 3 || strings.Trim(f.Value, "0123456789") != "" {
 				return nil, errors.New("http3: invalid or duplicate response pseudo-header")
 			}
+			statusText = f.Value
 			status, err = strconv.Atoi(f.Value)
 			if err != nil || !validStatus(status) {
 				return nil, errors.New("http3: invalid :status")
@@ -829,13 +875,12 @@ func decodeResponse(req *http.Request, fields []qpack.HeaderField) (*http.Respon
 			if isForbiddenHeader(f.Name) || !validFieldName(f.Name) {
 				return nil, fmt.Errorf("http3: invalid or forbidden response header %q", f.Name)
 			}
-			header.Add(http.CanonicalHeaderKey(f.Name), f.Value)
+			values.add(header, f.Name, f.Value, len(fields)-i)
 		}
 	}
 	if status == 0 {
 		return nil, errors.New("http3: missing or invalid :status")
 	}
-	statusText := strconv.Itoa(status)
 	if phrase := http.StatusText(status); phrase != "" {
 		statusText += " " + phrase
 	}
@@ -890,13 +935,6 @@ func validFieldName(name string) bool {
 		return false
 	}
 	return true
-}
-
-func first(values map[string][]string, name string) string {
-	if len(values[name]) == 0 {
-		return ""
-	}
-	return values[name][0]
 }
 
 type earlyDataContextKey struct{}
