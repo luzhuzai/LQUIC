@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/luzhuzai/LQUIC/internal/qpack"
@@ -75,6 +76,20 @@ func responseSnapshot(h http.Header) http.Header {
 	return snapshot
 }
 
+// The encoder consumes the header synchronously. A private copy is needed
+// only when normalizing names, stripping fields or collapsing duplicate lengths.
+func canEncodeDirectly(h http.Header) bool {
+	if len(h["Content-Length"]) > 1 || len(h["Trailer"]) > 0 {
+		return false
+	}
+	for name := range h {
+		if strings.HasPrefix(name, http.TrailerPrefix) || http.CanonicalHeaderKey(name) != name {
+			return false
+		}
+	}
+	return true
+}
+
 func stripTrailers(h http.Header) {
 	trailers, _ := declaredTrailers(h)
 	for name := range trailers {
@@ -118,7 +133,10 @@ func (w *responseWriter) writeHeader(status int, first []byte) {
 		w.err = errors.New("http3: invalid response status")
 		return
 	}
-	h := responseSnapshot(w.header)
+	h := w.header
+	if !trailersAllowed(status) || isTunnel(w.req, status) || !canEncodeDirectly(h) {
+		h = responseSnapshot(h)
+	}
 	if w.err = checkCapsuleHeaders(w.req, h, status); w.err != nil {
 		return
 	}
@@ -130,12 +148,14 @@ func (w *responseWriter) writeHeader(status int, first []byte) {
 	}
 	if status >= 200 {
 		w.status = status
-		w.trailers, w.err = declaredTrailers(h)
-		if w.err != nil {
-			return
-		}
-		for name := range w.trailers {
-			h.Del(name)
+		if len(h["Trailer"]) > 0 {
+			w.trailers, w.err = declaredTrailers(h)
+			if w.err != nil {
+				return
+			}
+			for name := range w.trailers {
+				h.Del(name)
+			}
 		}
 		w.expected, w.err = responseLength(h, status)
 		if w.err != nil {
@@ -143,13 +163,7 @@ func (w *responseWriter) writeHeader(status int, first []byte) {
 		}
 	}
 	if len(first) > 0 && len(first) <= 1024 && status == http.StatusOK && w.req.Method != http.MethodHead && w.req.Method != http.MethodConnect && (w.expected < 0 || int64(len(first)) <= w.expected) {
-		fields, err := responseFields(h, status)
-		if err != nil {
-			w.err = err
-			return
-		}
-		w.neverIndex.apply(fields)
-		block, err := w.peer.encodeFields(w.stream, fields)
+		block, err := w.peer.encodeResponse(w.stream, h, status, w.neverIndex)
 		if err != nil {
 			w.err = err
 			return
@@ -219,7 +233,13 @@ func (w *responseWriter) finish() error {
 	}
 	for name, values := range w.header {
 		if strings.HasPrefix(name, http.TrailerPrefix) {
+			if w.trailers == nil {
+				w.trailers = make(http.Header)
+			}
 			w.trailers[strings.TrimPrefix(name, http.TrailerPrefix)] = values
+			continue
+		}
+		if len(w.trailers) == 0 {
 			continue
 		}
 		key := http.CanonicalHeaderKey(name)
@@ -275,12 +295,42 @@ func (s *Server) runHandler(stream *transport.Stream, req *http.Request, peer *p
 	}
 }
 
-func responseFields(h http.Header, status int) ([]qpack.HeaderField, error) {
+type dateHeader struct {
+	second int64
+	value  string
+}
+
+var currentDate atomic.Pointer[dateHeader]
+
+// HTTP dates have one-second resolution. Check the wall clock on every
+// response so jumps in either direction do not serve a stale Date.
+func responseDate(now time.Time) string {
+	if cached := currentDate.Load(); cached != nil && cached.second == now.Unix() {
+		return cached.value
+	}
+	value := now.UTC().Format(http.TimeFormat)
+	currentDate.Store(&dateHeader{now.Unix(), value})
+	return value
+}
+
+func (p *peerControlState) encodeResponse(stream *transport.Stream, h http.Header, status int, names neverIndexSet) ([]byte, error) {
+	var scratch [12]qpack.HeaderField
+	fields, err := responseFields(h, status, scratch[:0])
+	if err != nil {
+		return nil, err
+	}
+	names.apply(fields)
+	return p.encodeFields(stream, fields)
+}
+
+func responseFields(h http.Header, status int, fields []qpack.HeaderField) ([]qpack.HeaderField, error) {
 	if !validStatus(status) {
 		return nil, errors.New("http3: invalid response status")
 	}
-	fields := make([]qpack.HeaderField, 1, len(h)+2)
-	fields[0] = qpack.HeaderField{Name: ":status", Value: strconv.Itoa(status)}
+	if cap(fields) < len(h)+2 {
+		fields = make([]qpack.HeaderField, 0, len(h)+2)
+	}
+	fields = append(fields, qpack.HeaderField{Name: ":status", Value: strconv.Itoa(status)})
 	hasDate := false
 	for name, values := range h {
 		lower := strings.ToLower(name)
@@ -296,7 +346,7 @@ func responseFields(h http.Header, status int) ([]qpack.HeaderField, error) {
 		}
 	}
 	if status >= 200 && !hasDate {
-		fields = append(fields, qpack.HeaderField{Name: "date", Value: time.Now().UTC().Format(http.TimeFormat)})
+		fields = append(fields, qpack.HeaderField{Name: "date", Value: responseDate(time.Now())})
 	}
 	return fields, nil
 }

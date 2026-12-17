@@ -167,11 +167,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	if err == nil {
 		if async {
-			fields, e := requestFields(req)
-			err = e
-			if e == nil {
-				headers, err = peer.encodeFields(stream, fields)
-			}
+			headers, err = peer.encodeRequest(stream, req)
 		} else {
 			err = peer.writeRequest(stream, req)
 		}

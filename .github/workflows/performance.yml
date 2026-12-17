@@ -45,11 +45,11 @@ jobs:
           python3 -B benchmarks/compare.py "$RUNNER_TEMP/results" \
             --cases "$CASE" --rate "$RATE" --split --procs 2 \
             --rounds 10 --warm-seconds 10 --seconds 60 --histograms | tee "$RUNNER_TEMP/report.txt"
+          echo "::notice::$(grep -E 'req/s|p50|p99' "$RUNNER_TEMP/report.txt" | tail -n 3 | tr '\n' ' ')"
           python3 -B benchmarks/check.py "$RUNNER_TEMP/results" 2>&1 | tee "$RUNNER_TEMP/check.txt" | tee -a "$RUNNER_TEMP/report.txt" || {
             echo "::error::$(tail -n 5 "$RUNNER_TEMP/check.txt" | tr '\n' ' ')"
             exit 1
           }
-          echo "::notice::$(grep -E 'req/s|p50|p99' "$RUNNER_TEMP/report.txt" | tail -n 3 | tr '\n' ' ')"
           cat "$RUNNER_TEMP/report.txt" >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve the results including failures
         if: always()

@@ -13,9 +13,9 @@ func (s *Stream) ObserveReceive(observer func(highest uint64, final bool)) {
 
 func (s *Stream) notifyReceiveLocked() {
 	if s.receiveObserver != nil {
-		if s.finalSize != nil {
+		if s.hasFinalSize {
 			// A completed stream can already be reaped from the manager.
-			s.receiveObserver(*s.finalSize, true)
+			s.receiveObserver(s.finalSize, true)
 			s.receiveObserver = nil
 		} else {
 			s.receiveObserver(s.manager.receiver.StreamUsed(s.id), false)

@@ -14,26 +14,40 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
-// A header deadline must also interrupt a QPACK wait. Stop the timer before
-// dispatch so that it can never cancel a healthy long-running response.
-func (s *Server) headerDeadline(st *transport.Stream) func() bool {
+// A header deadline must also interrupt a QPACK wait. The caller stops it
+// before dispatch and again on return. Only the admitting goroutine touches
+// timer, and a fired callback always completes before stop returns false.
+type headerTimer struct {
+	timer *time.Timer
+	done  sync.WaitGroup
+}
+
+func (s *Server) headerDeadline(st *transport.Stream) *headerTimer {
 	d := defaultTimeout(s.ReadHeaderTimeout)
 	if d < 0 {
-		return func() bool { return true }
+		return nil
 	}
-	expired := make(chan struct{})
-	timer := time.AfterFunc(d, func() {
-		defer close(expired)
+	t := new(headerTimer)
+	t.done.Add(1)
+	t.timer = time.AfterFunc(d, func() {
+		defer t.done.Done()
 		_ = st.CancelWrite(errRequestIncomplete)
 		_ = st.CancelRead(errRequestIncomplete)
 	})
-	return sync.OnceValue(func() bool {
-		if timer.Stop() {
-			return true
-		}
-		<-expired
-		return false
-	})
+	return t
+}
+
+func (t *headerTimer) stop() bool {
+	if t == nil || t.timer == nil {
+		return true
+	}
+	if t.timer.Stop() {
+		t.timer = nil
+		t.done.Done()
+		return true
+	}
+	t.done.Wait()
+	return false
 }
 
 func (s *Server) validate() error {
@@ -93,7 +107,10 @@ func (p *peerControlState) setRequestMetadata(r *http.Request, st *transport.Str
 	if path.Remote.IsValid() {
 		r.RemoteAddr = path.Remote.String()
 	}
-	ctx := context.WithValue(r.Context(), earlyDataContextKey{}, st.WasEarlyData())
+	ctx := r.Context()
+	if st.WasEarlyData() {
+		ctx = context.WithValue(ctx, earlyDataContextKey{}, true)
+	}
 	if path.Local.IsValid() {
 		ctx = context.WithValue(ctx, http.LocalAddrContextKey, net.UDPAddrFromAddrPort(path.Local))
 	}

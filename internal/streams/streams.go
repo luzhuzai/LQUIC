@@ -68,7 +68,7 @@ func (m *Manager) Open(id uint64, canRead, canWrite bool) (*Stream, error) {
 	if _, ok := m.streams[id]; ok {
 		return nil, ErrStreamExists
 	}
-	s := &Stream{manager: m, id: id, canRead: canRead, canWrite: canWrite, readable: make(chan struct{}, 1), readDone: make(chan struct{})}
+	s := &Stream{manager: m, id: id, canRead: canRead, canWrite: canWrite}
 	if !canRead {
 		s.endReadLocked()
 	}
@@ -163,29 +163,31 @@ func (m *Manager) releaseBuffer(n uint64) {
 }
 
 type Stream struct {
-	callbacks               *abortCallback
-	deadlines               *streamDeadlines
-	earlyData               bool
-	mu                      sync.Mutex
-	manager                 *Manager
-	id                      uint64
-	canRead, canWrite       bool
-	buffer                  reassembly
-	readOffset              uint64
-	receivedUnique          uint64
-	receiveObserver         func(uint64, bool)
-	finalSize               *uint64
-	resetCode               *uint64
-	reliableSize            uint64
-	writeAborted            chan struct{}
-	delivery                sendDelivery
-	readable                chan struct{}
-	readDone                chan struct{}
-	readCanceled, readEnded bool
-	readAborted             chan struct{}
-	stopCode                *uint64
-	sendOffset              uint64
-	sendClosed              bool
+	mu                sync.Mutex
+	manager           *Manager
+	id                uint64
+	callbacks         *abortCallback
+	deadlines         *streamDeadlines
+	buffer            reassembly
+	readOffset        uint64
+	receivedUnique    uint64
+	receiveObserver   func(uint64, bool)
+	finalSize         uint64
+	resetCode         *uint64
+	reliableSize      uint64
+	writeAborted      chan struct{}
+	delivery          sendDelivery
+	readable          chan struct{}
+	readDone          chan struct{}
+	readAborted       chan struct{}
+	stopCode          *uint64
+	sendOffset        uint64
+	readEnded         atomic.Bool
+	earlyData         bool
+	canRead, canWrite bool
+	hasFinalSize      bool
+	readCanceled      bool
+	sendClosed        bool
 }
 
 func (s *Stream) ID() uint64 { return s.id }
@@ -203,10 +205,10 @@ func (s *Stream) Receive(offset uint64, data []byte, fin bool) error {
 	if !s.canRead {
 		return ErrStreamClosed
 	}
-	if s.finalSize != nil && end > *s.finalSize {
+	if s.hasFinalSize && end > s.finalSize {
 		return ErrFinalSize
 	}
-	if fin && s.finalSize != nil && *s.finalSize != end {
+	if fin && s.hasFinalSize && s.finalSize != end {
 		return ErrFinalSize
 	}
 	if fin && end < s.readOffset {
@@ -231,7 +233,7 @@ func (s *Stream) Receive(offset uint64, data []byte, fin bool) error {
 			if err := s.manager.receiver.OnFinalSize(s.id, end); err != nil {
 				return err
 			}
-			s.finalSize = &end
+			s.finalSize, s.hasFinalSize = end, true
 			return nil
 		}
 		return s.manager.receiver.OnData(s.id, offset, uint64(len(data)))
@@ -279,7 +281,7 @@ func (s *Stream) Receive(offset uint64, data []byte, fin bool) error {
 		}
 	}
 	s.notifyReceiveLocked()
-	if s.finalSize != nil && *s.finalSize == s.readOffset {
+	if s.hasFinalSize && s.finalSize == s.readOffset {
 		s.endReadLocked()
 	}
 	return nil
@@ -290,9 +292,23 @@ func (s *Stream) Receive(offset uint64, data []byte, fin bool) error {
 func (s *Stream) Readable() <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.readableLocked()
+}
+
+// A stream can be drained without waiting. The initial notification must
+// still cover data received between a would-block read and registration.
+func (s *Stream) readableLocked() chan struct{} {
+	if s.readable == nil {
+		s.readable = make(chan struct{}, 1)
+		s.signalReadable()
+	}
 	return s.readable
 }
+
 func (s *Stream) signalReadable() {
+	if s.readable == nil {
+		return
+	}
 	b := s.buffer[s.readOffset/blockSize]
 	if b != nil && b.has(int(s.readOffset%blockSize)) {
 		select {
@@ -330,7 +346,7 @@ func (s *Stream) ReadWithCredit(p []byte, connWindow, streamWindow uint64) (int,
 	}
 	n := s.buffer.read(s.readOffset, p)
 	if n == 0 {
-		if s.finalSize != nil && s.readOffset == *s.finalSize {
+		if s.hasFinalSize && s.readOffset == s.finalSize {
 			return 0, io.EOF, false
 		}
 		return 0, ErrWouldBlock, false
@@ -339,7 +355,7 @@ func (s *Stream) ReadWithCredit(p []byte, connWindow, streamWindow uint64) (int,
 	connLeft, streamLeft := s.recordConsumedLocked()
 	if s.resetCode != nil && s.readOffset >= s.reliableSize {
 		s.abortReadLocked()
-	} else if s.finalSize != nil && s.readOffset == *s.finalSize {
+	} else if s.hasFinalSize && s.readOffset == s.finalSize {
 		s.endReadLocked()
 	}
 	s.receivedUnique -= uint64(n)
@@ -347,13 +363,13 @@ func (s *Stream) ReadWithCredit(p []byte, connWindow, streamWindow uint64) (int,
 		s.signalReadable()
 	}
 	s.manager.releaseBuffer(uint64(n))
-	if s.receivedUnique == 0 && s.finalSize != nil {
-		if *s.finalSize <= 8*blockSize && len(s.buffer) == 0 && s.buffer != nil {
+	if s.receivedUnique == 0 && s.hasFinalSize {
+		if s.finalSize <= 8*blockSize && len(s.buffer) == 0 && s.buffer != nil {
 			smallReassemblies.Put(s.buffer)
 		}
 		s.buffer = nil
 	}
-	return n, nil, s.readEnded && (!s.canWrite || s.sendClosed && s.delivery.complete(s.sendOffset)) || connLeft <= connWindow/2 || (s.finalSize == nil && streamLeft <= streamWindow/2)
+	return n, nil, s.readEnded.Load() && (!s.canWrite || s.sendClosed && s.delivery.complete(s.sendOffset)) || connLeft <= connWindow/2 || (!s.hasFinalSize && streamLeft <= streamWindow/2)
 }
 
 // Reset is a peer reset with no reliable prefix.
@@ -395,7 +411,7 @@ func (s *Stream) StopSending(applicationCode uint64) error {
 func (s *Stream) Complete() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	readDone := !s.canRead || (s.finalSize != nil && (s.readCanceled || s.readOffset == *s.finalSize || (s.resetCode != nil && s.readOffset >= s.reliableSize)))
+	readDone := !s.canRead || (s.hasFinalSize && (s.readCanceled || s.readOffset == s.finalSize || (s.resetCode != nil && s.readOffset >= s.reliableSize)))
 	writeDone := !s.canWrite || s.sendClosed && s.delivery.complete(s.sendOffset)
 	return readDone && writeDone
 }
@@ -478,12 +494,29 @@ func checkedAdd(a, b uint64) (uint64, bool) {
 	return a + b, true
 }
 
+// ReadEnded lets the transport check for terminal reads without allocating
+// a notification channel or acquiring the stream lock for every frame.
+func (s *Stream) ReadEnded() bool { return s.readEnded.Load() }
+
 // ReadDone is closed as soon as no more bytes can be read.
-func (s *Stream) ReadDone() <-chan struct{} { return s.readDone }
+func (s *Stream) ReadDone() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.readDone == nil {
+		s.readDone = make(chan struct{})
+		if s.readEnded.Load() {
+			close(s.readDone)
+		}
+	}
+	return s.readDone
+}
+
 func (s *Stream) endReadLocked() {
-	if !s.readEnded {
-		close(s.readDone)
-		s.readEnded = true
+	if !s.readEnded.Load() {
+		s.readEnded.Store(true)
+		if s.readDone != nil {
+			close(s.readDone)
+		}
 	}
 }
 
@@ -492,10 +525,10 @@ func (s *Stream) endReadLocked() {
 func (s *Stream) CancelRead() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.readEnded {
+	if s.readEnded.Load() {
 		return false
 	}
-	needStop := s.finalSize == nil || s.receivedUnique < *s.finalSize-s.readOffset
+	needStop := !s.hasFinalSize || s.receivedUnique < s.finalSize-s.readOffset
 	s.readCanceled = true
 	s.recordConsumedLocked()
 	s.discardBufferedLocked()

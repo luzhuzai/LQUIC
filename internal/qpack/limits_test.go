@@ -214,6 +214,10 @@ func TestCancelWhileFieldLinesAreBeingRead(t *testing.T) {
 	if !bytes.Equal(output.Bytes(), vector("01 44")) {
 		t.Fatalf("late acknowledgment on canceled stream: %x", output.Bytes())
 	}
+	// A later decode may reuse the reader, never its closed cancellation signal.
+	if _, err := d.Decode(8, vector("0200 80"), nil); err != nil {
+		t.Fatalf("cancellation leaked into another stream: %v", err)
+	}
 }
 
 func FuzzFieldSection(f *testing.F) {
