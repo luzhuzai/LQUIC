@@ -5,11 +5,14 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	lquic "github.com/luzhuzai/LQUIC"
 	"github.com/luzhuzai/LQUIC/client"
+	"github.com/luzhuzai/LQUIC/metrics"
 	"github.com/luzhuzai/LQUIC/qlog"
 )
 
@@ -63,5 +66,38 @@ func TestSetupLogOmitsRemoteAddress(t *testing.T) {
 	defer cl.Close()
 	if cl.Connect() == nil || !strings.Contains(out.String(), `"stage":"resolve"`) || strings.Contains(out.String(), "private") {
 		t.Fatalf("unexpected log %s", out.String())
+	}
+}
+
+func TestEndpointPerformanceMetrics(t *testing.T) {
+	const payload = "private payload"
+	ctx, _, local, remote := newNativePair(t,
+		&lquic.QUICConfig{EnablePerformanceStats: true},
+		&lquic.QUICConfig{InitialMaxStreamDataUni: uint64(len(payload))},
+	)
+	st, err := local.OpenUniStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exhaust the stream credit with a single partial write.
+	if n, err := local.SendStream(st.ID(), []byte(payload+"!"), false); err != nil || n != len(payload) {
+		t.Fatalf("SendStream = %d, %v", n, err)
+	}
+	h := metrics.NewHandler(func(add func(lquic.ConnectionStats)) {
+		add(local.Stats())
+		add(remote.Stats())
+	})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := w.Body.String()
+	for _, line := range []string{"lquic_quic_connections 2", "lquic_quic_performance_connections 1", "lquic_quic_flow_control_blocked_events 1"} {
+		if !strings.Contains(body, "\n"+line+"\n") {
+			t.Errorf("missing %q in %s", line, body)
+		}
+	}
+	for _, secret := range []string{"127.0.0.1", "localhost", payload} {
+		if strings.Contains(body, secret) {
+			t.Errorf("metrics exposed %q", secret)
+		}
 	}
 }
