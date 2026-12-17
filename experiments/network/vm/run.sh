@@ -21,6 +21,10 @@ trap cleanup EXIT
 root=$tmp/root
 mkdir -p "$root"/{bin,dev,modules,proc,sys,tmp}
 cp "$(command -v busybox)" "$root/bin/"
+for applet in ip mount insmod sh poweroff; do
+    busybox --list | grep -x "$applet" >/dev/null
+    ln -s busybox "$root/bin/$applet"
+done
 install -m 755 init "$root/init"
 install -m 755 "$probe" "$root/netprobe"
 # Include dependencies in load order, independently of the running host kernel.
