@@ -6,9 +6,6 @@ on:
         description: ID of the paired comparison run in this repository
         required: true
         type: string
-  push:
-    branches: ['codex/production-readiness']
-    paths: ['.github/workflows/evidence.yml']
 
 permissions:
   actions: read
@@ -28,10 +25,6 @@ jobs:
           RUN_ID: ${{ inputs.run }}
         run: |
           set -euo pipefail
-          if [[ -z "$RUN_ID" ]]; then
-            RUN_ID=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?status=completed&per_page=100" \
-              --jq '[.workflow_runs[] | select(.path == ".github/workflows/performance.yml" and .event == "push")][0].id')
-          fi
           [[ "$RUN_ID" =~ ^[0-9]+$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '.path' | grep -Fx '.github/workflows/performance.yml'
           gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --pattern 'paired-*' --dir "$RUNNER_TEMP/audit"
@@ -64,23 +57,3 @@ jobs:
             ((count+=1))
           done < <(find "$RUNNER_TEMP/audit" -name environment.json -type f | sort)
           test "$count" -ge 1
-
-  installation:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Surface Go installation diagnostics from failed public consumer checks
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs?per_page=40" \
-            --jq '[.workflow_runs[] | select(.path == ".github/workflows/native.yml" and .event == "push" and (.head_branch | startswith("codex/verify-")))] | .[:2][].id' |
-          while read -r run; do
-            job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" --jq '.jobs[] | select(.name == "consumer" and .conclusion == "failure") | .id')
-            if [[ "$job" =~ ^[0-9]+$ ]]; then
-              gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" > "$RUNNER_TEMP/log"
-              echo "::notice::job $job $(grep -E 'Z (go: |fatal: |[./]main.go:)' "$RUNNER_TEMP/log" | tail -n 6 | cut -c32-200 | tr '\n' ' ')"
-            fi
-          done
