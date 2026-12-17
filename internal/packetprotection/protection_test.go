@@ -64,7 +64,7 @@ func TestChaCha20ShortHeader(t *testing.T) {
 
 func TestPathNonce(t *testing.T) {
 	k := Keys{iv: unhex(t, "6b26114b9cba2b63a9e8dd4f")}
-	if got := k.pathNonce(3, 54321); !bytes.Equal(got, unhex(t, "6b2611489cba2b63a9e8097e")) {
+	if got := k.pathNonce(make([]byte, 12), 3, 54321); !bytes.Equal(got, unhex(t, "6b2611489cba2b63a9e8097e")) {
 		t.Fatalf("draft-21 section 2.4 nonce = %x", got)
 	}
 	for _, suite := range []Suite{TLSAES128GCM_SHA256, TLSAES256GCM_SHA384, TLSChaCha20Poly1305SHA256} {

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"hash"
 	"math"
+	"sync"
 
 	"golang.org/x/crypto/chacha20"
 	"golang.org/x/crypto/chacha20poly1305"
@@ -190,6 +191,16 @@ func newKeys(secret, key, iv, hpKey []byte, suite Suite, version Version) (*Keys
 	return k, nil
 }
 
+// The cipher interfaces can cause a fresh nonce and AES output block to
+// escape to the heap on every packet. Give each operation exclusive scratch
+// space. Never share mutable bytes via Keys or retain them after use.
+var packetBlocks = sync.Pool{New: func() any { return new([aes.BlockSize]byte) }}
+
+func releasePacketBlock(b *[aes.BlockSize]byte) {
+	clear(b[:])
+	packetBlocks.Put(b)
+}
+
 // Seal encrypts payload using the packet number derived nonce and aad as
 // associated data. QUIC packet numbers are limited to 62 bits.
 func (k *Keys) Seal(packetNumber uint64, aad, payload []byte) ([]byte, error) {
@@ -205,8 +216,11 @@ func (k *Keys) SealOnPathInto(dst []byte, pathID uint32, packetNumber uint64, aa
 	if k == nil || k.aead == nil || packetNumber >= uint64(1)<<62 {
 		return nil, errInvalidPacket
 	}
-	nonce := k.pathNonce(pathID, packetNumber)
-	return k.aead.Seal(dst, nonce, payload, aad), nil
+	block := packetBlocks.Get().(*[aes.BlockSize]byte)
+	nonce := k.pathNonce(block[:], pathID, packetNumber)
+	out := k.aead.Seal(dst, nonce, payload, aad)
+	releasePacketBlock(block)
+	return out, nil
 }
 
 // Open authenticates and decrypts payload using the packet number derived
@@ -224,13 +238,18 @@ func (k *Keys) OpenOnPathInto(dst []byte, pathID uint32, packetNumber uint64, aa
 	if k == nil || k.aead == nil || packetNumber >= uint64(1)<<62 {
 		return nil, errInvalidPacket
 	}
-	return k.aead.Open(dst, k.pathNonce(pathID, packetNumber), payload, aad)
+	block := packetBlocks.Get().(*[aes.BlockSize]byte)
+	nonce := k.pathNonce(block[:], pathID, packetNumber)
+	out, err := k.aead.Open(dst, nonce, payload, aad)
+	releasePacketBlock(block)
+	return out, err
 }
 
 // Multipath draft-21 section 2.4. Each path can start at packet zero.
 // Path zero is bit-for-bit compatible with RFC 9001 section 5.3.
-func (k *Keys) pathNonce(pathID uint32, packetNumber uint64) []byte {
-	n := clone(k.iv)
+func (k *Keys) pathNonce(dst []byte, pathID uint32, packetNumber uint64) []byte {
+	n := dst[:len(k.iv)]
+	copy(n, k.iv)
 	binary.BigEndian.PutUint32(n, binary.BigEndian.Uint32(n)^pathID)
 	var pn [8]byte
 	binary.BigEndian.PutUint64(pn[:], packetNumber)
@@ -301,9 +320,10 @@ func (k *Keys) headerMask(sample []byte) ([5]byte, error) {
 		return mask, errInvalidPacket
 	}
 	if k.hpBlock != nil {
-		var out [16]byte
+		out := packetBlocks.Get().(*[aes.BlockSize]byte)
 		k.hpBlock.Encrypt(out[:], sample)
 		copy(mask[:], out[:5])
+		releasePacketBlock(out)
 		return mask, nil
 	}
 	if k.suite == TLSChaCha20Poly1305SHA256 {
