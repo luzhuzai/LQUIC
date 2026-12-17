@@ -54,7 +54,12 @@ jobs:
         if: runner.os == 'Linux' && matrix.go == '1.27.x'
         env:
           LQUIC_CHROME: google-chrome
-        run: go test -mod=readonly -count=1 -timeout=1m -v -run '^TestChromeHTTP3$' ./http3
+        run: |
+          set -euo pipefail
+          go test -mod=readonly -count=1 -timeout=1m -v -run '^TestChromeHTTP3$' ./http3 2>&1 | tee "$RUNNER_TEMP/chrome.log" || {
+            echo "::error::$(head -n 6 "$RUNNER_TEMP/chrome.log" | tr '\n' ' ')"
+            exit 1
+          }
       - name: Test a long-lived HTTP/3 connection under the race detector
         if: runner.os == 'Linux' && matrix.go == '1.27.x'
         env:
@@ -125,7 +130,7 @@ jobs:
     steps:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
-          go-version: '1.27.x'
+          go-version: '1.27.5'
           cache: false
       - name: Install the pushed revision from a separate module
         if: github.event_name == 'push'
@@ -133,11 +138,14 @@ jobs:
           GONOPROXY: github.com/luzhuzai/LQUIC
           GONOSUMDB: github.com/luzhuzai/LQUIC
         run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/consumer.log"
+          trap 'echo "::error::$(tail -n 6 "$log" | tr "\n" " ")"' ERR
           cd "$RUNNER_TEMP"
           mkdir consumer
           cd consumer
-          go mod init example.org/lquic-consumer
-          go get "github.com/luzhuzai/LQUIC@$GITHUB_SHA"
+          go mod init example.org/lquic-consumer 2>&1 | tee "$log"
+          go get "github.com/luzhuzai/LQUIC@$GITHUB_SHA" 2>&1 | tee -a "$log"
           cat > main.go <<'GO'
           package main
           import (
@@ -156,5 +164,5 @@ jobs:
               http3.NewTransport(nil, nil).Close()
           }
           GO
-          go mod tidy
-          go run .
+          go mod tidy 2>&1 | tee -a "$log"
+          go run . 2>&1 | tee -a "$log"
