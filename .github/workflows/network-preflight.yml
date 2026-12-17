@@ -4,6 +4,10 @@ on:
   workflow_dispatch:
   push:
     branches: ['codex/verify-v0.3.*', 'codex/production-readiness']
+    paths-ignore:
+      - '.github/workflows/evidence.yml'
+      - 'docs/**'
+      - 'tools/**'
 
 permissions:
   contents: read
@@ -51,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -B netns.py --version "$VERSION" --binary "$RUNNER_TEMP/netprobe" "$RUNNER_TEMP/preflight" 2>&1 | tee "$RUNNER_TEMP/netns.log" || {
-            echo "::error::$(tail -n 6 "$RUNNER_TEMP/netns.log" | tr '\n' ' ')"
+            echo "::error::$(head -n 3 "$RUNNER_TEMP/netns.log" | tr '\n' ' ') $(tail -n 8 "$RUNNER_TEMP/netns.log" | tr '\n' ' ')"
             exit 1
           }
           echo "::notice::$(grep ' verified ' "$RUNNER_TEMP/netns.log" | tr '\n' ' ')"

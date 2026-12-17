@@ -47,10 +47,10 @@ def topology(stack):
         run("sudo", "-n", "ip", "netns", "add", ns)
         stack.callback(run, "sudo", "-n", "ip", "netns", "del", ns)
     ip = ["sudo", "-n", "ip", "-n", a]
-    run(*ip, "link", "add", "tx", "type", "veth", "peer", "name", "rx")
-    run(*ip, "link", "set", "rx", "netns", b)
-    link(a, "tx", SRC, MAC1, DST, MAC2)
-    link(b, "rx", DST, MAC2, SRC, MAC1)
+    run(*ip, "link", "add", "name", "lqout", "type", "veth", "peer", "name", "lqin")
+    run(*ip, "link", "set", "dev", "lqin", "netns", b)
+    link(a, "lqout", SRC, MAC1, DST, MAC2)
+    link(b, "lqin", DST, MAC2, SRC, MAC1)
     return a, b
 
 
@@ -113,7 +113,7 @@ def trial(args, case, cert, key):
             time.sleep(.05)
 
         def snapshot():
-            return {"upload": counters(a, "tx"), "return": counters(b, "rx")}
+            return {"upload": counters(a, "lqout"), "return": counters(b, "lqin")}
 
         cmd = probe(a, 45, args.binary, cert, args.version) + [
             "-side", sender, "-peer", receiver, "-name", "probe.test",
