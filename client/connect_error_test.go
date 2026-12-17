@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 func checkConnectError(t *testing.T, err error, stage ConnectStage, cause error) {
@@ -116,5 +118,69 @@ func TestConnectHandshakeDeadline(t *testing.T) {
 			err = cl.Connect()
 		}
 		checkConnectError(t, err, StageHandshake, context.DeadlineExceeded)
+	}
+}
+
+func TestInitialTimerWhileReadingUnusablePackets(t *testing.T) {
+	peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	cl, err := New(Config{
+		RemoteAddr: peer.LocalAddr().String(),
+		// Keep the first ClientHello within one Initial.
+		TLSConfig: &tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	done := make(chan error, 1)
+	go func() { done <- cl.ConnectContext(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("expected cancellation after the probe, got %v", err)
+		}
+	}()
+	if err := peer.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var packet [2048]byte
+	n, addr, err := peer.ReadFromUDP(packet[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, _, err := wire.ParseHeader(packet[:n], 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A Version Negotiation packet listing the offered version is ignored.
+	// Repeated copies must not postpone retransmission of the lost Initial.
+	unusable, err := wire.EncodeVersionNegotiation(initial.SrcConnID, initial.DestConnID, []wire.Version{initial.Version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		tick := time.NewTicker(3 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				_, _ = peer.WriteToUDP(unusable, addr)
+			}
+		}
+	}()
+	n, _, err = peer.ReadFromUDP(packet[:])
+	if err != nil {
+		t.Fatalf("missing Initial probe despite continued inbound traffic: %v", err)
+	}
+	probe, _, err := wire.ParseHeader(packet[:n], 0)
+	if err != nil || n < 1200 || probe.Type != wire.PacketInitial || probe.Version != initial.Version {
+		t.Fatal("invalid Initial probe")
 	}
 }

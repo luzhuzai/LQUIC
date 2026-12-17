@@ -401,11 +401,22 @@ func (c *Client) negotiateInitial(ctx context.Context, udp *udpio.Socket, conn *
 			}
 		}
 		transport.ReleaseBatch(conn, packets)
-		readUntil := time.Now().Add(25 * time.Millisecond)
-		if deadline, ok := ctx.Deadline(); ok && deadline.Before(readUntil) {
+		// Before the packet loop starts, service transport deadlines even
+		// when unusable datagrams keep arriving. A fresh timeout per read
+		// would postpone Initial retransmission until the socket goes quiet.
+		readUntil := conn.NextDeadline()
+		if now := time.Now(); !readUntil.IsZero() && !now.Before(readUntil) {
+			if err := conn.OnTimer(now); err != nil {
+				return conn, err
+			}
+			continue
+		}
+		if deadline, ok := ctx.Deadline(); ok && (readUntil.IsZero() || deadline.Before(readUntil)) {
 			readUntil = deadline
 		}
-		_ = udp.SetReadDeadline(readUntil)
+		if err := udp.SetReadDeadline(readUntil); err != nil {
+			return conn, fmt.Errorf("set Initial read deadline: %w", err)
+		}
 		n, _, ecn, err := udp.ReadFromUDP(buf)
 		if err == nil {
 			data := append([]byte(nil), buf[:n]...)
@@ -456,9 +467,6 @@ func (c *Client) negotiateInitial(ctx context.Context, udp *udpio.Socket, conn *
 		}
 		if ne, ok := err.(net.Error); !ok || !ne.Timeout() {
 			return conn, fmt.Errorf("read UDP during initial negotiation: %w", err)
-		}
-		if err = conn.OnTimer(time.Now()); err != nil {
-			return conn, err
 		}
 	}
 }
