@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/luzhuzai/LQUIC/internal/streams"
+	"github.com/luzhuzai/LQUIC/internal/tlsquic"
 	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
@@ -88,6 +89,99 @@ func TestManagedWritesIndependentAndCoalesced(t *testing.T) {
 	}
 	if _, err = a.Write([]byte("late")); !errors.Is(err, streams.ErrStreamClosed) {
 		t.Fatal(err)
+	}
+}
+
+func TestManagedFINBurst(t *testing.T) {
+	const burst = 2 * maxPending
+	a, _ := queuedStream(t, 2+burst/2)
+	c := a.conn
+	open := func(id uint64) *Stream {
+		st, err := c.streamManager.Open(id, true, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &Stream{c, st}
+	}
+	b := open(4)
+	if err := b.SetPriority(0, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []*Stream{a, b} {
+		if _, err := s.Write([]byte{byte(s.ID())}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.drainWritesLocked()
+	c.pending = append(c.pending, queuedFrame{level: tlsquic.LevelApplication, frame: wire.PingFrame{}})
+	c.pending = c.pending[:len(c.pending):len(c.pending)] // force reallocation during the next drain
+	c.writes.SetPending(len(c.pending))
+
+	// Alternate empty streams with streams whose one byte has already
+	// left pending. Neither has a frame to merge with. Exhaust the send
+	// credit before closing the two streams that still have data queued.
+	for i := range burst {
+		s := open(uint64(8 + 4*i))
+		if i%2 != 0 {
+			if _, n, err := s.inner.WriteWithFIN([]byte{'x'}, false); n != 1 || err != nil {
+				t.Fatal(n, err)
+			}
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, s := range []*Stream{a, b} {
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Write([]byte{'x'}); !errors.Is(err, streams.ErrStreamClosed) {
+			t.Fatalf("write after FIN: %v", err)
+		}
+	}
+	c.drainWritesLocked()
+	c.writes.SetPending(len(c.pending))
+	if limit, _, used := c.streamManager.SendUsage(); used != limit || used != 2+burst/2 {
+		t.Fatalf("send credit: used %d of %d", used, limit)
+	}
+	if len(c.pending) != burst+3 || c.orderPrefixLocked() != 2 || c.pending[2].frame != (wire.PingFrame{}) {
+		t.Fatalf("lost FIN coalescing or control boundary: %d pending", len(c.pending))
+	}
+	for i, id := range []uint64{4, 0} {
+		f := c.pending[i].frame.(wire.StreamFrame)
+		if f.StreamID != id || !f.Fin || f.Offset != 0 || !bytes.Equal(f.Data, []byte{byte(id)}) {
+			t.Fatalf("priority or merged final data at %d: %+v", i, f)
+		}
+		f.ReleaseData()
+	}
+	for i, q := range c.pending[3:] {
+		f := q.frame.(wire.StreamFrame)
+		if f.StreamID != uint64(8+4*i) || !f.Fin || f.Offset != uint64(i%2) || len(f.Data) != 0 {
+			t.Fatalf("standalone FIN at %d: %+v", i, f)
+		}
+	}
+}
+
+func TestDirectFINOutsideMergeWindow(t *testing.T) {
+	s := deadlineStream(t)
+	c := s.conn
+	if _, err := s.Write([]byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	for range maxPending {
+		c.pending = append(c.pending, queuedFrame{level: tlsquic.LevelApplication, frame: wire.PingFrame{}})
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.pending) != maxPending+2 {
+		t.Fatalf("expected a separate FIN beyond the lookup window, got %d frames", len(c.pending))
+	}
+	data := c.pending[0].frame.(wire.StreamFrame)
+	defer data.ReleaseData()
+	fin := c.pending[len(c.pending)-1].frame.(wire.StreamFrame)
+	if data.Fin || string(data.Data) != "abc" || !fin.Fin || fin.Offset != 3 || fin.StreamID != s.ID() || len(fin.Data) != 0 {
+		t.Fatalf("data %+v, FIN %+v", data, fin)
 	}
 }
 

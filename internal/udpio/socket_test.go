@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -292,6 +293,9 @@ func BenchmarkSmallDatagram(b *testing.B) {
 		try  bool
 	}{{"blocking", false}, {"direct", true}} {
 		b.Run(tc.name, func(b *testing.B) {
+			if tc.try && !s.CanTryWrite(nil) {
+				b.Skip("direct UDP sends unavailable")
+			}
 			packets := [][]byte{make([]byte, 128)}
 			var data [128]byte
 			b.ReportAllocs()
@@ -301,6 +305,38 @@ func BenchmarkSmallDatagram(b *testing.B) {
 				}
 				if n, _, err := rx.ReadFromUDPAddrPort(data[:]); n != len(data) || err != nil {
 					b.Fatalf("read %d %v", n, err)
+				}
+			}
+		})
+	}
+}
+
+// A worker must never enter a blocking net.UDPConn write when it owns
+// the shutdown mutex. The asynchronous writer takes over the whole batch.
+func TestTryWriteDefersBlockingFallback(t *testing.T) {
+	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	s := New(listener)
+	packets := [][]byte{{1}, {2}}
+	for _, tc := range []struct {
+		name string
+		raw  bool
+		addr *net.UDPAddr
+	}{
+		{"scoped IPv6", true, &net.UDPAddr{IP: net.IPv6loopback, Port: 12345, Zone: "lo"}},
+		{"no direct writer", false, listener.LocalAddr().(*net.UDPAddr)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !tc.raw {
+				s.raw = nil
+			}
+			for _, mark := range []uint8{0, 2} {
+				n, err := s.WriteBatchObserved(packets, tc.addr, mark, true, func(int, int) { t.Error("delivery reported before queue transfer") })
+				if n != 0 || !errors.Is(err, syscall.EAGAIN) {
+					t.Fatalf("nonblocking fallback returned %d, %v", n, err)
 				}
 			}
 		})

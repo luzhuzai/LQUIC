@@ -158,10 +158,20 @@ func (s *Socket) WriteBatch(packets [][]byte, addr *net.UDPAddr, ecn uint8) (int
 	return s.WriteBatchObserved(packets, addr, ecn, false, nil)
 }
 
+// CanTryWrite reports whether a write can skip both the network poller
+// and the shared UDPConn write lock. Scoped addresses require Go's zone lookup.
+func (s *Socket) CanTryWrite(addr *net.UDPAddr) bool {
+	return s.raw != nil && (addr == nil || addr.Zone == "" && addr.IP.To16() != nil)
+}
+
 // WriteBatchObserved calls sent(start, end) for each successful syscall.
-// With try set, a Unix socket can return EAGAIN and the exact prefix sent.
+// With try set, return EAGAIN and the exact prefix sent if a direct
+// nonblocking send would block or is unavailable for this destination.
 // The caller transfers only the unsent tail to its asynchronous writer.
 func (s *Socket) WriteBatchObserved(packets [][]byte, addr *net.UDPAddr, ecn uint8, try bool, sent func(int, int)) (int, error) {
+	if try && len(packets) != 0 && !s.CanTryWrite(addr) {
+		return 0, syscall.EAGAIN
+	}
 	if !s.CanECN() || ecn >= 3 {
 		ecn = 0
 	}
