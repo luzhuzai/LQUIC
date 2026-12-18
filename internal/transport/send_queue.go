@@ -25,6 +25,17 @@ func (c *Connection) enableWritesLocked() {
 	c.writes.Start(maxPending, c.streamPayloadBase(), c.perf != nil, func() { s.wakeJob(&c.job) }, onQueue)
 }
 
+// After a window reduction, cap write-ahead at two flights. One
+// scheduler burst remains available even on a small path. Preserve the
+// full pipeline during startup and for paths with independent schedulers.
+func (c *Connection) writeAheadLimit() int {
+	cc := c.recovery
+	if c.mp != nil || cc.BBREnabled() || cc.Congestion.Window < cc.Congestion.SlowStartThresh {
+		return maxPending
+	}
+	return min(maxPending, max(16, cc.Congestion.Window/cc.Congestion.MSS*2))
+}
+
 // Preserve the connection's single priority scheduler. Only the engine
 // sees pending and handles packetization, path limits, pacing and recovery.
 func (c *Connection) drainWritesLocked() {

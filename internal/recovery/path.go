@@ -183,7 +183,7 @@ func (c *Controller) checkPersistentCongestion(lost []SentPacket, now time.Time)
 		c.RTT.Min = c.RTT.Latest
 		c.Congestion.recoveryStart = now
 		c.Congestion.Window = saturatingMulInt(c.Congestion.MSS, 2)
-		c.avoidanceAckedBytes = 0
+		c.avoidanceRemainder = 0
 		if c.bbr != nil {
 			c.bbr.OnPersistentCongestion()
 		}
@@ -223,7 +223,7 @@ func (c *Controller) ResetPath(now time.Time) []LossEvent {
 	}
 	init := New(c.Congestion.MSS, c.maxAckDelay)
 	c.RTT, c.Congestion = init.RTT, init.Congestion
-	c.ptoCount, c.avoidanceAckedBytes = 0, 0
+	c.ptoCount, c.avoidanceRemainder = 0, 0
 	c.ecnDisabled, c.appLimited = false, false
 	c.ecnTrial, c.pacer = ecnTrial{}, pacer{}
 	c.nextPacingTime, c.lastTimeout = time.Time{}, time.Time{}

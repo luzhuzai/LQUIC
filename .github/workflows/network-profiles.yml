@@ -1,0 +1,70 @@
+name: QUIC controller profiles
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/verify-v0.3.*']
+    paths:
+      - '.github/workflows/network-profiles.yml'
+      - 'experiments/network/**'
+      - 'internal/transport/**'
+      - 'internal/recovery/**'
+      - 'internal/congestion/**'
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    name: Controller diagnostics (${{ matrix.profile }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [short, long, limited, loss, severe]
+    defaults:
+      run:
+        working-directory: experiments/network
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: experiments/network/go.sum
+      - name: Build netprobe and test profile verification
+        run: |
+          go mod download
+          go mod verify
+          python3 -B -m unittest test_profiles
+          go build -mod=readonly -buildvcs=true -o "$RUNNER_TEMP/netprobe" .
+      - name: Prepare network namespaces
+        run: |
+          if ! command -v ethtool || ! command -v tc; then
+            sudo apt-get update
+            sudo apt-get install --no-install-recommends -y iproute2 ethtool
+          fi
+          sudo modprobe sch_netem
+      - name: Run randomized blocks and verify every receipt
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/profile"
+          log="$RUNNER_TEMP/profile.log"
+          python3 -B profiles.py "$PROFILE" "$out" --binary "$RUNNER_TEMP/netprobe" 2>&1 | tee "$log" || {
+            echo "::error::$(grep -m 1 '^Block .* failed:' "$log" || tail -n 1 "$log")"
+            exit 1
+          }
+          python3 -B profiles.py "$PROFILE" "$out" --audit "$GITHUB_SHA" | tee "$out/report.txt"
+          echo "::notice::$(tr '\n' ' ' < "$out/report.txt")"
+          sed 's/^/    /' "$out/report.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep logs and receipts including failures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: controller-${{ matrix.profile }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/profile
+          if-no-files-found: warn

@@ -11,14 +11,14 @@ import sys
 import tempfile
 import time
 
-from evidence import impairment, require_int, transfer
+from evidence import CONTROLLERS, impairment, require_int, transfer
 
 
 SRC, DST = "192.0.2.1", "192.0.2.2"
 MAC1, MAC2 = "02:00:00:00:00:01", "02:00:00:00:00:02"
 DELAY_MS, LOSS = 5, "2%"
 NS = ["sudo", "-n", "ip", "netns", "exec"]
-CASES = [("L", "L", cc) for cc in ("newreno", "cubic", "bbr", "bbr2")]
+CASES = [("L", "L", cc) for cc in CONTROLLERS]
 CASES += [("L", "Q", "cubic"), ("Q", "L", "quic-go-default")]
 
 

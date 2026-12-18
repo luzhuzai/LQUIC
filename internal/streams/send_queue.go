@@ -25,7 +25,7 @@ type SendQueue struct {
 	waiting     atomic.Bool
 	payload     atomic.Int32 // zero until 1-RTT keys and the engine are available
 	occupied    atomic.Int32 // reserved, buffered and pending frames
-	limit       int
+	limit       atomic.Int32
 	transferred int // engine only, already counted towards occupied
 }
 
@@ -34,9 +34,7 @@ type SendQueue struct {
 func (q *SendQueue) Start(limit, payload int, timing bool, wake func(), onQueue func(uint64, int, time.Duration)) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.limit == 0 {
-		q.limit = limit
-	}
+	q.limit.Store(int32(limit))
 	q.timing, q.wake, q.onQueue = timing, wake, onQueue
 	q.tracing.Store(onQueue != nil)
 	q.UpdatePayload(payload)
@@ -65,13 +63,22 @@ func (q *SendQueue) SetPending(n int) {
 	}
 }
 
+// UpdateLimit changes admission for future reservations. The engine
+// signals blocked writers after a flush, including when the limit grows.
+// Already admitted frames retain their slots until they leave the queue.
+func (q *SendQueue) UpdateLimit(n int) {
+	if q.limit.Load() != int32(n) {
+		q.limit.Store(int32(n))
+	}
+}
+
 func (q *SendQueue) reserve(want int) int {
 	for {
 		used := q.occupied.Load()
-		n := min(want, q.limit-int(used))
+		n := min(want, int(q.limit.Load())-int(used))
 		if n <= 0 {
 			q.waiting.Store(true)
-			if int(q.occupied.Load()) >= q.limit {
+			if q.occupied.Load() >= q.limit.Load() {
 				return 0
 			}
 			continue
@@ -87,7 +94,8 @@ func (q *SendQueue) reserve(want int) int {
 // to wake a competing writer. Never wait for a future packet to do so.
 func (q *SendQueue) rollback(slots int) {
 	used := int(q.occupied.Add(-int32(slots)))
-	if used < q.limit && used+slots >= q.limit && q.waiting.Swap(false) {
+	limit := int(q.limit.Load())
+	if used < limit && used+slots >= limit && q.waiting.Swap(false) {
 		q.mu.Lock()
 		if q.wake != nil {
 			q.wake()

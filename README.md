@@ -255,7 +255,7 @@ Import the root package with `import lquic "github.com/luzhuzai/LQUIC"`. Native 
 | Setting | Default | How to change it |
 | --- | --- | --- |
 | QUIC version | Start with v1, support v2 | `lquic.ConfigureVersions(q, lquic.QUICVersion2, lquic.QUICVersion1)` prefers v2. Pass one version to pin it. |
-| Congestion control | `newreno` | Set `CongestionControl` to `cubic`, `bbr` or `bbr2` and measure on the target network. |
+| Congestion control | `newreno` | Set `CongestionControl` to `reno`, `cubic`, `bbr` or `bbr2` and measure on the target network. |
 | Initial receive credit | 16 MiB per connection, 1 MiB per stream | `InitialMaxData`, `InitialMaxStreamData*` |
 | Receive buffer limits | 32 MiB per connection, 1 MiB per stream | `MaxBufferedBytes`, `MaxStreamBufferedBytes`. `AutoTuneReceiveWindow` allows windows to grow within those limits. |
 | Incoming streams | 100 bidirectional, 100 unidirectional | `InitialMaxStreamsBidi`, `InitialMaxStreamsUni` |
@@ -333,7 +333,7 @@ The [LQUIC client configuration for XQUIC tests](xquic_interop_test.go) includes
 
 ## Development
 
-The [Linux network tests](experiments/network/README.md) exercise both QUIC versions with NewReno, Cubic, BBR and BBRv2. Use the two-host matrix to verify direct and impaired paths and both directions of interop with quic-go. The CI smoke runs share a host and cannot establish network performance.
+The [Linux network tests](experiments/network/README.md) exercise both QUIC versions with NewReno, Reno, CUBIC, BBR and BBRv2. Use the two-host matrix to verify direct and impaired paths and both directions of interop with quic-go. The CI smoke runs share a host and cannot establish network performance.
 
 [CI](.github/workflows/native.yml) runs the native tests on Linux, macOS and Windows with Go 1.27.x and also checks Go 1.26.x on Linux.
 

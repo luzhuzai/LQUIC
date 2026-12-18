@@ -47,7 +47,11 @@ class MatrixTests(unittest.TestCase):
         report = matrix.audit(self.out, self.revision)
         self.assertTrue(report["passes_upload_matrix"])
         self.assertEqual(report["verified_interop_uploads"], 8)
-        self.assertEqual(len(report["scenarios"]), 16)
+        self.assertEqual(set(report["scenarios"]), {
+            f"v{version}-{path}-{cc}" for version in (1, 2)
+            for path in ("direct", "impaired")
+            for cc in ("newreno", "reno", "cubic", "bbr", "bbr2")
+        })
         label = "v2-impaired-bbr2"
         path = self.out / label / "trials.jsonl"
         rows = list(map(json.loads, path.read_text().splitlines()))
@@ -92,6 +96,19 @@ class MatrixTests(unittest.TestCase):
 
     def test_missing_case(self):
         (self.out / "v1-direct-interop" / "trials.jsonl").unlink()
+        with self.assertRaises(FileNotFoundError):
+            matrix.audit(self.out, self.revision)
+
+    def test_reno_needs_its_own_evidence(self):
+        path = self.out / "v1-direct-reno" / "trials.jsonl"
+        rows = list(map(json.loads, path.read_text().splitlines()))
+        for row in rows:
+            if row["side"] == "L":
+                row["Controller"] = "newreno"
+        path.write_text("".join(json.dumps(r)+"\n" for r in rows))
+        with self.assertRaisesRegex(ValueError, "controller"):
+            matrix.audit(self.out, self.revision)
+        path.unlink()
         with self.assertRaises(FileNotFoundError):
             matrix.audit(self.out, self.revision)
 

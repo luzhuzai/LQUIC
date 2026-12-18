@@ -255,7 +255,7 @@ func Echo(ctx context.Context, addr, name string, roots *x509.CertPool, body []b
 | 参数 | 默认值 | 调整方式 |
 | --- | --- | --- |
 | QUIC 版本 | 优先 v1，支持 v2 | `lquic.ConfigureVersions(q, lquic.QUICVersion2, lquic.QUICVersion1)` 调整顺序，只传一个版本可锁定 |
-| 拥塞控制 | `newreno` | `CongestionControl` 可选 `cubic`、`bbr`、`bbr2`，建议在目标链路上对照测试 |
+| 拥塞控制 | `newreno` | `CongestionControl` 可选 `reno`、`cubic`、`bbr`、`bbr2`，建议在目标链路上对照测试 |
 | 初始接收额度 | 连接 16 MiB，每流 1 MiB | `InitialMaxData`、`InitialMaxStreamData*` |
 | 接收缓冲上限 | 连接 32 MiB，每流 1 MiB | `MaxBufferedBytes`、`MaxStreamBufferedBytes`。启用 `AutoTuneReceiveWindow` 后，接收窗口可在缓冲上限内增长 |
 | 对端可开流数 | 双向、单向各 100 | `InitialMaxStreamsBidi`、`InitialMaxStreamsUni` |
@@ -297,7 +297,7 @@ Go 标准库 `crypto/tls.QUICConn` 负责 TLS 1.3 握手和密钥事件。LQUIC 
 | --- | --- | --- |
 | [QUIC 传输](internal/transport) | v1/v2、版本协商、双向流与单向流、连接迁移、连接 ID 轮换 | [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000)、[9368](https://www.rfc-editor.org/rfc/rfc9368)、[9369](https://www.rfc-editor.org/rfc/rfc9369) |
 | [TLS](internal/tlsquic) 与 [包保护](internal/packetprotection) | TLS 1.3、会话恢复、0-RTT、密钥更新 | [RFC 9001](https://www.rfc-editor.org/rfc/rfc9001) |
-| [丢包恢复](internal/recovery) 与 [拥塞控制](internal/congestion) | ACK、RTT、PTO、发送节奏控制，可选 NewReno、CUBIC、BBR、BBRv2 | [RFC 9002](https://www.rfc-editor.org/rfc/rfc9002) |
+| [丢包恢复](internal/recovery) 与 [拥塞控制](internal/congestion) | ACK、RTT、PTO、发送节奏控制，可选 NewReno、Reno、CUBIC、BBR、BBRv2 | [RFC 9002](https://www.rfc-editor.org/rfc/rfc9002) |
 | [QUIC 扩展](extensions.go) | DATAGRAM、[路径 MTU 探测](internal/transport/mtu.go) | [RFC 9221](https://www.rfc-editor.org/rfc/rfc9221)、[8899](https://www.rfc-editor.org/rfc/rfc8899) |
 | [HTTP/3](http3) | 连接池、全双工正文、尾部字段、服务端推送、动态优先级、GOAWAY、ORIGIN | [RFC 9114](https://www.rfc-editor.org/rfc/rfc9114)、[9218](https://www.rfc-editor.org/rfc/rfc9218)、[9412](https://www.rfc-editor.org/rfc/rfc9412) |
 | [QPACK](internal/qpack) | 静态表和动态表、阻塞流限制、敏感字段禁止索引 | [RFC 9204](https://www.rfc-editor.org/rfc/rfc9204) |
@@ -333,7 +333,7 @@ Go 标准库 `crypto/tls.QUICConn` 负责 TLS 1.3 握手和密钥事件。LQUIC 
 
 ## 开发
 
-[Linux 网络测试](experiments/network/README.md)覆盖 QUIC v1 和 v2，以及 NewReno、Cubic、BBR 和 BBRv2。双机测试验证直连与弱网下的传输和与 quic-go 的双向互通。CI 冒烟测试共享宿主机，不能据此判定生产网络性能。
+[Linux 网络测试](experiments/network/README.md)覆盖 QUIC v1 和 v2，以及 NewReno、Reno、CUBIC、BBR 和 BBRv2。双机测试验证直连与弱网下的传输和与 quic-go 的双向互通。CI 冒烟测试共享宿主机，不能据此判定生产网络性能。
 
 [持续集成](.github/workflows/native.yml) 在 Linux、macOS 和 Windows 上运行 Go 1.27.x 测试，并在 Linux 上检查 Go 1.26.x 兼容性。
 

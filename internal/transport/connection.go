@@ -1496,6 +1496,7 @@ func (c *Connection) flushLocked() error {
 	if c.writes.Enabled() {
 		c.drainWritesLocked()
 		c.writes.UpdatePayload(c.streamPayloadBase())
+		c.writes.UpdateLimit(c.writeAheadLimit())
 		defer func() { c.writes.SetPending(len(c.pending)) }()
 	}
 	if !c.driving && len(c.pending) > 0 {
@@ -1570,14 +1571,35 @@ func (c *Connection) sendFramesLocked(level tlsquic.EncryptionLevel, frames []wi
 
 func (c *Connection) requeueLocked(space int, frames []any) {
 	for _, v := range frames {
-		if f, ok := v.(wire.Frame); ok {
-			if c.perf != nil {
-				if sf, ok := f.(wire.StreamFrame); ok {
-					c.perf.RetransmitQueuedBytes += uint64(len(sf.Data))
-				}
-			}
-			c.pending = append(c.pending, queuedFrame{level: spaceLevel(space), frame: f})
+		f, ok := v.(wire.Frame)
+		if !ok {
+			continue
 		}
+		q := queuedFrame{level: spaceLevel(space), frame: f}
+		at := len(c.pending)
+		if sf, ok := f.(wire.StreamFrame); ok {
+			if c.perf != nil {
+				c.perf.RetransmitQueuedBytes += uint64(len(sf.Data))
+			}
+			// Repair a hole before sending more bytes beyond it. Keep
+			// control frames and encryption boundaries in order and
+			// bound the search even after a large burst of losses.
+			for i, first := at-1, max(0, at-maxPending); i >= first; i-- {
+				older := c.pending[i]
+				stream, ok := older.frame.(wire.StreamFrame)
+				if !ok || older.level != q.level {
+					break
+				}
+				if stream.StreamID != sf.StreamID {
+					continue
+				}
+				if stream.Offset <= sf.Offset {
+					break
+				}
+				at = i
+			}
+		}
+		c.pending = slices.Insert(c.pending, at, q)
 	}
 }
 
@@ -2638,6 +2660,10 @@ func makeController(cfg ConnConfig) (*recovery.Controller, error) {
 	cc := recovery.New(cfg.MaxDatagramSize, 25*time.Millisecond)
 	switch cfg.CongestionControl {
 	case "", "newreno":
+	case "reno":
+		if err := cc.EnableReno(); err != nil {
+			return nil, err
+		}
 	case "cubic":
 		if err := cc.EnableCubic(); err != nil {
 			return nil, err

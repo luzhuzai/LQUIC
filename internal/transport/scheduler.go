@@ -271,7 +271,13 @@ func (c *Connection) RunDue(now time.Time) error {
 	c.driving = true
 	defer func() { c.driving = false }()
 	err := c.flushLocked()
-	if len(c.pending) < maxPending {
+	// Count engine-owned frames. A concurrent unpublished reservation
+	// may roll back without a scheduler wake if the writer had no credit.
+	limit := maxPending
+	if c.activity != nil && c.writes.Enabled() {
+		limit = c.writeAheadLimit()
+	}
+	if len(c.pending) < limit {
 		c.signalActivityLocked()
 	}
 	return err

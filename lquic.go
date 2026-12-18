@@ -63,7 +63,7 @@ type QUICConfig struct {
 	// first entry in Versions, or QUIC v1 if the list is empty.
 	QUICVersion               uint32
 	Versions                  []uint32 // ordered wire versions, set by ConfigureVersions
-	CongestionControl         string   // "newreno" (default) or "cubic", "bbr", "bbr2"
+	CongestionControl         string   // "newreno" (default), "reno", "cubic", "bbr", "bbr2"
 	EnableReliableStreamReset bool
 	EnableDatagrams           bool
 	MaxDatagramFrameSize      uint64

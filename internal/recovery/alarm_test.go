@@ -159,7 +159,7 @@ func TestNewRenoUnderusedFlight(t *testing.T) {
 }
 
 func TestPacedFlightCanGrow(t *testing.T) {
-	for _, name := range []string{"newreno", "cubic"} {
+	for _, name := range []string{"newreno", "reno", "cubic"} {
 		c := controller(t, name)
 		initial := c.Congestion.Window
 		send(t, c, Application, 0, epoch, NotECT)

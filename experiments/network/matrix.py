@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 
 import paired
+from evidence import CONTROLLERS
 
 
 def cases(delay_ms, loss):
@@ -15,7 +16,7 @@ def cases(delay_ms, loss):
     for version in (1, 2):
         for path, delay, rate in (("direct", 0, 0.0), ("impaired", delay_ms, loss)):
             # Check the cross-implementation paths before timing each controller.
-            for name in ("interop", "newreno", "cubic", "bbr", "bbr2"):
+            for name in ("interop", *CONTROLLERS):
                 interop = name == "interop"
                 yield f"v{version}-{path}-{name}", interop, dict(
                     version=version, delay_ms=delay, loss=rate, cc="cubic" if interop else name)

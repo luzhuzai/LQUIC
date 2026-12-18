@@ -336,3 +336,115 @@ func TestTracePacketOwnership(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestWriteAheadLimit(t *testing.T) {
+	for _, name := range []string{"newreno", "reno", "cubic", "bbr", "bbr2"} {
+		cc, err := makeController(ConnConfig{CongestionControl: name, MaxDatagramSize: 1200})
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		c := Connection{recovery: cc}
+		if c.writeAheadLimit() != maxPending {
+			t.Fatal(name, "limited during startup")
+		}
+		cc.Congestion.SlowStartThresh = 2400
+		for segments, want := range map[int]int{2: 16, 20: 40, 150: maxPending} {
+			cc.Congestion.Window = segments * 1200
+			if cc.BBREnabled() {
+				want = maxPending
+			}
+			if got := c.writeAheadLimit(); got != want {
+				t.Fatal(name, segments, got, want)
+			}
+		}
+		cc.Congestion.Window = 2400
+		c.mp = new(multiState)
+		if c.writeAheadLimit() != maxPending {
+			t.Fatal(name, "limited across independent paths")
+		}
+	}
+}
+
+func TestRunDueRespectsDynamicWriteLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _ := queuedStream(t, 1<<20)
+		c := s.conn
+		cc := &c.recovery.Congestion
+		// The first flush lowers the limit while every packet is in flight.
+		cc.SlowStartThresh = 2 * cc.MSS
+		cc.Window = 8 * cc.MSS
+		cc.BytesInFlight = cc.Window
+		flush := func() {
+			t.Helper()
+			if err := c.RunDue(time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+		}
+		payload := make([]byte, c.streamPayload(s.ID())*16)
+		if n, err := s.Write(payload); err != nil || n != len(payload) {
+			t.Fatal(n, err)
+		}
+		flush()
+		if len(c.pending) != 16 {
+			t.Fatal(len(c.pending))
+		}
+		done := make(chan error, 1)
+		go func() { _, err := s.WriteFinal([]byte("a")); done <- err }()
+		synctest.Wait()
+		waiting := c.activity
+		if waiting == nil || len(done) > 0 {
+			t.Fatal("writer not blocked")
+		}
+		flush()
+		if waiting != c.activity {
+			t.Error("writer woke while queue still full")
+		}
+		// Grow the admission limit without draining a packet.
+		cc.Window += cc.MSS
+		cc.BytesInFlight = cc.Window
+		flush()
+		if len(done) != 1 || s.inner.SendOffset() != uint64(len(payload)+1) {
+			t.Fatal("writer did not resume after limit grew")
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestStreamRepairOrder(t *testing.T) {
+	const app = tlsquic.LevelApplication
+	data := func(id, off uint64) wire.StreamFrame {
+		return wire.StreamFrame{StreamID: id, Offset: off, Data: []byte{byte(off)}, Length: true}
+	}
+	fin := data(0, 3)
+	fin.Fin = true
+	c := Connection{perf: new(PerformanceStats), pending: []queuedFrame{
+		{level: app, frame: data(0, 0)},
+		{level: app, frame: data(4, 0)},
+		{level: app, frame: fin},
+		{level: app, frame: data(4, 1)},
+	}}
+	c.requeueLocked(2, []any{data(0, 2), data(0, 1)})
+	if len(c.pending) != 6 || c.perf.RetransmitQueuedBytes != 2 {
+		t.Fatal(len(c.pending), c.perf.RetransmitQueuedBytes)
+	}
+	// Fill the hole before FIN while preserving the other stream's FIFO order.
+	for i, want := range [][2]uint64{{0, 0}, {4, 0}, {0, 1}, {0, 2}, {0, 3}, {4, 1}} {
+		f := c.pending[i].frame.(wire.StreamFrame)
+		if c.pending[i].level != app || f.StreamID != want[0] || f.Offset != want[1] || f.Fin != (i == 4) || !bytes.Equal(f.Data, []byte{byte(want[1])}) {
+			t.Fatalf("frame %d = %+v", i, f)
+		}
+	}
+	for _, barrier := range []queuedFrame{
+		{level: app, frame: wire.PingFrame{}},
+		{level: tlsquic.LevelEarly, frame: data(0, 2)},
+	} {
+		c.pending = []queuedFrame{{level: app, frame: data(0, 1)}, barrier, {level: app, frame: fin}}
+		c.requeueLocked(2, []any{data(0, 0)})
+		if len(c.pending) != 4 || c.pending[2].frame.(wire.StreamFrame).Offset != 0 || !c.pending[3].frame.(wire.StreamFrame).Fin {
+			t.Fatalf("repair crossed boundary or trailed FIN: %+v", c.pending)
+		}
+	}
+}
