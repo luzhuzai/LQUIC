@@ -20,6 +20,8 @@ func controller(t *testing.T, name string) *Controller {
 		err = c.EnableBBR(congestion.Config{})
 	case "bbr2":
 		err = c.EnableBBRv2(congestion.Config{})
+	case "auto":
+		err = c.EnableAuto()
 	case "cubic":
 		err = c.EnableCubic()
 	case "reno":
@@ -96,7 +98,7 @@ func TestRejectUnsentAckWithoutMutation(t *testing.T) {
 }
 
 func TestPersistentCongestionAndCrossSpaceDelivery(t *testing.T) {
-	for _, name := range []string{"newreno", "reno", "cubic", "bbr", "bbr2"} {
+	for _, name := range []string{"newreno", "reno", "cubic", "bbr", "bbr2", "auto"} {
 		t.Run(name, func(t *testing.T) {
 			for _, interrupt := range []bool{false, true} {
 				c := controller(t, name)
@@ -124,7 +126,7 @@ func TestPersistentCongestionAndCrossSpaceDelivery(t *testing.T) {
 }
 
 func TestECNValidationAndResponse(t *testing.T) {
-	for _, name := range []string{"newreno", "reno", "cubic", "bbr", "bbr2"} {
+	for _, name := range []string{"newreno", "reno", "cubic", "bbr", "bbr2", "auto"} {
 		t.Run(name, func(t *testing.T) {
 			c := controller(t, name)
 			for i := uint64(0); i < 10; i++ {
@@ -158,7 +160,7 @@ func TestECNValidationAndResponse(t *testing.T) {
 }
 
 func TestDiscardAndMigration(t *testing.T) {
-	for _, name := range []string{"newreno", "reno", "cubic", "bbr", "bbr2"} {
+	for _, name := range []string{"newreno", "reno", "cubic", "bbr", "bbr2", "auto"} {
 		t.Run(name, func(t *testing.T) {
 			c := controller(t, name)
 			send(t, c, Initial, 0, epoch, NotECT)
@@ -244,7 +246,7 @@ func TestHistoryBoundedAndLateAckBreaksLossRun(t *testing.T) {
 }
 
 func TestPacingAndECNProbeBudget(t *testing.T) {
-	for _, name := range []string{"newreno", "reno", "cubic", "bbr", "bbr2"} {
+	for _, name := range []string{"newreno", "reno", "cubic", "bbr", "bbr2", "auto"} {
 		t.Run(name, func(t *testing.T) {
 			c := controller(t, name)
 			for i := 0; i < 10; i++ {
@@ -275,7 +277,7 @@ func TestPacingAndECNProbeBudget(t *testing.T) {
 }
 
 func TestProbeAndRejectedEarlyData(t *testing.T) {
-	for _, name := range []string{"newreno", "reno", "cubic", "bbr", "bbr2"} {
+	for _, name := range []string{"newreno", "reno", "cubic", "bbr", "bbr2", "auto"} {
 		t.Run(name, func(t *testing.T) {
 			c := controller(t, name)
 			send(t, c, Initial, 0, epoch, NotECT)

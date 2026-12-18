@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from evidence import CONTROLLERS, impairment, require_int, transfer
+from evidence import CONTROLLERS, auto_summary, impairment, require_int, transfer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
 from compare import intervals, timing_interrupted
@@ -19,6 +19,8 @@ def check(row, revision, smoke, *, interop=False):
     receiver = opposite(row["side"]) if interop else row["side"]
     transfer(row, row["side"], receiver, row["cc"], row["version"])
     impairment(row, row["delay_ms"], row["loss"], smoke)
+    if any(row[side].get("BulkReceive", False) is not False for side in ("Server", "Client")):
+        raise ValueError("non-default receiver configuration")
     if row["timing_interrupted"]:
         raise ValueError("suspend or wall clock discontinuity")
     if smoke:
@@ -117,8 +119,11 @@ def run(a, revision, *, interop=False, endpoints=None):
 
 def summarize(rows, seed):
     _, _, left, right, ratio, lo, hi = next(intervals(rows, seed))
-    return dict(L_mbps=left, Q_mbps=right, ratio=ratio, lower95=lo, upper95=hi,
-                passes_5pct_margin=lo >= .95, lower_bound_at_least_parity=lo >= 1)
+    result = dict(L_mbps=left, Q_mbps=right, ratio=ratio, lower95=lo, upper95=hi,
+                  passes_5pct_margin=lo >= .95, lower_bound_at_least_parity=lo >= 1)
+    if rows[0]["cc"] == "auto":
+        result.update(auto_summary(rows))
+    return result
 
 
 def main():

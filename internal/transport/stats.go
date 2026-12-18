@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// ConnectionStats is a point-in-time snapshot. Counts cover all packet
-// number spaces, key generations and paths. LostPackets counts packets
+// ConnectionStats is a point-in-time snapshot. Unless noted, counts cover
+// all packet number spaces, key generations and paths. LostPackets counts packets
 // declared lost, even if they are later acknowledged. BytesSent includes
 // protected packet headers and payloads handed to the UDP output queue.
 type ConnectionStats struct {
@@ -31,6 +31,12 @@ type ConnectionStats struct {
 	CongestionWindow, BytesInFlight             int
 	PacingBytesPerSecond                        float64
 	ECNEnabled                                  bool
+	// ActiveCongestionControl names the sender's current algorithm on the
+	// control path, including when configured with "auto".
+	ActiveCongestionControl string
+	// CongestionSwitches counts automatic changes on the current control
+	// path since its congestion controller was initialized or reset.
+	CongestionSwitches uint64
 }
 
 // Stats returns counters and timing estimates without exposing live state,
@@ -56,6 +62,8 @@ func (c *Connection) Stats() ConnectionStats {
 	if cc != nil {
 		s.LatestRTT, s.SmoothedRTT, s.MinRTT, s.RTTVariance = cc.RTT.Latest, cc.RTT.Smoothed, cc.RTT.Min, cc.RTT.Variance
 		s.CongestionWindow, s.BytesInFlight = cc.Congestion.Window, cc.BytesInFlight()
+		s.ActiveCongestionControl = cc.ActiveCongestionControl()
+		s.CongestionSwitches = cc.CongestionSwitches()
 		s.PacingBytesPerSecond = cc.PacingRate()
 		s.ECNEnabled = c.cfg.EnableECN && cc.ECNEnabled()
 	}

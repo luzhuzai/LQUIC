@@ -96,7 +96,7 @@ type detector struct {
 
 // Controller owns packet history, RTT estimates, loss detection, PTO state,
 // and congestion control for all three QUIC packet number spaces. NewReno is
-// selected by default. Reno, CUBIC, BBRv1 and BBRv2 are available before sending.
+// selected by default. Select a fixed controller or automatic policy before sending.
 type Controller struct {
 	RTT                        RTTStats
 	Congestion                 Congestion
@@ -117,6 +117,7 @@ type Controller struct {
 	lastTimeout                time.Time
 	avoidanceRemainder         int
 	bbr                        *congestion.Controller
+	auto                       *autoControl
 	nextPacingTime             time.Time
 	pacer                      pacer
 	ecnTrial                   ecnTrial
@@ -154,7 +155,7 @@ func (c *Controller) EnableReno() error {
 }
 
 func (c *Controller) selectWindowController() error {
-	if c.bbr != nil || c.cubic != nil || c.reno {
+	if c.bbr != nil || c.cubic != nil || c.reno || c.auto != nil {
 		return errors.New("quic recovery: controller already selected")
 	}
 	for i := range c.spaces {
@@ -166,7 +167,7 @@ func (c *Controller) selectWindowController() error {
 }
 
 func (c *Controller) enableBBR(config congestion.Config, v2 bool) error {
-	if c.bbr != nil || c.cubic != nil || c.reno {
+	if c.bbr != nil || c.cubic != nil || c.reno || c.auto != nil {
 		return ErrBBRAlreadyEnabled
 	}
 	for i := range c.spaces {
@@ -245,10 +246,7 @@ func (c *Controller) OnPacketSent(space Space, p SentPacket) error {
 			return ErrInvalidSentPacket
 		}
 		if c.bbr != nil {
-			if err := c.bbr.OnPacketSent(congestion.Packet{
-				ID: bbrPacketID(space, p.Number), Bytes: p.Bytes, SentAt: p.SentAt,
-				AckEliciting: p.AckEliciting, InFlight: true,
-			}); err != nil {
+			if err := c.bbr.OnPacketSent(p.bbrPacket(space)); err != nil {
 				return fmt.Errorf("%w: BBR send accounting: %v", ErrInvalidSentPacket, err)
 			}
 		}
@@ -366,6 +364,7 @@ func (c *Controller) AppendAcknowledged(scratch []SentPacket, space Space, range
 		d.largestAcked, d.hasAcked = largest, true
 	}
 	flight := c.BytesInFlight()
+	observe := c.auto != nil && c.autoEligible(space, flight, now)
 	var largestSentAt time.Time
 	var newlyMarked ECNCounts
 	hasAckElicitingAck := false
@@ -412,6 +411,11 @@ func (c *Controller) AppendAcknowledged(scratch []SentPacket, space Space, range
 	kept := d.auxiliary[:0]
 	for _, p := range d.auxiliary {
 		if contains(valid, p.Number) {
+			if c.auto != nil && space == Application && autoSample(p) {
+				// An in-flight packet in auxiliary was declared lost.
+				// A late ACK makes the loss evidence ambiguous.
+				c.auto.reordered = true
+			}
 			noteAck(p)
 		} else {
 			kept = append(kept, p)
@@ -447,6 +451,12 @@ func (c *Controller) AppendAcknowledged(scratch []SentPacket, space Space, range
 	lost = c.detectLost(space, d, now, flight)
 	if len(acked) > 0 && c.bbr == nil {
 		c.onCongestionAck(acked, now, flight)
+	}
+	if observe && len(acked) != 0 && !now.Before(c.auto.retryAt) {
+		if p := acked[len(acked)-1]; p.Number != largest || !autoSample(p) {
+			sample = 0
+		}
+		c.observeAuto(acked, now, sample, flight)
 	}
 	c.updatePacer(now, 0)
 	return acked, lost, nil
@@ -534,6 +544,9 @@ func (c *Controller) detectLost(space Space, d *detector, now time.Time, flight 
 	}
 	d.consume(end, kept)
 	if len(lost) > 0 {
+		if c.auto != nil && c.autoEligible(space, flight, now) {
+			c.auto.noteLoss(lost, now)
+		}
 		for _, p := range lost {
 			c.Congestion.BytesInFlight -= p.Bytes
 			if p.MTUProbe {
@@ -906,6 +919,8 @@ func (c *Controller) SendAllowance() int {
 
 func (c *Controller) BytesInFlight() int { return c.Congestion.BytesInFlight }
 
+const windowPacingGain = 1.25
+
 // PacingRate returns bytes per second. Window-based algorithms send at
 // 1.25 cwnd per smoothed RTT (RFC 9002 §7.7).
 func (c *Controller) PacingRate() float64 {
@@ -917,7 +932,7 @@ func (c *Controller) PacingRate() float64 {
 		if rtt <= 0 {
 			rtt = time.Millisecond
 		}
-		return 1.25 * float64(c.Congestion.Window) / rtt.Seconds()
+		return windowPacingGain * float64(c.Congestion.Window) / rtt.Seconds()
 	}
 	return c.bbr.PacingRate()
 }
@@ -952,6 +967,13 @@ func (c *Controller) syncBBR() {
 // the full QUIC packet-number range and avoid per-space ID collisions.
 func bbrPacketID(space Space, number uint64) uint64 {
 	return number<<2 | uint64(space)
+}
+
+func (p *SentPacket) bbrPacket(space Space) congestion.Packet {
+	return congestion.Packet{
+		ID: bbrPacketID(space, p.Number), Bytes: p.Bytes, SentAt: p.SentAt,
+		AckEliciting: p.AckEliciting, InFlight: p.InFlight,
+	}
 }
 
 func maxInt(a, b int) int {

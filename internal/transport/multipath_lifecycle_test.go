@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/luzhuzai/LQUIC/internal/recovery"
 	"github.com/luzhuzai/LQUIC/internal/tlsquic"
 	"github.com/luzhuzai/LQUIC/internal/wire"
 	"github.com/luzhuzai/LQUIC/multipath"
@@ -14,9 +15,23 @@ import (
 
 func newLifecycleConn(t *testing.T) *Connection {
 	t.Helper()
+	return newLifecycleConnWithController(t, "")
+}
+
+func newLifecycleConnWithController(t *testing.T, name string) *Connection {
+	t.Helper()
 	c := bareConnectionForCloseTest()
 	c.cfg.Role = Client
 	c.cfg.MaxDatagramSize = 1250
+	c.cfg.CongestionControl = name
+	if name != "" {
+		cc, err := makeController(c.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cc.SetHandshakeConfirmed()
+		c.recovery = cc
+	}
 	c.cfg.LocalConnID = []byte("localcid")
 	c.cfg.PeerConnID = []byte("serverid")
 	c.cfg.Multipath = &multipath.Config{MaxPaths: 3}
@@ -251,4 +266,48 @@ func TestMultipathRetireSoleUnusedCID(t *testing.T) {
 	if c.mp.local[string(old)] != nil || r.ids.localCurrent != 1 || len(r.ids.local) != 1 || !c.pathFrameObsoleteLocked(wire.PathNewConnectionIDFrame{PathID: 1, Sequence: 0}) {
 		t.Fatal("failed to replace retired CID of an unvalidated path")
 	}
+}
+
+func TestAutoStatsFollowControlPath(t *testing.T) {
+	c := newLifecycleConnWithController(t, "auto")
+	r := c.mp.routes[1]
+	r.path, r.ready = lifecyclePath(c), true
+	if err := c.mp.applyStatus(r.id); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate sustained loss only on the secondary path.
+	now, pn := time.Unix(1, 0), uint64(0)
+	for i := range 40 {
+		first := pn
+		for n := r.cc.SendAllowance() / 1250; n > 0; n-- {
+			p := recovery.SentPacket{Number: pn, SentAt: now, Bytes: 1250, InFlight: true, AckEliciting: true}
+			if err := r.cc.OnPacketSent(recovery.Application, p); err != nil {
+				t.Fatal(err)
+			}
+			pn++
+		}
+		if i%6 == 0 && pn-first >= 4 {
+			first++
+		}
+		now = now.Add(25 * time.Millisecond)
+		rs := []recovery.Range{{Smallest: first, Largest: pn - 1}}
+		if _, _, err := r.cc.OnAckReceived(recovery.Application, rs, 0, now); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Microsecond)
+	}
+	check := func(name string, count uint64) {
+		t.Helper()
+		s := c.Stats()
+		if s.ActiveCongestionControl != name || s.CongestionSwitches != count {
+			t.Fatalf("got %s/%d, want %s/%d", s.ActiveCongestionControl, s.CongestionSwitches, name, count)
+		}
+	}
+	check("newreno", 0)
+	if err := c.closePrimaryLocked(true, 0); err != nil {
+		t.Fatal(err)
+	}
+	check("bbr", 1)
+	r.cc.ResetPath(now)
+	check("newreno", 0)
 }

@@ -63,6 +63,7 @@ func TestQUICConfigValidation(t *testing.T) {
 func TestQUICConfigValidBoundaries(t *testing.T) {
 	for _, q := range []*lquic.QUICConfig{
 		nil, {}, {MaxDatagramSize: 1200}, {MaxDatagramSize: 65527},
+		{CongestionControl: "auto"},
 		{InitialMaxStreamsBidi: 1 << 60, InitialMaxStreamsUni: 1 << 60, InitialMaxData: 1<<62 - 1},
 		{MaxBufferedBytes: 16, MaxStreamBufferedBytes: 8, InitialMaxData: 1024},
 		{UDPReadBuffer: -1, UDPWriteBuffer: -1, CongestionControl: "bbrv2", MaxIdleTimeout: time.Millisecond},

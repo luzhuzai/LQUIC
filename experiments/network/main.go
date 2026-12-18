@@ -26,6 +26,7 @@ import (
 )
 
 type machine struct {
+	BulkReceive                      bool `json:",omitempty"`
 	OS, Arch, Go, BootHash, Revision string
 	Dirty                            bool
 	Procs                            int
@@ -59,6 +60,8 @@ type stats struct {
 	Packets, Lost, Window uint64
 	RTT                   time.Duration
 	Version               uint32
+	ActiveController      string
+	Switches              uint64
 }
 
 type result struct {
@@ -71,6 +74,7 @@ type result struct {
 }
 
 type config struct {
+	bulkReceive                    bool
 	traceFile                      string
 	side, peer, cc, name           string
 	addr                           netip.AddrPort
@@ -87,6 +91,7 @@ func main() {
 	key := flag.String("key", "", "server private key (PEM)")
 	version := flag.Int("version", 1, "pin QUIC 1 or 2 (default 1 on sender, both on receiver)")
 	var cfg config
+	flag.BoolVar(&cfg.bulkReceive, "bulk-receive", false, "diagnostic LQUIC receiver with bounded adaptive stream credit")
 	flag.StringVar(&cfg.traceFile, "handshake-qlog", "", "capture the first LQUIC handshake during a diagnostic run")
 	flag.StringVar(&cfg.side, "side", "L", "L for LQUIC, Q for quic-go")
 	flag.StringVar(&cfg.peer, "peer", "", "receiver L or Q, defaults to -side")
@@ -103,6 +108,9 @@ func main() {
 	cfg.addr, err = netip.ParseAddrPort(*addr)
 	if err != nil || cfg.addr.Port() == 0 || cfg.addr.Addr().IsUnspecified() || cfg.addr.Addr().IsMulticast() {
 		log.Fatal("use a unicast IP:port")
+	}
+	if cfg.bulkReceive && (!*serve || cfg.side != "L") {
+		log.Fatal("bulk-receive requires an LQUIC receiver")
 	}
 	if cfg.peer == "" {
 		cfg.peer = cfg.side
@@ -168,6 +176,14 @@ func listen(cfg config, tc *tls.Config) error {
 		}
 		defer trace.finish()
 		conf := &l.QUICConfig{QLog: trace.recorder}
+		if cfg.bulkReceive {
+			// Keep initial flow control credit identical and allow growth
+			// only after sustained application reads on a measured path.
+			conf.MaxStreamBufferedBytes = 4 << 20
+			conf.AutoTuneReceiveWindow = true
+			conf.QuarterWindowUpdates = true
+			host.BulkReceive = true
+		}
 		if cfg.version != 0 {
 			if err := l.ConfigureVersions(conf, cfg.version); err != nil {
 				return err
@@ -263,7 +279,8 @@ func dial(ctx context.Context, cfg config, tc *tls.Config) (streamFunc, func() s
 		}
 		return func(ctx context.Context) (io.ReadWriteCloser, error) { return c.OpenStreamSync(ctx) }, func() stats {
 			s := c.ConnectionStats()
-			return stats{s.PacketsSent, s.PacketsLost, s.CongestionWindow, s.SmoothedRTT, uint32(c.ConnectionState().Version)}
+			return stats{Packets: s.PacketsSent, Lost: s.PacketsLost, Window: s.CongestionWindow,
+				RTT: s.SmoothedRTT, Version: uint32(c.ConnectionState().Version), ActiveController: "quic-go-default"}
 		}, func() { _ = c.CloseWithError(0, "") }, nil
 	}
 	trace, err := newTrace(cfg.traceFile)
@@ -294,7 +311,8 @@ func dial(ctx context.Context, cfg config, tc *tls.Config) (streamFunc, func() s
 	}
 	return func(ctx context.Context) (io.ReadWriteCloser, error) { return c.OpenStreamSync(ctx) }, func() stats {
 		s := c.Stats()
-		return stats{s.PacketsSent, s.LostPackets, uint64(s.CongestionWindow), s.SmoothedRTT, s.Version}
+		return stats{Packets: s.PacketsSent, Lost: s.LostPackets, Window: uint64(s.CongestionWindow),
+			RTT: s.SmoothedRTT, Version: s.Version, ActiveController: s.ActiveCongestionControl, Switches: s.CongestionSwitches}
 	}, func() { _ = cl.Close() }, nil
 }
 

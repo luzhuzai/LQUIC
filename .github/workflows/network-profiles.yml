@@ -3,7 +3,7 @@ name: QUIC controller profiles
 on:
   workflow_dispatch:
   push:
-    branches: ['codex/verify-v0.3.*']
+    branches: ['codex/verify-v0.3.*', 'codex/production-readiness']
     paths:
       - '.github/workflows/network-profiles.yml'
       - 'experiments/network/**'
@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [short, long, limited, loss, severe]
+        profile: [short, long, limited, loss, severe, long-bulk]
     defaults:
       run:
         working-directory: experiments/network

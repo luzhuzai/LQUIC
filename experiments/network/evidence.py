@@ -2,7 +2,7 @@
 import re
 
 
-CONTROLLERS = ("newreno", "reno", "cubic", "bbr", "bbr2")
+CONTROLLERS = ("newreno", "reno", "cubic", "bbr", "bbr2", "auto")
 
 
 def require_int(value, minimum):
@@ -24,6 +24,21 @@ def transfer(row, sender, receiver, controller, version):
     require_int(stats["Lost"], 0)
     if stats["Version"] != {1: 1, 2: 0x6B3343CF}[version]:
         raise ValueError("negotiated a different QUIC version")
+    if expected == "auto":
+        switches = stats.get("Switches")
+        require_int(switches, 0)
+        # The path starts with NewReno and alternates with BBRv1 on each switch.
+        active = "bbr" if switches % 2 else "newreno"
+        if switches >= 1 << 64 or stats.get("ActiveController") != active:
+            raise ValueError("inconsistent auto controller or switch count")
+
+
+def auto_summary(rows):
+    """Count transitions separately from the final controller on verified uploads."""
+    stats = [r["Stats"] for r in rows if r["Controller"] == "auto"]
+    return dict(switched_uploads=sum(s["Switches"] > 0 for s in stats),
+                total_switches=sum(s["Switches"] for s in stats),
+                finished_on_bbr=sum(s["ActiveController"] == "bbr" for s in stats))
 
 
 def impairment(row, delay_ms, loss, smoke):

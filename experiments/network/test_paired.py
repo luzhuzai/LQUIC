@@ -16,6 +16,11 @@ class EvidenceTests(unittest.TestCase):
             self.row[host] = dict(OS="linux", Arch="amd64", Go="go1.27.5", Procs=2,
                                   Dirty=False, Revision="abc", BootHash=str(i)*64)
 
+    def test_reject_diagnostic_credit(self):
+        self.row["Server"]["BulkReceive"] = True
+        with self.assertRaisesRegex(ValueError, "receiver configuration"):
+            paired.check(self.row, "abc", False)
+
     def test_controls(self):
         paired.check(self.row, "abc", False)
         for changes in (dict(BootHash="1"*64), dict(OS="darwin"), dict(Dirty=True),
@@ -30,6 +35,22 @@ class EvidenceTests(unittest.TestCase):
                         dict(Controller="newreno"), dict(timing_interrupted=True), dict(SHA256="")):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 paired.check({**self.row, **changes}, "abc", False)
+
+    def test_auto_requires_consistent_active_controller_and_switch_count(self):
+        row = dict(self.row, cc="auto", Controller="auto")
+        for active, switches in (("newreno", 0), ("bbr", 1), ("newreno", 2), ("bbr", 3)):
+            stats = dict(row["Stats"], ActiveController=active, Switches=switches)
+            paired.check(dict(row, Stats=stats), "abc", False)
+        for fields in (dict(Switches=0), dict(ActiveController="newreno"),
+                       dict(ActiveController="bbr", Switches=0),
+                       dict(ActiveController="newreno", Switches=1),
+                       dict(ActiveController="bbr2", Switches=1),
+                       dict(ActiveController="bbr", Switches=-1),
+                       dict(ActiveController="newreno", Switches=1 << 64),
+                       dict(ActiveController="bbr", Switches=True),
+                       dict(ActiveController="bbr", Switches=1.0)):
+            with self.subTest(fields), self.assertRaises(ValueError):
+                paired.check(dict(row, Stats={**row["Stats"], **fields}), "abc", True)
 
     def test_relay(self):
         for changes in (dict(Forwarded=98), dict(Forwarded=0), dict(Downstream=0), dict(Dropped=0),
