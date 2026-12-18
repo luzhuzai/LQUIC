@@ -87,6 +87,7 @@ type quicSample struct {
 	lost, pto, authFailures, inFlight, window, measured                 uint64
 	rttSeconds                                                          float64
 
+	streamBytes, retransmitQueuedBytes                     uint64
 	profiled, peakPending, queueFull, flowBlocked          uint64
 	congestionBlocked, pacingBlocked, amplificationBlocked uint64
 }
@@ -106,6 +107,8 @@ func (q *quicSample) add(s lquic.ConnectionStats) {
 	q.window += uint64(s.CongestionWindow)
 	if p := s.Performance; p != nil {
 		q.profiled++
+		q.streamBytes += p.StreamBytes
+		q.retransmitQueuedBytes += p.RetransmitQueuedBytes
 		q.peakPending = max(q.peakPending, uint64(p.QueueHigh))
 		q.queueFull += p.QueueFull
 		q.flowBlocked += p.FlowBlocked
@@ -139,6 +142,8 @@ func (q *quicSample) write(w io.Writer) {
 	}
 	metric(w, "quic_performance_connections", "gauge", "Sampled connections with performance statistics enabled.", q.profiled)
 	if q.profiled > 0 {
+		metric(w, "quic_stream_sent_bytes", "gauge", "STREAM payload bytes in packets composed on profiled connections, including repeats.", q.streamBytes)
+		metric(w, "quic_stream_retransmit_queued_bytes", "gauge", "STREAM payload bytes queued for retransmission on profiled connections, including repeats.", q.retransmitQueuedBytes)
 		metric(w, "quic_peak_pending_frames", "gauge", "Largest recorded pending frame count on any sampled connection with performance statistics.", q.peakPending)
 		metric(w, "quic_send_queue_full_events", "gauge", "Full send queue events recorded on sampled connections.", q.queueFull)
 		metric(w, "quic_flow_control_blocked_events", "gauge", "Flow control blocks recorded on sampled connections.", q.flowBlocked)

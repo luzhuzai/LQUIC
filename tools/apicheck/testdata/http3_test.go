@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"example.org/upgrade/demotls"
+	lquic "github.com/luzhuzai/LQUIC"
 	"github.com/luzhuzai/LQUIC/http3"
 	"github.com/luzhuzai/LQUIC/server"
 )
@@ -17,6 +18,15 @@ import (
 // Exercise the installed public API from an external module, with a verified
 // certificate and a new UDP listener for each version under test.
 func TestHTTP3Consumer(t *testing.T) {
+	t.Run("default", func(t *testing.T) { echoHTTP3(t, nil) })
+	// Keep the same public configurations across installation, upgrade
+	// and rollback. Include the BBRv2 spelling accepted by v0.2.0.
+	for _, cc := range []string{"newreno", "cubic", "bbr", "bbr2", "bbrv2"} {
+		t.Run(cc, func(t *testing.T) { echoHTTP3(t, &lquic.QUICConfig{CongestionControl: cc}) })
+	}
+}
+
+func echoHTTP3(t *testing.T, config *lquic.QUICConfig) {
 	cert, roots, err := demotls.LoopbackCertificate()
 	if err != nil {
 		t.Fatal(err)
@@ -27,7 +37,7 @@ func TestHTTP3Consumer(t *testing.T) {
 		if _, err := io.Copy(w, r.Body); err != nil {
 			t.Errorf("echo body: %v", err)
 		}
-	}), cfg, nil)
+	}), cfg, config)
 	ep, err := server.New(server.Config{Addr: "127.0.0.1:0", TLSConfig: cfg, QUICConfig: srv.QUICConfig})
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +48,7 @@ func TestHTTP3Consumer(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); _ = srv.Serve(ep) }()
 	defer func() { _ = ep.Close(); <-done }()
-	tr := http3.NewTransport(&tls.Config{RootCAs: roots}, nil)
+	tr := http3.NewTransport(&tls.Config{RootCAs: roots}, config)
 	defer tr.Close()
 	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
 	for _, size := range []int{1024, 65536} {

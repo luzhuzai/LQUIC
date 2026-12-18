@@ -25,10 +25,12 @@ Use `rate(lquic_native_worker_queue_drops_total[5m])` to track inbound UDP datag
 
 ## Investigate send delays
 
-Set `QUICConfig.EnablePerformanceStats` before creating the connections to monitor. This opts into additional per-connection counters and timing histograms. Compare `lquic_quic_performance_connections` with `lquic_quic_connections` to check coverage. When coverage is zero, the six gauges below are absent. An enabled sample with no blocking reports zero events.
+Set `QUICConfig.EnablePerformanceStats` before creating the connections to monitor. This opts into additional per-connection counters and timing histograms. Compare `lquic_quic_performance_connections` with `lquic_quic_connections` to check coverage. When coverage is zero, the eight gauges below are absent. An enabled sample with no blocking reports zero events.
 
 | Gauge | Meaning |
 | --- | --- |
+| `lquic_quic_stream_sent_bytes` | STREAM payload in composed packets, including repeated data. |
+| `lquic_quic_stream_retransmit_queued_bytes` | STREAM payload requeued for retransmission. The same range can be queued more than once and can be canceled before transmission. |
 | `lquic_quic_peak_pending_frames` | Largest recorded pending frame count on any sampled connection, including control frames. This peak can predate the scrape window. |
 | `lquic_quic_send_queue_full_events` | Writes that encountered a full transport send queue. |
 | `lquic_quic_flow_control_blocked_events` | Stream or connection flow control limited a write. |
@@ -37,3 +39,5 @@ Set `QUICConfig.EnablePerformanceStats` before creating the connections to monit
 | `lquic_quic_amplification_blocked_events` | The anti-amplification limit prevented transmission. |
 
 The event gauges sum recorded occurrences over the lifetimes of the sampled connections. Retries may record multiple events for the same write. Compare cohorts with similar connection ages and sampling coverage.
+
+For a controller rollout, keep baseline and candidate scrapes separate. Compare the two STREAM byte gauges alongside application goodput, request latency, queue saturation and the connection count. Queued bytes can include repeated repairs and exclude payload lost without retransmission. Dividing them by sent bytes does not estimate a packet loss probability. Avoid applying counter rates to these lifetime gauges, which decrease as connections retire.

@@ -100,9 +100,9 @@ func TestScrape(t *testing.T) {
 
 func TestPerformanceSample(t *testing.T) {
 	sources := []*transport.PerformanceStats{
-		{QueueHigh: 31, QueueFull: 2, FlowBlocked: 3, CongestionBlocked: 4, PacingBlocked: 5, AmplificationBlocked: 6},
+		{StreamBytes: 9000, RetransmitQueuedBytes: 1200, QueueHigh: 31, QueueFull: 2, FlowBlocked: 3, CongestionBlocked: 4, PacingBlocked: 5, AmplificationBlocked: 6},
 		nil,
-		{QueueHigh: 7, QueueFull: 11, FlowBlocked: 13, CongestionBlocked: 17, PacingBlocked: 19, AmplificationBlocked: 23},
+		{StreamBytes: 3000, RetransmitQueuedBytes: 75, QueueHigh: 7, QueueFull: 11, FlowBlocked: 13, CongestionBlocked: 17, PacingBlocked: 19, AmplificationBlocked: 23},
 		{},
 	}
 	h := NewHandler(func(add func(lquic.ConnectionStats)) {
@@ -111,12 +111,14 @@ func TestPerformanceSample(t *testing.T) {
 		}
 	})
 	want := map[string]string{
-		"lquic_quic_peak_pending_frames":          "31",
-		"lquic_quic_send_queue_full_events":       "13",
-		"lquic_quic_flow_control_blocked_events":  "16",
-		"lquic_quic_congestion_blocked_events":    "21",
-		"lquic_quic_pacing_blocked_events":        "24",
-		"lquic_quic_amplification_blocked_events": "29",
+		"lquic_quic_stream_sent_bytes":              "12000",
+		"lquic_quic_stream_retransmit_queued_bytes": "1275",
+		"lquic_quic_peak_pending_frames":            "31",
+		"lquic_quic_send_queue_full_events":         "13",
+		"lquic_quic_flow_control_blocked_events":    "16",
+		"lquic_quic_congestion_blocked_events":      "21",
+		"lquic_quic_pacing_blocked_events":          "24",
+		"lquic_quic_amplification_blocked_events":   "29",
 	}
 	got := readSample(t, scrape(h, http.MethodGet).Body.String())
 	if got["lquic_quic_connections"] != "4" || got["lquic_quic_performance_connections"] != "3" {
