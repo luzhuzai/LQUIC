@@ -10,6 +10,20 @@ The [controller diagnostics workflow](../../.github/workflows/network-profiles.y
 | loss | 25 ms | 1% | 100 Mbit/s | How much throughput survives random losses? |
 | severe | 80 ms | 2% | 20 Mbit/s | How consistent is recovery on a long, lossy link? |
 
+### Large transfers on long paths
+
+`long-bulk` repeats the `long` path with the following explicit settings on the LQUIC receiver. The quic-go endpoint uses its usual defaults. The initial credit stays at 1 MiB. The stream can grow to 4 MiB after sustained reads. Streams still share a 32 MiB connection budget for buffered payload. The process also needs memory for metadata and transport state. Check available memory and the number of concurrent active streams before raising a limit.
+
+```go
+cfg := &lquic.QUICConfig{
+    MaxStreamBufferedBytes: 4 << 20,
+    AutoTuneReceiveWindow: true,
+    QuarterWindowUpdates: true,
+}
+```
+
+The server reports this option in the stream receipt. The regular paired matrix rejects these records. The workflow exercises both long-path profiles and the four other path conditions.
+
 ## Reading the results
 
 Start with the profiles closest to your observed RTT, loss and uplink capacity. For large uploads, compare the median verified Mbit/s across ten blocks. The paired ratio divides each controller's goodput by quic-go's in the same block, then takes the median of those ten ratios. A ratio of 1 means parity in that statistic.
@@ -42,3 +56,9 @@ Set the sending endpoint's `QUICConfig.CongestionControl` before establishing a 
 - `bbr` and `bbr2` use the [local bandwidth and RTT models](../../internal/congestion). Evaluate both throughput and delay under contention before using a result from an isolated flow.
 
 Following the repair priority in the [quic-go framer](https://github.com/quic-go/quic-go/blob/v0.66.0/framer.go#L160-L205), LQUIC searches up to 128 pending frames to place missing data before later offsets on that stream, stopping at control frames and encryption boundaries. In congestion avoidance, single-path window controllers restrict write-ahead to approximately two flights with a 16-frame floor and a 128-frame ceiling.
+
+### Rate samples during BBRv1 probes
+
+A 200 ms ProbeRTT can span many delivery rounds on a short path. The four-packet cap limits delivery independently of capacity. LQUIC keeps timing the probe but excludes these rounds from the ten-round bandwidth history, even for probe packets acknowledged after exit. [QUICHE](https://github.com/google/quiche/blob/0166b90f63b1d2d24d51a1b15845d38a4fe6a89c/quiche/quic/core/congestion_control/bbr_sender.cc#L623-L641) marks the sampler application-limited during this phase. With LQUIC a genuine capacity decrease during the probe can leave the previous maximum in the history for up to ten subsequent ordinary delivery rounds.
+
+The adaptive receiver experiment draws on [quic-go's credit updates](https://github.com/quic-go/quic-go/blob/v0.66.0/flow_controller_base.go#L33-L70) and its [25% update threshold](https://github.com/quic-go/quic-go/blob/v0.66.0/internal/protocol/params.go#L26-L27). LQUIC retains its own RTT and consumption tests and explicit buffer budgets.

@@ -86,7 +86,8 @@ type sentPacket struct {
 	deliveredTime   time.Time
 	firstSentTime   time.Time
 	txInFlight      int
-	probe           bool
+	probe           bool // BBRv2 ProbeBW up phase
+	probeRTT        bool // BBRv1 packet sent under the four-datagram cap
 	appLimited      bool
 }
 
@@ -118,6 +119,7 @@ type Controller struct {
 	maxBandwidth         float64
 	bandwidthFilter      []bandwidthSample
 	roundCount           uint64
+	bandwidthRound       uint64 // BBRv1 filter age, excluding ProbeRTT rounds
 	roundEndDelivered    uint64
 	hasRound             bool
 	fullBandwidth        float64
@@ -239,6 +241,7 @@ func (c *Controller) OnPacketSent(packet Packet) error {
 		firstSentTime:   c.firstSentTime,
 		txInFlight:      c.bytesInFlight,
 		probe:           c.v2 != nil && c.state == ProbeBW && c.v2.phase == probeUp,
+		probeRTT:        c.v2 == nil && c.state == ProbeRTT,
 		appLimited:      c.appLimited || c.delivered < c.appLimitedUntil,
 	}
 	return nil
@@ -278,7 +281,7 @@ func (c *Controller) OnPacketAcked(ack Ack) error {
 	}
 	if p.InFlight {
 		c.maybeAdvanceRound(p, sample.appLimited)
-		if sample.valid {
+		if sample.valid && !p.probeRTT && (c.v2 != nil || c.state != ProbeRTT) {
 			c.updateBandwidth(sample, ack.AckedAt)
 		}
 		if c.v2 != nil {
@@ -437,10 +440,10 @@ func (c *Controller) updateBandwidth(sample rateSample, _ time.Time) {
 	}
 	// A per-round maximum bounds this filter even on a very fast path.
 	n := len(c.bandwidthFilter)
-	if n > 0 && c.bandwidthFilter[n-1].round == c.roundCount {
+	if n > 0 && c.bandwidthFilter[n-1].round == c.bandwidthRound {
 		c.bandwidthFilter[n-1].rate = max(c.bandwidthFilter[n-1].rate, rate)
 	} else {
-		c.bandwidthFilter = append(c.bandwidthFilter, bandwidthSample{rate: rate, round: c.roundCount})
+		c.bandwidthFilter = append(c.bandwidthFilter, bandwidthSample{rate: rate, round: c.bandwidthRound})
 	}
 	c.maxBandwidth = max(c.maxBandwidth, rate)
 }
@@ -455,7 +458,11 @@ func (c *Controller) maybeAdvanceRound(p sentPacket, limited bool) {
 		c.hasRound = true
 		if c.v2 != nil {
 			c.v2.round(c)
-		} else {
+		} else if c.state != ProbeRTT && !p.probeRTT {
+			// A short path can complete dozens of rounds under the four-packet
+			// cap. Advance the probe timer, but don't age out the path estimate
+			// on those rounds, including their ACKs after leaving ProbeRTT.
+			c.bandwidthRound++
 			c.expireBandwidthFilter()
 		}
 		if !limited && c.state == Startup && c.maxBandwidth > 0 {
@@ -474,8 +481,8 @@ func (c *Controller) maybeAdvanceRound(p sentPacket, limited bool) {
 
 func (c *Controller) expireBandwidthFilter() {
 	cutoff := uint64(0)
-	if c.roundCount > bandwidthFilterRounds {
-		cutoff = c.roundCount - bandwidthFilterRounds + 1
+	if c.bandwidthRound > bandwidthFilterRounds {
+		cutoff = c.bandwidthRound - bandwidthFilterRounds + 1
 	}
 	kept := c.bandwidthFilter[:0]
 	maxRate := float64(0)

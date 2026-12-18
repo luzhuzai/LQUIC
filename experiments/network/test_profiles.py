@@ -70,6 +70,18 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "counters"):
             profiles.summarize(self.records, REVISION, "loss")
 
+    def test_bulk_requires_its_own_verified_receipt(self):
+        self.assertEqual(profiles.options("long"), profiles.options("long-bulk"))
+        record = example(0, "reno", "long-bulk")
+        with self.assertRaisesRegex(ValueError, "receiver configuration"):
+            profiles.check(record, REVISION, "long-bulk", 0, "reno")
+        record["trial"]["Server"]["BulkReceive"] = True
+        profiles.check(record, REVISION, "long-bulk", 0, "reno")
+        record["profile"] = "long"
+        with self.assertRaisesRegex(ValueError, "receiver configuration"):
+            profiles.check(record, REVISION, "long", 0, "reno")
+        profiles.check(example(0, profiles.BASELINE, "long-bulk"), REVISION, "long-bulk", 0, profiles.BASELINE)
+
     def test_clean_profile_allows_zero_drops(self):
         records = [example(*case, profile="short") for case in profiles.schedule()]
         for record in records:

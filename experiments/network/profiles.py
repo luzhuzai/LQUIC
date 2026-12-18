@@ -26,6 +26,7 @@ PROFILES = {
     "loss": (12500, 1, 100),
     "severe": (40000, 2, 20),
 }
+PROFILES["long-bulk"] = PROFILES["long"]
 BASELINE = "quic-go-default"
 CASES = (*CONTROLLERS, BASELINE)
 SEED, ROUNDS, WARM, DURATION = 9369, 10, 2, 10
@@ -58,7 +59,11 @@ def check(record, revision, profile, block, cc):
     require_int(row["Elapsed"], DURATION * 10**9)
     require_int(row["Stats"]["RTT"], PROFILES[profile][0] * 1600)  # 80% of nominal RTT
     host = row["Client"]
-    if (host != row["Server"] or host["OS"] != "linux" or host["Dirty"] is not False
+    server = row["Server"].copy()
+    bulk = server.pop("BulkReceive", False)
+    if bulk is not (profile == "long-bulk" and side == "L") or "BulkReceive" in host:
+        raise ValueError("incorrect receiver configuration")
+    if (host != server or host["OS"] != "linux" or host["Dirty"] is not False
             or not re.fullmatch(r"[0-9a-f]{64}", host["BootHash"])
             or not revision or host["Revision"] != revision):
         raise ValueError("expected one clean Linux build of this revision on one kernel")
@@ -110,6 +115,8 @@ def trial(args, cert, key, record):
         out = stack.enter_context(log.open("x"))
         listener = netns.probe(b, 60, args.binary, cert, 1) + [
             "-serve", "-key", str(key), "-side", side]
+        if args.profile == "long-bulk" and side == "L":
+            listener.append("-bulk-receive")
         proc = subprocess.Popen(listener, stdout=out, stderr=subprocess.STDOUT)
         stack.callback(netns.stop_listener, b, proc)
         deadline = time.monotonic() + 5

@@ -16,6 +16,11 @@ class EvidenceTests(unittest.TestCase):
             self.row[host] = dict(OS="linux", Arch="amd64", Go="go1.27.5", Procs=2,
                                   Dirty=False, Revision="abc", BootHash=str(i)*64)
 
+    def test_reject_diagnostic_credit(self):
+        self.row["Server"]["BulkReceive"] = True
+        with self.assertRaisesRegex(ValueError, "receiver configuration"):
+            paired.check(self.row, "abc", False)
+
     def test_controls(self):
         paired.check(self.row, "abc", False)
         for changes in (dict(BootHash="1"*64), dict(OS="darwin"), dict(Dirty=True),

@@ -19,6 +19,8 @@ def check(row, revision, smoke, *, interop=False):
     receiver = opposite(row["side"]) if interop else row["side"]
     transfer(row, row["side"], receiver, row["cc"], row["version"])
     impairment(row, row["delay_ms"], row["loss"], smoke)
+    if any(row[side].get("BulkReceive", False) is not False for side in ("Server", "Client")):
+        raise ValueError("non-default receiver configuration")
     if row["timing_interrupted"]:
         raise ValueError("suspend or wall clock discontinuity")
     if smoke:

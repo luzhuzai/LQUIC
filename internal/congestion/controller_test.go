@@ -171,3 +171,66 @@ func TestAppLimitedDoesNotExitStartup(t *testing.T) {
 		}
 	}
 }
+
+func TestBBRv1ProbeRTTPreservesBandwidthWindow(t *testing.T) {
+	const rtt = 2 * time.Millisecond
+	c, err := New(Config{MinRTTWindow: time.Second, ProbeRTTDuration: 100 * rtt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1, 0)
+	var id uint64
+	send := func() {
+		t.Helper()
+		id++
+		if err := c.OnPacketSent(Packet{ID: id, Bytes: 1200, SentAt: now, AckEliciting: true, InFlight: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ack := func(n uint64) {
+		t.Helper()
+		now = now.Add(rtt)
+		for i := id - n + 1; i <= id; i++ {
+			if err := c.OnPacketAcked(Ack{ID: i, AckedAt: now, RTT: rtt}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for range 12 {
+		for range 10 {
+			send()
+		}
+		ack(10)
+	}
+	bw, cwnd := c.Bandwidth(), c.Cwnd()
+	if c.State() != ProbeBW || bw != 6e6 || cwnd <= 4800 {
+		t.Fatalf("before probe: state=%v bw=%g cwnd=%d", c.State(), bw, cwnd)
+	}
+	now = now.Add(time.Second)
+	c.Tick(now)
+	if c.State() != ProbeRTT || c.Cwnd() != 4800 {
+		t.Fatalf("expected ProbeRTT, got %v cwnd=%d", c.State(), c.Cwnd())
+	}
+	for range 99 {
+		send()
+		ack(1)
+	}
+	send() // This packet's ACK arrives after the timer exits ProbeRTT.
+	c.Tick(now.Add(rtt))
+	ack(1)
+	if c.State() != ProbeBW || c.Bandwidth() != bw || c.Cwnd() < cwnd {
+		t.Fatalf("after probe: state=%v bw=%g cwnd=%d", c.State(), c.Bandwidth(), c.Cwnd())
+	}
+	// The old maximum must still expire after ten ordinary delivery rounds.
+	for i := 1; i <= bandwidthFilterRounds; i++ {
+		send()
+		ack(1)
+		want := bw
+		if i == bandwidthFilterRounds {
+			want = 6e5
+		}
+		if c.Bandwidth() != want || len(c.bandwidthFilter) > bandwidthFilterRounds {
+			t.Fatalf("round=%d bw=%g want=%g filter=%v", i, c.Bandwidth(), want, c.bandwidthFilter)
+		}
+	}
+}
