@@ -336,7 +336,7 @@ The [LQUIC client configuration for XQUIC tests](xquic_interop_test.go) includes
 This branch contains unreleased work. The example above installs the exact checked-out revision once it is available on GitHub. See [release validation](docs/release-validation.md) for the performance criteria and the external evidence needed before promotion.
 
 - Set `server.Config.PacketWorkers` to run multiple packet schedulers on a single UDP port. Zero and one select the default single worker. Watch `srv.WorkerQueueDrops()` for full queues in multi-worker mode. See [scale tests](experiments/scale/README.md).
-- Compare all five algorithms in the [Linux controller profiles](experiments/network/PROFILES.md). Set `QUICConfig.CongestionControl` on the sender. The default `newreno` halves the window on loss. The optional `reno` retains 70% before applying the minimum window.
+- See [measured controller recommendations](docs/controller-selection.md) and the [Linux test profiles](experiments/network/PROFILES.md). Set `QUICConfig.CongestionControl` on the sender. The default `newreno` halves the window on loss. The optional `reno` retains 70% before applying the minimum window.
 - Use [network tests](experiments/network/README.md) for loss, delay, congestion control and interoperability. Expose [aggregate metrics](metrics/README.md) only on a private diagnostics endpoint.
 
 [CI](.github/workflows/native.yml) runs the native tests on Linux, macOS and Windows with Go 1.27.x and also checks Go 1.26.x on Linux.

@@ -2,6 +2,8 @@
 
 A candidate is identified by its full Git commit. A branch under `codex/` is a development snapshot. Only published [GitHub releases](https://github.com/luzhuzai/LQUIC/releases) identify completed milestones.
 
+See [controller selection](controller-selection.md) for measured examples of how receive credit, delay and random loss affect bulk uploads.
+
 ## Reproduce a candidate
 
 1. Use a clean checkout. Record the SHA, Go version, runner type, CPU budget, network topology, configured limits and peer versions. Keep credentials and raw application traffic out of the repository.
