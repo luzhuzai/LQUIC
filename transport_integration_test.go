@@ -90,6 +90,7 @@ func TestVersionNegotiationAndControllers(t *testing.T) {
 		client, server []uint32
 		want           uint32
 	}{
+		{"reno", []uint32{v1, v2}, []uint32{v1, v2}, v1},
 		{"newreno", []uint32{v1, v2}, []uint32{v2, v1}, v2},
 		{"bbr", []uint32{v2, v1}, []uint32{v1, v2}, v1},
 		{"cubic", []uint32{v1, v2}, []uint32{v2}, v2},

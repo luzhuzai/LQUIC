@@ -255,7 +255,7 @@ func Echo(ctx context.Context, addr, name string, roots *x509.CertPool, body []b
 | 参数 | 默认值 | 调整方式 |
 | --- | --- | --- |
 | QUIC 版本 | 优先 v1，支持 v2 | `lquic.ConfigureVersions(q, lquic.QUICVersion2, lquic.QUICVersion1)` 调整顺序，只传一个版本可锁定 |
-| 拥塞控制 | `newreno` | `CongestionControl` 可选 `cubic`、`bbr`、`bbr2`，建议在目标链路上对照测试 |
+| 拥塞控制 | `newreno` | `CongestionControl` 可选 `reno`、`cubic`、`bbr`、`bbr2`，建议在目标链路上对照测试 |
 | 初始接收额度 | 连接 16 MiB，每流 1 MiB | `InitialMaxData`、`InitialMaxStreamData*` |
 | 接收缓冲上限 | 连接 32 MiB，每流 1 MiB | `MaxBufferedBytes`、`MaxStreamBufferedBytes`。启用 `AutoTuneReceiveWindow` 后，接收窗口可在缓冲上限内增长 |
 | 对端可开流数 | 双向、单向各 100 | `InitialMaxStreamsBidi`、`InitialMaxStreamsUni` |
@@ -297,7 +297,7 @@ Go 标准库 `crypto/tls.QUICConn` 负责 TLS 1.3 握手和密钥事件。LQUIC 
 | --- | --- | --- |
 | [QUIC 传输](internal/transport) | v1/v2、版本协商、双向流与单向流、连接迁移、连接 ID 轮换 | [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000)、[9368](https://www.rfc-editor.org/rfc/rfc9368)、[9369](https://www.rfc-editor.org/rfc/rfc9369) |
 | [TLS](internal/tlsquic) 与 [包保护](internal/packetprotection) | TLS 1.3、会话恢复、0-RTT、密钥更新 | [RFC 9001](https://www.rfc-editor.org/rfc/rfc9001) |
-| [丢包恢复](internal/recovery) 与 [拥塞控制](internal/congestion) | ACK、RTT、PTO、发送节奏控制，可选 NewReno、CUBIC、BBR、BBRv2 | [RFC 9002](https://www.rfc-editor.org/rfc/rfc9002) |
+| [丢包恢复](internal/recovery) 与 [拥塞控制](internal/congestion) | ACK、RTT、PTO、发送节奏控制，可选 NewReno、Reno、CUBIC、BBR、BBRv2 | [RFC 9002](https://www.rfc-editor.org/rfc/rfc9002) |
 | [QUIC 扩展](extensions.go) | DATAGRAM、[路径 MTU 探测](internal/transport/mtu.go) | [RFC 9221](https://www.rfc-editor.org/rfc/rfc9221)、[8899](https://www.rfc-editor.org/rfc/rfc8899) |
 | [HTTP/3](http3) | 连接池、全双工正文、尾部字段、服务端推送、动态优先级、GOAWAY、ORIGIN | [RFC 9114](https://www.rfc-editor.org/rfc/rfc9114)、[9218](https://www.rfc-editor.org/rfc/rfc9218)、[9412](https://www.rfc-editor.org/rfc/rfc9412) |
 | [QPACK](internal/qpack) | 静态表和动态表、阻塞流限制、敏感字段禁止索引 | [RFC 9204](https://www.rfc-editor.org/rfc/rfc9204) |
@@ -336,6 +336,7 @@ Go 标准库 `crypto/tls.QUICConn` 负责 TLS 1.3 握手和密钥事件。LQUIC 
 此分支包含尚未发布的功能。前面的安装示例使用当前检出且已推送到 GitHub 的提交。[发布验收说明](docs/release-validation.md)列出了性能标准和各阶段所需的外部证据。
 
 - 设置 `server.Config.PacketWorkers` 可在同一个 UDP 端口上启用多个调度器。零和一均使用默认单工作协程。多工作协程模式下，用 `srv.WorkerQueueDrops()` 观察队列溢出。详见[规模测试](experiments/scale/README.md)。
+- [Linux 拥塞控制测试](experiments/network/PROFILES.md)在五种链路上对比所有算法。发送端用 `QUICConfig.CongestionControl` 选择算法。默认 `newreno` 每次拥塞事件将窗口减半，`reno` 保留 70%，两者都保留最小窗口。
 - 通过[网络测试](experiments/network/README.md)验证丢包、延迟、拥塞控制与互通。[聚合监控指标](metrics/README.md)只应开放在受保护的内部诊断端点。
 
 [持续集成](.github/workflows/native.yml) 在 Linux、macOS 和 Windows 上运行 Go 1.27.x 测试，并在 Linux 上检查 Go 1.26.x 兼容性。

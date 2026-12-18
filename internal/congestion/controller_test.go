@@ -6,6 +6,24 @@ import (
 	"time"
 )
 
+func TestCubicLossWithPacketizationSlack(t *testing.T) {
+	const mss = 1200
+	for _, test := range []struct{ flight, want int }{
+		{13200, 8400}, // a PTO probe must not inflate the reduction base
+		{12000, 8400},
+		{11790, 8400}, // ten slightly smaller datagrams
+		{10801, 8400},
+		{10800, 7560}, // an entire segment available
+		{6000, 4200},
+		{0, 2400},
+	} {
+		var c Cubic
+		if got := c.Reduce(12000, test.flight, mss); got != test.want {
+			t.Errorf("flight=%d: cwnd=%d want %d", test.flight, got, test.want)
+		}
+	}
+}
+
 func TestCubicFastConvergencePauseAndGrowth(t *testing.T) {
 	var c Cubic
 	now := time.Unix(1, 0)

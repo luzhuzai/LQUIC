@@ -18,12 +18,17 @@ type Cubic struct {
 
 const (
 	cubicC     = 0.4
-	cubicBeta  = 0.7
+	backoffNum = 7
+	backoffDen = 10
+	cubicBeta  = float64(backoffNum) / backoffDen
 	cubicAlpha = 3 * (1 - cubicBeta) / (1 + cubicBeta)
 )
 
-// Reduce starts a new epoch after loss or CE. The decrease uses actual
-// flight size so a previously idle sender doesn't retain an oversized cwnd.
+// Reduce starts a new epoch after loss or CE. A fractional segment left
+// in the window cannot accommodate another full datagram. In that case
+// use the congestion window as permitted by RFC 9438 §4.6. Recovery
+// suppresses growth for application-limited packets and underused flights.
+// Otherwise keep using flight size to avoid retaining an idle window.
 func (c *Cubic) Reduce(window, flight, mss int) int {
 	c.prior = float64(window) / float64(mss)
 	if c.prior < c.wMax {
@@ -33,7 +38,16 @@ func (c *Cubic) Reduce(window, flight, mss int) int {
 	}
 	c.epoch = time.Time{}
 	c.fraction = 0
-	return max(2*mss, int(float64(min(window, flight))*cubicBeta))
+	if window-flight < mss {
+		flight = window
+	}
+	return max(2*mss, Backoff70(flight))
+}
+
+// Backoff70 retains seven tenths of the byte window for Reno and CUBIC.
+// Divide first to avoid integer overflow and round down exactly once.
+func Backoff70(window int) int {
+	return window/backoffDen*backoffNum + window%backoffDen*backoffNum/backoffDen
 }
 
 // Pause prevents application-limited time from advancing the cubic curve.

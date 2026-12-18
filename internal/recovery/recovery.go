@@ -7,6 +7,7 @@ package recovery
 import (
 	"errors"
 	"fmt"
+	"math/bits"
 	"sort"
 	"time"
 
@@ -95,7 +96,7 @@ type detector struct {
 
 // Controller owns packet history, RTT estimates, loss detection, PTO state,
 // and congestion control for all three QUIC packet number spaces. NewReno is
-// selected by default. CUBIC, BBRv1 and BBRv2 are available before sending.
+// selected by default. Reno, CUBIC, BBRv1 and BBRv2 are available before sending.
 type Controller struct {
 	RTT                        RTTStats
 	Congestion                 Congestion
@@ -111,9 +112,10 @@ type Controller struct {
 	lossTimes                  map[uint64]time.Time
 	historySeq, lastPersistent uint64
 	ecnDisabled                bool
+	reno                       bool
 	cubic                      *congestion.Cubic
 	lastTimeout                time.Time
-	avoidanceAckedBytes        int
+	avoidanceRemainder         int
 	bbr                        *congestion.Controller
 	nextPacingTime             time.Time
 	pacer                      pacer
@@ -134,7 +136,25 @@ func (c *Controller) EnableBBRv2(config congestion.Config) error {
 
 // EnableCubic selects RFC 9438 before sending the first packet.
 func (c *Controller) EnableCubic() error {
-	if c.bbr != nil || c.cubic != nil {
+	if err := c.selectWindowController(); err != nil {
+		return err
+	}
+	c.cubic = new(congestion.Cubic)
+	return nil
+}
+
+// EnableReno selects the QUICHE-style Reno backoff. Explicit NewReno and
+// the default retain the halving rule of RFC 9002 §7.3.2.
+func (c *Controller) EnableReno() error {
+	if err := c.selectWindowController(); err != nil {
+		return err
+	}
+	c.reno = true
+	return nil
+}
+
+func (c *Controller) selectWindowController() error {
+	if c.bbr != nil || c.cubic != nil || c.reno {
 		return errors.New("quic recovery: controller already selected")
 	}
 	for i := range c.spaces {
@@ -142,12 +162,11 @@ func (c *Controller) EnableCubic() error {
 			return errors.New("quic recovery: controller selection after a send")
 		}
 	}
-	c.cubic = new(congestion.Cubic)
 	return nil
 }
 
 func (c *Controller) enableBBR(config congestion.Config, v2 bool) error {
-	if c.bbr != nil || c.cubic != nil {
+	if c.bbr != nil || c.cubic != nil || c.reno {
 		return ErrBBRAlreadyEnabled
 	}
 	for i := range c.spaces {
@@ -564,14 +583,23 @@ func (c *Controller) onCongestionAck(acked []SentPacket, now time.Time, flight i
 		} else if c.cubic != nil {
 			cubicAcked = saturatingAddInt(cubicAcked, p.Bytes)
 		} else {
-			// Accumulate acknowledged bytes and add at most one MSS for
-			// each congestion window acknowledged (RFC 9002 Appendix B).
-			c.avoidanceAckedBytes = saturatingAddInt(c.avoidanceAckedBytes, p.Bytes)
-			if c.Congestion.Window > 0 && c.avoidanceAckedBytes >= c.Congestion.Window {
-				inc := c.avoidanceAckedBytes / c.Congestion.Window
-				c.avoidanceAckedBytes %= c.Congestion.Window
-				c.Congestion.Window = saturatingAddInt(c.Congestion.Window, saturatingMulInt(c.Congestion.MSS, inc))
+			// Spread the additive increase over the ACKs of a window. Carry
+			// sub-byte credit so splitting the feedback cannot erase growth.
+			// A single packet can contribute at most one MSS of increase.
+			w, mss := uint64(c.Congestion.Window), uint64(c.Congestion.MSS)
+			if w == 0 || mss == 0 {
+				continue
 			}
+			if c.reno {
+				// Match the number of full segments that can fit in the
+				// window, but credit only the bytes actually acknowledged.
+				w = max(mss, w/mss*mss)
+			}
+			hi, lo := bits.Mul64(mss, min(w, uint64(p.Bytes)))
+			lo, carry := bits.Add64(lo, uint64(c.avoidanceRemainder), 0)
+			inc, rem := bits.Div64(hi+carry, lo, w)
+			c.avoidanceRemainder = int(rem)
+			c.Congestion.Window = saturatingAddInt(c.Congestion.Window, int(inc))
 		}
 	}
 	if cubicAcked > 0 {
@@ -601,11 +629,15 @@ func (c *Controller) onCongestionEvent(sentAt, now time.Time, flight int) {
 	mss := maxInt(c.Congestion.MSS, 1200)
 	c.Congestion.recoveryStart = now
 	c.Congestion.SlowStartThresh = maxInt(c.Congestion.Window/2, saturatingMulInt(2, mss))
-	if c.cubic != nil {
+	if c.reno {
+		// Retain 70% using integer arithmetic without overflowing a large cwnd.
+		w := c.Congestion.Window
+		c.Congestion.SlowStartThresh = max(congestion.Backoff70(w), saturatingMulInt(2, mss))
+	} else if c.cubic != nil {
 		c.Congestion.SlowStartThresh = c.cubic.Reduce(c.Congestion.Window, flight, mss)
 	}
 	c.Congestion.Window = c.Congestion.SlowStartThresh
-	c.avoidanceAckedBytes = 0
+	c.avoidanceRemainder = 0
 }
 
 // LossTime returns the earliest time at which a packet can be declared lost.

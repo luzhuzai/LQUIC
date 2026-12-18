@@ -149,6 +149,27 @@ func TestCryptoReassemblyLevelDiscard(t *testing.T) {
 	}
 }
 
+func TestLongHeaderScratchLifetime(t *testing.T) {
+	for _, order := range [][]tlsquic.EncryptionLevel{
+		{tlsquic.LevelInitial, tlsquic.LevelHandshake},
+		{tlsquic.LevelInitial, tlsquic.LevelHandshake, tlsquic.LevelEarly},
+		{tlsquic.LevelInitial, tlsquic.LevelEarly, tlsquic.LevelHandshake},
+	} {
+		c := resetConnection()
+		c.rxPacket = make([]byte, 1200)
+		c.keysRead[tlsquic.LevelApplication] = new(packetprotection.Keys)
+		for _, level := range order {
+			c.keysRead[level] = new(packetprotection.Keys)
+		}
+		for i, level := range order {
+			c.discardLevelLocked(level)
+			if (c.rxPacket == nil) != (i == len(order)-1) {
+				t.Fatalf("discard order %v after %v: retained %d bytes", order, level, cap(c.rxPacket))
+			}
+		}
+	}
+}
+
 func BenchmarkCryptoReassembly(b *testing.B) {
 	payload := bytes.Repeat([]byte{0xac}, 64<<10)
 	b.ReportAllocs()

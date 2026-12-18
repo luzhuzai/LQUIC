@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from evidence import impairment, require_int, transfer
+from evidence import CONTROLLERS, impairment, require_int, transfer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
 from compare import intervals, timing_interrupted
@@ -124,7 +124,7 @@ def summarize(rows, seed):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--version", type=int, choices=(1, 2), default=1)
-    p.add_argument("--cc", choices=("newreno", "cubic", "bbr", "bbr2"), default="newreno")
+    p.add_argument("--cc", choices=CONTROLLERS, default="newreno")
     add_options(p)
     a, revision = prepare(p, p.parse_args())
     rows = run(a, revision)

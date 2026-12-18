@@ -90,6 +90,11 @@ func (c *Connection) discardLevelLocked(level tlsquic.EncryptionLevel) {
 	}
 	c.keysRead[level], c.keysWrite[level] = nil, nil
 	c.crypto[level] = cryptoRx{}
+	// Only long-header packets need a mutable receive copy. The last
+	// long-header read key can outlive handshake confirmation with 0-RTT.
+	if c.keysRead[tlsquic.LevelInitial] == nil && c.keysRead[tlsquic.LevelHandshake] == nil && c.keysRead[tlsquic.LevelEarly] == nil {
+		c.rxPacket = nil
+	}
 	if level == tlsquic.LevelInitial {
 		c.originalInitialRead = nil
 		c.clientHello = nil

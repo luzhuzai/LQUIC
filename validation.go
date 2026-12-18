@@ -30,7 +30,7 @@ func (q *QUICConfig) Validate() error {
 		return fmt.Errorf("%w: QUICVersion %#x is absent from Versions", ErrInvalidConfig, q.QUICVersion)
 	}
 	switch q.CongestionControl {
-	case "", "newreno", "cubic", "bbr", "bbr2", "bbrv2":
+	case "", "newreno", "reno", "cubic", "bbr", "bbr2", "bbrv2":
 	default:
 		return fmt.Errorf("%w: unsupported CongestionControl %q", ErrInvalidConfig, q.CongestionControl)
 	}

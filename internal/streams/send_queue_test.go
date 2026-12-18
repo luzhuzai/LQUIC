@@ -146,3 +146,25 @@ func BenchmarkStreamBuffer(b *testing.B) {
 		})
 	}
 }
+
+func TestQueueLimitChangesPreserveReservations(t *testing.T) {
+	var q SendQueue
+	wakes := 0
+	q.Start(8, 1200, false, func() { wakes++ }, nil)
+	if q.reserve(8) != 8 {
+		t.Fatal("initial admission")
+	}
+	q.UpdateLimit(3)
+	q.rollback(5)
+	if q.reserve(1) != 0 || q.occupied.Load() != 3 {
+		t.Fatal("shrink lost reservations")
+	}
+	q.rollback(1)
+	if wakes != 1 || q.reserve(4) != 1 {
+		t.Fatal("writer could not resume", wakes)
+	}
+	q.UpdateLimit(6)
+	if q.reserve(5) != 3 {
+		t.Fatal("expanded capacity was not available")
+	}
+}

@@ -2,6 +2,9 @@
 import re
 
 
+CONTROLLERS = ("newreno", "reno", "cubic", "bbr", "bbr2")
+
+
 def require_int(value, minimum):
     if type(value) is not int or value < minimum:
         raise ValueError(f"expected an integer >= {minimum}, got {value!r}")

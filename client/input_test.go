@@ -1,0 +1,74 @@
+package client
+
+import (
+	"context"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/luzhuzai/LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/udpio"
+)
+
+func TestReaderErrorDoesNotChangeQueuedPackets(t *testing.T) {
+	peer, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	udp, err := net.DialUDP("udp4", nil, peer.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udp.Close()
+	socket := udpio.New(udp)
+	want := socketPath(socket)
+	c := Client{input: make(chan udpInput, 3)}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.packetLoop(ctx, socket, new(transport.Connection))
+	}()
+	read := func() udpInput {
+		t.Helper()
+		select {
+		case in := <-c.input:
+			t.Cleanup(func() { udpio.ReleaseDatagram(in.buf) })
+			return in
+		case <-ctx.Done():
+			t.Fatal("packet reader did not deliver input")
+			return udpInput{}
+		}
+	}
+	send := func(b byte) udpInput {
+		t.Helper()
+		if _, err := peer.WriteToUDP([]byte{b}, udp.LocalAddr().(*net.UDPAddr)); err != nil {
+			t.Fatal(err)
+		}
+		return read()
+	}
+	first, second := send(1), send(2)
+	if err := udp.Close(); err != nil {
+		t.Fatal(err)
+	}
+	failed := read()
+	select {
+	case <-ctx.Done():
+		t.Fatal("reader did not exit")
+	case <-done:
+	}
+	for _, in := range []udpInput{first, second, failed} {
+		if in.socket != socket || in.path != want {
+			t.Fatal("lost original socket or path")
+		}
+	}
+	if first.udpSource != second.udpSource || first.err != nil || second.err != nil ||
+		len(first.buf) != 1 || first.buf[0] != 1 || len(second.buf) != 1 || second.buf[0] != 2 {
+		t.Fatal("queued packets lost their shared route or independent data")
+	}
+	if failed.err == nil || len(failed.buf) != 0 {
+		t.Fatal("missing terminal read error")
+	}
+}

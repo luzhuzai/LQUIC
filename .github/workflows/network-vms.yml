@@ -40,7 +40,7 @@ jobs:
           test -n "$kernel"
           sudo install -m 644 "/boot/$kernel" "$RUNNER_TEMP/kernel"
           echo "KERNEL=${kernel#vmlinuz-}" >> "$GITHUB_ENV"
-      - name: Boot two isolated guests and check 40 uploads
+      - name: Boot two isolated guests and check 48 uploads
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/guest-logs"

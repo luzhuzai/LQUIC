@@ -22,6 +22,8 @@ func controller(t *testing.T, name string) *Controller {
 		err = c.EnableBBRv2(congestion.Config{})
 	case "cubic":
 		err = c.EnableCubic()
+	case "reno":
+		err = c.EnableReno()
 	case "newreno":
 	default:
 		t.Fatal(name)
@@ -94,7 +96,7 @@ func TestRejectUnsentAckWithoutMutation(t *testing.T) {
 }
 
 func TestPersistentCongestionAndCrossSpaceDelivery(t *testing.T) {
-	for _, name := range []string{"newreno", "cubic", "bbr", "bbr2"} {
+	for _, name := range []string{"newreno", "reno", "cubic", "bbr", "bbr2"} {
 		t.Run(name, func(t *testing.T) {
 			for _, interrupt := range []bool{false, true} {
 				c := controller(t, name)
@@ -122,7 +124,7 @@ func TestPersistentCongestionAndCrossSpaceDelivery(t *testing.T) {
 }
 
 func TestECNValidationAndResponse(t *testing.T) {
-	for _, name := range []string{"newreno", "cubic", "bbr", "bbr2"} {
+	for _, name := range []string{"newreno", "reno", "cubic", "bbr", "bbr2"} {
 		t.Run(name, func(t *testing.T) {
 			c := controller(t, name)
 			for i := uint64(0); i < 10; i++ {
@@ -156,7 +158,7 @@ func TestECNValidationAndResponse(t *testing.T) {
 }
 
 func TestDiscardAndMigration(t *testing.T) {
-	for _, name := range []string{"newreno", "cubic", "bbr", "bbr2"} {
+	for _, name := range []string{"newreno", "reno", "cubic", "bbr", "bbr2"} {
 		t.Run(name, func(t *testing.T) {
 			c := controller(t, name)
 			send(t, c, Initial, 0, epoch, NotECT)
@@ -242,7 +244,7 @@ func TestHistoryBoundedAndLateAckBreaksLossRun(t *testing.T) {
 }
 
 func TestPacingAndECNProbeBudget(t *testing.T) {
-	for _, name := range []string{"newreno", "cubic", "bbr", "bbr2"} {
+	for _, name := range []string{"newreno", "reno", "cubic", "bbr", "bbr2"} {
 		t.Run(name, func(t *testing.T) {
 			c := controller(t, name)
 			for i := 0; i < 10; i++ {
@@ -273,7 +275,7 @@ func TestPacingAndECNProbeBudget(t *testing.T) {
 }
 
 func TestProbeAndRejectedEarlyData(t *testing.T) {
-	for _, name := range []string{"newreno", "cubic", "bbr", "bbr2"} {
+	for _, name := range []string{"newreno", "reno", "cubic", "bbr", "bbr2"} {
 		t.Run(name, func(t *testing.T) {
 			c := controller(t, name)
 			send(t, c, Initial, 0, epoch, NotECT)
@@ -321,7 +323,7 @@ func TestLossAlarmPreemptsPTO(t *testing.T) {
 }
 
 func TestWindowPacingUsesMeasuredRTT(t *testing.T) {
-	for _, name := range []string{"newreno", "cubic"} {
+	for _, name := range []string{"newreno", "reno", "cubic"} {
 		t.Run(name, func(t *testing.T) {
 			for _, rtt := range []time.Duration{0, time.Nanosecond, 40 * time.Microsecond, time.Millisecond, 25 * time.Millisecond, math.MaxInt64} {
 				c := controller(t, name)
@@ -374,6 +376,72 @@ func TestCubicDoesNotGrowOnAnIdleFlight(t *testing.T) {
 		ack(t, c, Application, 0, packets-1, epoch.Add(40*time.Microsecond), nil)
 		if c.Congestion.Window != initial {
 			t.Fatalf("cwnd grew for %d idle packets", packets)
+		}
+	}
+}
+
+func TestRenoBackoffAndRecovery(t *testing.T) {
+	for name, want := range map[string]int{"newreno": 6004, "reno": 8406} {
+		t.Run(name, func(t *testing.T) {
+			c := controller(t, name)
+			c.Congestion.Window = 12009
+			c.avoidanceRemainder = 1
+			c.onCongestionEvent(epoch, epoch.Add(time.Millisecond), 12000)
+			if c.Congestion.Window != want || c.Congestion.SlowStartThresh != want || c.avoidanceRemainder != 0 {
+				t.Fatalf("first reduction: %+v, remainder %d", c.Congestion, c.avoidanceRemainder)
+			}
+			c.onCongestionEvent(epoch, epoch.Add(2*time.Millisecond), 9000)
+			if c.Congestion.Window != want {
+				t.Fatal("reduced twice for the same flight")
+			}
+			c.Congestion.Window = 2500
+			c.onCongestionEvent(epoch.Add(3*time.Millisecond), epoch.Add(4*time.Millisecond), 2400)
+			if c.Congestion.Window != 2400 {
+				t.Fatal("violated the two-segment minimum", c.Congestion)
+			}
+		})
+	}
+}
+
+func TestRenoFractionalGrowth(t *testing.T) {
+	for _, name := range []string{"newreno", "reno"} {
+		c := controller(t, name)
+		c.Congestion.SlowStartThresh = 12000
+		ack := []SentPacket{{InFlight: true, SentAt: epoch, Bytes: 1}}
+		for i := 0; i < 10; i++ {
+			c.onCongestionAck(ack, epoch.Add(time.Millisecond), 12000)
+		}
+		if c.Congestion.Window != 12001 || c.avoidanceRemainder != 0 {
+			t.Fatal(name, c.Congestion.Window, c.avoidanceRemainder)
+		}
+		ack[0].Bytes = 1200
+		c.onCongestionAck(ack, epoch.Add(time.Millisecond), 12000)
+		if c.Congestion.Window <= 12001 || c.Congestion.Window > 12121 {
+			t.Fatal(name, "expected gradual increase", c.Congestion.Window)
+		}
+		// Use a product too large for one machine word.
+		c.Congestion.Window = math.MaxInt
+		c.Congestion.MSS = math.MaxInt / 10
+		ack[0].Bytes = math.MaxInt / 10
+		c.onCongestionAck(ack, epoch.Add(time.Millisecond), math.MaxInt)
+		if c.Congestion.Window != math.MaxInt {
+			t.Fatal(name, "overflow", c.Congestion.Window)
+		}
+	}
+}
+
+func TestRenoControllerSelection(t *testing.T) {
+	c := controller(t, "reno")
+	if c.EnableReno() == nil || c.EnableCubic() == nil || c.EnableBBR(congestion.Config{}) == nil || c.EnableBBRv2(congestion.Config{}) == nil {
+		t.Fatal("allowed controller replacement")
+	}
+	for _, name := range []string{"newreno", "cubic", "bbr", "bbr2"} {
+		c = controller(t, name)
+		if name == "newreno" {
+			send(t, c, Initial, 0, epoch, NotECT)
+		}
+		if c.EnableReno() == nil {
+			t.Fatal(name, "allowed late selection")
 		}
 	}
 }

@@ -12,6 +12,8 @@ on:
     paths:
       - '.github/workflows/scale-paired.yml'
       - 'experiments/scale/**'
+      - 'client/path.go'
+      - 'internal/transport/ack.go'
 
 permissions:
   contents: read

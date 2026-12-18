@@ -151,20 +151,30 @@ func (writeRoute) WriteError(conn *transport.Connection, path transport.Path, er
 	return fmt.Errorf("lquic client: UDP write: %w", err)
 }
 
-type udpInput struct {
+// Keep the socket and route once per reader, not once per queue slot.
+// A terminal read error gets a separate source so previously queued packets
+// still describe successful reads, even after the socket is retired.
+type udpSource struct {
 	socket *udpio.Socket
-	path   *transport.Path // immutable for this socket reader
-	buf    []byte
-	ecn    uint8
+	path   transport.Path
 	err    error
 }
 
+type udpInput struct {
+	*udpSource
+	buf []byte
+	ecn uint8
+}
+
 func (c *Client) packetLoop(ctx context.Context, socket *udpio.Socket, conn *transport.Connection) {
-	path := socketPath(socket)
+	source := &udpSource{socket: socket, path: socketPath(socket)}
 	for ctx.Err() == nil {
 		buf, _, ecn, err := socket.ReadDatagram()
+		if err != nil {
+			source = &udpSource{socket: socket, path: source.path, err: err}
+		}
 		select {
-		case c.input <- udpInput{socket, &path, buf, ecn, err}:
+		case c.input <- udpInput{source, buf, ecn}:
 		case <-ctx.Done():
 			udpio.ReleaseDatagram(buf)
 			return
@@ -215,9 +225,9 @@ func (c *Client) drive(ctx context.Context, conn *transport.Connection) {
 			for count := 1; ; count++ {
 				err := in.err
 				if err == nil {
-					_, err = sched.Receive(conn, in.buf, *in.path, in.ecn)
-				} else if retireBrokenSocket(conn, *in.path) {
-					c.removeSocket(*in.path, in.socket)
+					_, err = sched.Receive(conn, in.buf, in.path, in.ecn)
+				} else if retireBrokenSocket(conn, in.path) {
+					c.removeSocket(in.path, in.socket)
 					err = nil
 				} else {
 					err = fmt.Errorf("lquic client: UDP read: %w", err)

@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/endurance.yml'
       - 'experiments/scale/**'
+      - 'client/path.go'
+      - 'internal/transport/ack.go'
       - 'server/packet_*.go'
       - 'internal/transport/stream_history.go'
   workflow_dispatch:
