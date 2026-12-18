@@ -98,6 +98,56 @@ func TestBBRDeliveryProbeAndPathReset(t *testing.T) {
 	}
 }
 
+func TestBBRv1AdoptsOutstandingPackets(t *testing.T) {
+	const cwnd, rate, rtt = 8400, 525000, 20 * time.Millisecond
+	now := time.Unix(1, 0)
+	c, err := NewFromWindow(Config{InitialCongestionWindow: cwnd}, now, rtt, rate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := Packet{ID: 1, Bytes: 900, SentAt: now.Add(-rtt / 2), InFlight: true, AckEliciting: true}
+	if err := c.AdoptPacket(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AdoptPacket(old); err != ErrDuplicatePacket {
+		t.Fatalf("duplicate adoption returned %v", err)
+	}
+	old.ID, old.Bytes = 2, 1100
+	if err := c.AdoptPacket(old); err != nil {
+		t.Fatal(err)
+	}
+	if c.BytesInFlight() != 2000 || c.Cwnd() != cwnd || c.PacingRate() != rate || c.Bandwidth() != 0 {
+		t.Fatalf("after adoption: flight=%d cwnd=%d rate=%g bw=%g", c.BytesInFlight(), c.Cwnd(), c.PacingRate(), c.Bandwidth())
+	}
+
+	// Delayed feedback for the old flight overlaps the first real rate sample.
+	if err := c.OnPacketSent(Packet{ID: 3, Bytes: 1200, SentAt: now, InFlight: true, AckEliciting: true}); err != nil {
+		t.Fatal(err)
+	}
+	ack := Ack{ID: 1, AckedAt: now.Add(rtt / 2), RTT: rtt}
+	if err := c.OnPacketAcked(ack); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.OnPacketAcked(ack); err != ErrUnknownPacket || c.BytesInFlight() != 2300 {
+		t.Fatalf("duplicate ACK: err=%v flight=%d", err, c.BytesInFlight())
+	}
+	if err := c.OnPacketLost(2, ack.AckedAt); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.OnPacketLost(2, ack.AckedAt); err != ErrUnknownPacket || c.BytesInFlight() != 1200 {
+		t.Fatalf("duplicate loss: err=%v flight=%d", err, c.BytesInFlight())
+	}
+	if c.Bandwidth() != 0 || c.Cwnd() != cwnd || c.PacingRate() != rate {
+		t.Fatalf("old flight changed model: bw=%g cwnd=%d rate=%g", c.Bandwidth(), c.Cwnd(), c.PacingRate())
+	}
+	if err := c.OnPacketAcked(Ack{ID: 3, AckedAt: now.Add(rtt), RTT: rtt}); err != nil {
+		t.Fatal(err)
+	}
+	if c.BytesInFlight() != 0 || c.Bandwidth() != 1200/rtt.Seconds() {
+		t.Fatalf("first rate sample: flight=%d bw=%g", c.BytesInFlight(), c.Bandwidth())
+	}
+}
+
 func TestBBR2ProbeCycleAndBounds(t *testing.T) {
 	c, err := NewBBRv2(Config{})
 	if err != nil {

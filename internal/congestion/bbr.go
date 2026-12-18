@@ -211,9 +211,25 @@ func New(config Config) (*Controller, error) {
 	return c, nil
 }
 
-// OnPacketSent records a packet accepted by the socket and captures the
-// delivery snapshot used when its ACK later produces a rate sample.
-func (c *Controller) OnPacketSent(packet Packet) error {
+// NewFromWindow starts BBRv1 at the previous sender's window and pacing
+// rate. The caller imports outstanding packets before accepting new sends.
+func NewFromWindow(config Config, now time.Time, minRTT time.Duration, pacingRate float64) (*Controller, error) {
+	if now.IsZero() || minRTT <= 0 || pacingRate <= 0 {
+		return nil, ErrInvalidConfig
+	}
+	c, err := New(config)
+	if err != nil {
+		return nil, err
+	}
+	c.updateRTT(minRTT, now)
+	c.pacingRate = pacingRate
+	return c, nil
+}
+
+// IsBBRv2 distinguishes the two models in transport statistics.
+func (c *Controller) IsBBRv2() bool { return c.v2 != nil }
+
+func (c *Controller) accountPacket(packet Packet) error {
 	if packet.Bytes < 0 || packet.SentAt.IsZero() || (packet.AckEliciting && !packet.InFlight) {
 		return ErrInvalidPacket
 	}
@@ -226,6 +242,25 @@ func (c *Controller) OnPacketSent(packet Packet) error {
 			return ErrInvalidPacket
 		}
 		c.bytesInFlight += packet.Bytes
+	}
+	return nil
+}
+
+// AdoptPacket charges an existing flight without fabricating a delivery
+// snapshot. A zero deliveredTime marks packets sent before sampling began.
+func (c *Controller) AdoptPacket(packet Packet) error {
+	if err := c.accountPacket(packet); err != nil {
+		return err
+	}
+	c.packets[packet.ID] = sentPacket{Packet: packet}
+	return nil
+}
+
+// OnPacketSent records a packet accepted by the socket and captures the
+// delivery snapshot used when its ACK later produces a rate sample.
+func (c *Controller) OnPacketSent(packet Packet) error {
+	if err := c.accountPacket(packet); err != nil {
+		return err
 	}
 	if c.firstSentTime.IsZero() || c.bytesInFlight == packet.Bytes {
 		c.deliveredTime = packet.SentAt
@@ -264,6 +299,9 @@ func (c *Controller) OnPacketAcked(ack Ack) error {
 		if c.bytesInFlight < 0 {
 			c.bytesInFlight = 0
 		}
+	}
+	if p.deliveredTime.IsZero() {
+		return nil
 	}
 	newlyDelivered := uint64(0)
 	if p.InFlight {

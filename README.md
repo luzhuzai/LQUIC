@@ -255,7 +255,7 @@ Import the root package with `import lquic "github.com/luzhuzai/LQUIC"`. Native 
 | Setting | Default | How to change it |
 | --- | --- | --- |
 | QUIC version | Start with v1, support v2 | `lquic.ConfigureVersions(q, lquic.QUICVersion2, lquic.QUICVersion1)` prefers v2. Pass one version to pin it. |
-| Congestion control | `newreno` | Set `CongestionControl` to `reno`, `cubic`, `bbr` or `bbr2` and measure on the target network. |
+| Congestion control | `newreno` | Other fixed choices are `reno`, `cubic`, `bbr` and `bbr2`. Experimental [`auto`](docs/controller-selection.md#unknown-or-changing-conditions) switches between NewReno and BBRv1. |
 | Initial receive credit | 16 MiB per connection, 1 MiB per stream | `InitialMaxData`, `InitialMaxStreamData*` |
 | Receive buffer limits | 32 MiB per connection, 1 MiB per stream | `MaxBufferedBytes`, `MaxStreamBufferedBytes`. `AutoTuneReceiveWindow` allows windows to grow within those limits. |
 | Incoming streams | 100 bidirectional, 100 unidirectional | `InitialMaxStreamsBidi`, `InitialMaxStreamsUni` |

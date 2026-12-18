@@ -60,6 +60,8 @@ type stats struct {
 	Packets, Lost, Window uint64
 	RTT                   time.Duration
 	Version               uint32
+	ActiveController      string
+	Switches              uint64
 }
 
 type result struct {
@@ -277,7 +279,8 @@ func dial(ctx context.Context, cfg config, tc *tls.Config) (streamFunc, func() s
 		}
 		return func(ctx context.Context) (io.ReadWriteCloser, error) { return c.OpenStreamSync(ctx) }, func() stats {
 			s := c.ConnectionStats()
-			return stats{s.PacketsSent, s.PacketsLost, s.CongestionWindow, s.SmoothedRTT, uint32(c.ConnectionState().Version)}
+			return stats{Packets: s.PacketsSent, Lost: s.PacketsLost, Window: s.CongestionWindow,
+				RTT: s.SmoothedRTT, Version: uint32(c.ConnectionState().Version), ActiveController: "quic-go-default"}
 		}, func() { _ = c.CloseWithError(0, "") }, nil
 	}
 	trace, err := newTrace(cfg.traceFile)
@@ -308,7 +311,8 @@ func dial(ctx context.Context, cfg config, tc *tls.Config) (streamFunc, func() s
 	}
 	return func(ctx context.Context) (io.ReadWriteCloser, error) { return c.OpenStreamSync(ctx) }, func() stats {
 		s := c.Stats()
-		return stats{s.PacketsSent, s.LostPackets, uint64(s.CongestionWindow), s.SmoothedRTT, s.Version}
+		return stats{Packets: s.PacketsSent, Lost: s.LostPackets, Window: uint64(s.CongestionWindow),
+			RTT: s.SmoothedRTT, Version: s.Version, ActiveController: s.ActiveCongestionControl, Switches: s.CongestionSwitches}
 	}, func() { _ = cl.Close() }, nil
 }
 

@@ -17,6 +17,11 @@ class NetnsTests(unittest.TestCase):
         self.before = {d: dict(packets=2, drops=1) for d in ("upload", "return")}
         self.after = {d: dict(packets=1024, drops=6) for d in self.before}
 
+    def test_preflight_cases(self):
+        self.assertCountEqual(netns.CASES, [
+            ("L", "L", cc) for cc in ("newreno", "reno", "cubic", "bbr", "bbr2", "auto")
+        ] + [("L", "Q", "cubic"), ("Q", "L", "quic-go-default")])
+
     def test_require_bidirectional_drops(self):
         netns.check(self.case, 1, self.row, self.before, self.after)
         for direction in self.before:

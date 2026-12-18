@@ -36,6 +36,22 @@ class EvidenceTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 paired.check({**self.row, **changes}, "abc", False)
 
+    def test_auto_requires_consistent_active_controller_and_switch_count(self):
+        row = dict(self.row, cc="auto", Controller="auto")
+        for active, switches in (("newreno", 0), ("bbr", 1), ("newreno", 2), ("bbr", 3)):
+            stats = dict(row["Stats"], ActiveController=active, Switches=switches)
+            paired.check(dict(row, Stats=stats), "abc", False)
+        for fields in (dict(Switches=0), dict(ActiveController="newreno"),
+                       dict(ActiveController="bbr", Switches=0),
+                       dict(ActiveController="newreno", Switches=1),
+                       dict(ActiveController="bbr2", Switches=1),
+                       dict(ActiveController="bbr", Switches=-1),
+                       dict(ActiveController="newreno", Switches=1 << 64),
+                       dict(ActiveController="bbr", Switches=True),
+                       dict(ActiveController="bbr", Switches=1.0)):
+            with self.subTest(fields), self.assertRaises(ValueError):
+                paired.check(dict(row, Stats={**row["Stats"], **fields}), "abc", True)
+
     def test_relay(self):
         for changes in (dict(Forwarded=98), dict(Forwarded=0), dict(Downstream=0), dict(Dropped=0),
                         dict(MinDelay=49_999_999), dict(Forwarded=100)):

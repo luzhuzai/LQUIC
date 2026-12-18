@@ -2,6 +2,7 @@ package lquic_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"io"
@@ -86,17 +87,20 @@ func exchange(t *testing.T, ctx context.Context, from, to *lquic.Conn, payload [
 func TestVersionNegotiationAndControllers(t *testing.T) {
 	const v1, v2 = lquic.QUICVersion1, lquic.QUICVersion2
 	for _, tc := range []struct {
-		cc             string
+		cc, active     string
 		client, server []uint32
 		want           uint32
 	}{
-		{"reno", []uint32{v1, v2}, []uint32{v1, v2}, v1},
-		{"newreno", []uint32{v1, v2}, []uint32{v2, v1}, v2},
-		{"bbr", []uint32{v2, v1}, []uint32{v1, v2}, v1},
-		{"cubic", []uint32{v1, v2}, []uint32{v2}, v2},
-		{"bbr2", []uint32{v2, v1}, []uint32{v1}, v1},
+		{"", "newreno", []uint32{v1}, []uint32{v1}, v1},
+		{"auto", "newreno", []uint32{v1, v2}, []uint32{v2}, v2},
+		{"reno", "reno", []uint32{v1, v2}, []uint32{v1, v2}, v1},
+		{"newreno", "newreno", []uint32{v1, v2}, []uint32{v2, v1}, v2},
+		{"bbr", "bbr", []uint32{v2, v1}, []uint32{v1, v2}, v1},
+		{"cubic", "cubic", []uint32{v1, v2}, []uint32{v2}, v2},
+		{"bbr2", "bbr2", []uint32{v2, v1}, []uint32{v1}, v1},
+		{"bbrv2", "bbr2", []uint32{v2}, []uint32{v2}, v2},
 	} {
-		t.Run(tc.cc, func(t *testing.T) {
+		t.Run(cmp.Or(tc.cc, "default"), func(t *testing.T) {
 			a, b := &lquic.QUICConfig{CongestionControl: tc.cc}, &lquic.QUICConfig{CongestionControl: tc.cc}
 			if err := lquic.ConfigureVersions(a, tc.client...); err != nil {
 				t.Fatal(err)
@@ -108,7 +112,14 @@ func TestVersionNegotiationAndControllers(t *testing.T) {
 			if local.Version() != tc.want || peer.Version() != tc.want {
 				t.Fatalf("versions %#x %#x want %#x", local.Version(), peer.Version(), tc.want)
 			}
+			for _, conn := range []*lquic.Conn{local, peer} {
+				s := conn.Stats()
+				if s.ActiveCongestionControl != tc.active || s.CongestionSwitches != 0 {
+					t.Fatalf("initial controller %q, switches %d, want %q and 0", s.ActiveCongestionControl, s.CongestionSwitches, tc.active)
+				}
+			}
 			exchange(t, ctx, local, peer, bytes.Repeat([]byte("version"), 7000))
+			exchange(t, ctx, peer, local, []byte("reply"))
 		})
 	}
 }

@@ -15,6 +15,8 @@ def example(block, cc, profile="loss"):
                Client=host, Server=host.copy(),
                Stats=dict(Packets=1024, Window=12000, RTT=80_000_000, Lost=5, Version=1),
                Relay=dict(Upstream=0, Forwarded=0, Dropped=0, Downstream=0, MinDelay=0))
+    if cc == "auto":
+        row["Stats"].update(ActiveController="bbr" if block == 1 else "newreno", Switches=min(block, 2))
     before = {d: dict(packets=0, drops=0) for d in ("upload", "return")}
     after = {d: dict(packets=1024, drops=6) for d in before}
     return dict(exit=0, timing_interrupted=False, trial=row, profile=profile, block=block,
@@ -26,13 +28,17 @@ class ProfileTests(unittest.TestCase):
         self.records = [example(*case) for case in profiles.schedule()]
 
     def test_schedule_and_statistics(self):
-        self.assertEqual(len(self.records), 60)
+        self.assertEqual(len(self.records), 70)
         for block in range(10):
             cases = [r["cc"] for r in self.records if r["block"] == block]
-            self.assertCountEqual(cases, ["newreno", "reno", "cubic", "bbr", "bbr2", "quic-go-default"])
+            self.assertCountEqual(cases, ["newreno", "reno", "cubic", "bbr", "bbr2", "auto", "quic-go-default"])
         report = profiles.summarize(self.records, REVISION, "loss")
         self.assertTrue(report["diagnostic_only"])
-        self.assertEqual(report["drops"], {"upload": 360, "return": 360})
+        self.assertEqual(report["drops"], {"upload": 420, "return": 420})
+        auto = report["results"]["auto"]
+        self.assertEqual(auto["switched_uploads"], 9)
+        self.assertEqual(auto["total_switches"], 17)
+        self.assertEqual(auto["finished_on_bbr"], 1)
         self.assertEqual(report["results"]["reno"], dict(
             median_mbps=65536*8000/10_025_000_000, median_drain_ms=25, iqr_mbps=0, median_paired_ratio=2))
 

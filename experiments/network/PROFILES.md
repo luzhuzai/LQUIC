@@ -1,6 +1,6 @@
 # Choosing a congestion controller for uploads
 
-The [controller diagnostics workflow](../../.github/workflows/network-profiles.yml) runs all five LQUIC senders and the quic-go default in every profile. Each sender uploads to its own implementation using one QUIC v1 connection. The setting controls the sender only. Application requests, interactive latency, competing flows, mobile handoffs and real network paths require separate measurements.
+The [controller diagnostics workflow](../../.github/workflows/network-profiles.yml) runs all six LQUIC sender modes and the quic-go default in every profile. Each sender uploads to its own implementation using one QUIC v1 connection. The setting controls the sender only. Application requests, interactive latency, competing flows, mobile handoffs and real network paths require separate measurements.
 
 | Profile | Added RTT | Random loss per direction | Limit per direction | Question |
 | --- | ---: | ---: | ---: | --- |
@@ -30,11 +30,13 @@ Start with the profiles closest to your observed RTT, loss and uplink capacity. 
 
 For similar throughput, prefer smaller drain times and a narrow goodput interquartile range (IQR). Drain time is the measured stream's elapsed time beyond the ten-second send budget. It includes the final blocking write, any queued data, loss recovery, FIN and the verified receipt. It cannot predict HTTP/3 P99. The IQR is the difference between the inclusive 75th and 25th percentiles in Mbit/s. A large IQR compared with the difference between senders warrants a longer test on your target path.
 
+The `auto` row includes every automatic-mode upload, even if the controller never switched. The report also counts uploads with a switch, total switches and uploads that finished on BBRv1. A switch back to NewReno counts as a second transition. These counters include warm-up. To audit older runs with five LQUIC senders, use the scripts from the measured revision. Those runs provide no measurements for `auto`.
+
 The controller order varies within each block using seed 9369. Linux netem independently samples random loss on each direction. Loss sequences can differ between uploads. The queue limit is two nominal round-trip bandwidth-delay products in 1200-byte packets, rounded up with a minimum of 64. The observed drop counts include queue overflows, even when configured random loss is zero. netem rate shaping and host scheduling can introduce bursts. These single-host diagnostics are descriptive. [Formal testing](README.md#full-two-host-matrix) still requires two independent machines.
 
 ## Reproducing a profile
 
-Use a disposable Linux runner with Go, Python 3.10+, iproute2, ethtool, OpenSSL and passwordless sudo. Start from a clean checkout in `experiments/network`. The script creates temporary namespaces and replaces the netem settings on their private veth devices only. The probe executes as the invoking user. Each upload gets a fresh topology, a two-second warm-up stream and a ten-second timed stream on the same connection. The 60 sequential uploads per profile require at least 12 minutes.
+Use a disposable Linux runner with Go, Python 3.10+, iproute2, ethtool, OpenSSL and passwordless sudo. Start from a clean checkout in `experiments/network`. The script creates temporary namespaces and replaces the netem settings on their private veth devices only. The probe executes as the invoking user. Each upload gets a fresh topology, a two-second warm-up stream and a ten-second timed stream on the same connection. Each profile runs ten blocks of seven uploads, for a total of 70 uploads and at least 14 minutes.
 
 ```sh
 sudo modprobe sch_netem
@@ -51,6 +53,7 @@ Each workflow artifact contains the receiver logs, trial records and, when compl
 Set the sending endpoint's `QUICConfig.CongestionControl` before establishing a connection. Changing the receiver alone does not select a different controller for an upload.
 
 - `newreno` is the default. It halves the window per congestion event as specified by [RFC 9002 §7.3.2](https://www.rfc-editor.org/rfc/rfc9002.html#section-7.3.2). Like [XQUIC NewReno](https://github.com/alibaba/xquic/blob/f1528a8d91fc52ed662df147c2efab4e00a4e88c/src/congestion_control/xqc_new_reno.c#L97-L146), it increases the window gradually as bytes are acknowledged. LQUIC carries fractional credit through small ACKs.
+- `auto` starts on NewReno and can try BBRv1 when repeated losses occur without much RTT growth. It can return to NewReno on the same connection. Compare this mode against both fixed controllers on your target path.
 - `reno` retains 70% on loss subject to a two-segment minimum, drawing on [quic-go Reno](https://github.com/quic-go/quic-go/blob/v0.66.0/internal/congestion/reno_sender.go) and the base reduction in [Chromium's QUICHE](https://github.com/google/quiche/blob/0166b90f63b1d2d24d51a1b15845d38a4fe6a89c/quiche/quic/core/congestion_control/tcp_cubic_sender_bytes.cc#L75-L80). It counts full segments that fit in a window for growth but credits actual acknowledged bytes. QUICHE also has [proportional rate reduction](https://github.com/google/quiche/blob/0166b90f63b1d2d24d51a1b15845d38a4fe6a89c/quiche/quic/core/congestion_control/prr_sender.cc). LQUIC retains its own pacing and checks that the entire datagram fits the send budget.
 - `cubic` uses [RFC 9438](https://www.rfc-editor.org/rfc/rfc9438.html#section-4.6). When less than one segment is available, a reduced flight may reflect packet granularity. LQUIC uses the full window in that case and actual flight for an underused path.
 - `bbr` and `bbr2` use the [local bandwidth and RTT models](../../internal/congestion). Evaluate both throughput and delay under contention before using a result from an isolated flow.

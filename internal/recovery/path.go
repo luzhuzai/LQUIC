@@ -61,6 +61,10 @@ func (c *Controller) processECN(d *detector, counts *ECNCounts, newly ECNCounts,
 	if sentAt.IsZero() || (c.bbr == nil && ce == 0) {
 		return
 	}
+	if c.auto != nil && ce > 0 {
+		// Apply the CE reduction exactly once, through NewReno below.
+		c.returnToNewReno(now)
+	}
 	if c.bbr != nil {
 		c.bbr.OnECN(sentAt, now, ce, a+b+ce)
 		c.syncBBR()
@@ -180,6 +184,9 @@ func (c *Controller) checkPersistentCongestion(lost []SentPacket, now time.Time)
 			continue
 		}
 		c.lastPersistent = seq
+		if c.auto != nil {
+			c.returnToNewReno(now)
+		}
 		c.RTT.Min = c.RTT.Latest
 		c.Congestion.recoveryStart = now
 		c.Congestion.Window = saturatingMulInt(c.Congestion.MSS, 2)
@@ -229,6 +236,10 @@ func (c *Controller) ResetPath(now time.Time) []LossEvent {
 	c.nextPacingTime, c.lastTimeout = time.Time{}, time.Time{}
 	c.history, c.historySeq, c.lastPersistent = nil, 0, 0
 	c.lossTimes = nil
+	if c.auto != nil {
+		*c.auto = autoControl{}
+		c.bbr = nil
+	}
 	if c.cubic != nil {
 		*c.cubic = congestion.Cubic{}
 	}

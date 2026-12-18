@@ -61,9 +61,12 @@ type QUICConfig struct {
 	DisableActiveMigration bool
 	// QUICVersion is the client's initial wire version. Zero selects the
 	// first entry in Versions, or QUIC v1 if the list is empty.
-	QUICVersion               uint32
-	Versions                  []uint32 // ordered wire versions, set by ConfigureVersions
-	CongestionControl         string   // "newreno" (default), "reno", "cubic", "bbr", "bbr2"
+	QUICVersion uint32
+	Versions    []uint32 // ordered wire versions, set by ConfigureVersions
+	// CongestionControl selects "newreno" (default), "reno", "cubic", "bbr",
+	// "bbr2" (alias "bbrv2"), or experimental "auto". Auto starts each
+	// path with NewReno and can switch to BBRv1 and back during a transfer.
+	CongestionControl         string
 	EnableReliableStreamReset bool
 	EnableDatagrams           bool
 	MaxDatagramFrameSize      uint64

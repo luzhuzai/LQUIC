@@ -8,7 +8,7 @@ Use the same clean commit on each host. From `experiments/network`, run with Go 
 
 ```sh
 go test -mod=readonly -race ./...
-python3 -B -m unittest test_paired test_netns test_matrix
+python3 -B -m unittest test_paired test_netns test_matrix test_profiles
 go build -mod=readonly -buildvcs=true -o /tmp/netprobe .
 ```
 
@@ -23,7 +23,7 @@ Run these in separate terminals on host B. Replace the example IP and paths. Use
 
 ## Sender
 
-On host A, use the numeric IP of B and a DNS name covered by its certificate. Supply the trusted public certificate or CA. By default each receiver supports v1 and v2. `--version` pins the client and the measured wire version must match. The `--cc` setting controls the LQUIC sender only. Repeat with `newreno`, `reno`, `cubic`, `bbr` and `bbr2` using a fresh output directory each time. The default `newreno` halves the congestion window on loss. The optional `reno` variant retains 70% of the window. Both enforce a minimum of two datagrams.
+On host A, use the numeric IP of B and a DNS name covered by its certificate. Supply the trusted public certificate or CA. By default each receiver supports v1 and v2. `--version` pins the client and the measured wire version must match. The `--cc` setting controls the LQUIC sender only. Repeat with `newreno`, `reno`, `cubic`, `bbr`, `bbr2` and `auto` using a fresh output directory each time. The default `newreno` halves the congestion window on loss. The optional `reno` variant retains 70% of the window. Both enforce a minimum of two datagrams.
 
 ```sh
 python3 -B paired.py /tmp/direct-v1 --binary /tmp/netprobe --host 192.0.2.2 --name receiver.example --cert /tmp/ca.pem --version 1 --cc newreno
@@ -41,16 +41,17 @@ python3 -B matrix.py run /tmp/network-matrix --binary /tmp/netprobe --host 192.0
 python3 -B matrix.py audit /tmp/network-matrix --revision "$(git rev-parse HEAD)"
 ```
 
-The matrix runs QUIC v1 and v2 on both the direct path and an impaired path with 25 ms upload delay and 1% upload loss. Override both positive values with `--delay-ms` and `--loss`. For each version and path it verifies one LQUIC Cubic upload to quic-go and one quic-go upload to LQUIC, then runs ten paired rounds of each of the five LQUIC controllers against quic-go. Both senders run on A, with the receiver selected by its UDP port on B. Cross-implementation uploads check interoperability only and do not enter the performance comparisons.
+The matrix runs QUIC v1 and v2 on both the direct path and an impaired path with 25 ms upload delay and 1% upload loss. Override both positive values with `--delay-ms` and `--loss`. For each version and path it verifies one LQUIC Cubic upload to quic-go and one quic-go upload to LQUIC, then runs ten paired rounds of each of the six LQUIC sender modes against quic-go. Both senders run on A, with the receiver selected by its UDP port on B. Cross-implementation uploads check interoperability only and do not enter the performance comparisons.
 
-Allow at least 7 hours 56 minutes for 408 sequential uploads plus setup, handshakes and receipt processing. Plan for sustained network use. Keep the evidence directory intact. An incomplete trial stops the run. The final report evaluates all 20 paired scenarios individually, and a throughput miss in any scenario produces a nonzero exit. The offline audit recomputes goodput and intervals from the raw records for the specified commit, checks the seeded trial order, settings and endpoint identities across the matrix, and ignores any saved verdict. These consistency checks assume the raw records are trusted.
+Allow at least 9 hours 29 minutes 20 seconds for 488 sequential uploads plus setup, handshakes and receipt processing. Plan for sustained network use. Keep the evidence directory intact. An incomplete trial stops the run. The final report evaluates all 24 paired scenarios individually, and a throughput miss in any scenario produces a nonzero exit. The offline audit recomputes goodput and intervals from the raw records for the specified commit, checks the seeded trial order, settings and endpoint identities across the matrix, and ignores any saved verdict. These consistency checks assume the raw records are trusted.
 
-For a connectivity check, add `--smoke` to `matrix.py run`. This produces 48 short uploads and no performance summary. The audit rejects smoke records. The GitHub preflight exercises this mode on loopback and separately tests isolated namespaces. Formal measurements need two authorized, independently provisioned Linux hosts with a working UDP route.
+For a connectivity check, add `--smoke` to `matrix.py run`. This produces 56 short uploads and no performance summary. The audit rejects smoke records. The GitHub preflight exercises this mode on loopback and separately tests isolated namespaces. Formal measurements need two authorized, independently provisioned Linux hosts with a working UDP route.
 
 ## Evidence and limits
 
 - Each connection sends one warm-up stream and one timed stream. Each stream carries numbered 32 KiB chunks. The receiver returns the byte count and SHA-256 digest after EOF. Goodput includes hashing and waiting for the verified receipt. The handshake is timed separately.
 - The result records the measured stream digest, reported wire version and configured sender controller. A formal run uses 10 randomly ordered pairs with at least 10 seconds of warm-up and 60 seconds of measurement per implementation per pair. The tool checks the endpoint metadata, clean Git revision and different Linux boot ID hashes. Boot IDs can differ across VMs on the same physical computer. Verify physical separation and network routing independently. Keep the configuration and toolchain fixed, and retain OS and interface statistics with the measurements.
+- For `auto`, the audit checks the sender's `Stats.ActiveController` and `Stats.Switches`. Each path starts on NewReno. An odd count means the path ended on BBRv1. An even count means it ended on NewReno. Zero is valid and indicates no switch. The report counts uploads with a switch (`switched_uploads`), all transitions (`total_switches`) and uploads ending on BBRv1 (`finished_on_bbr`). These counts include warm-up and cover the current path since initialization or reset.
 - For a nonzero delay or loss, a bounded client-local UDP relay applies a fixed upstream delay and seeded independent packet drops from the handshake onward. The sender caps packets at 1,200 bytes. The return direction passes through the same relay without added delay or drops. The relay trusts the first local UDP source. Use a dedicated sender without untrusted local processes. The tool checks forwarding in both directions, the minimum time held in the upstream queue, actual drops in lossy formal trials and wall-clock interruptions. Counts include the handshake and can include connection teardown. The measured result includes relay costs. Check CPU saturation and OS UDP drops before interpreting the result. Direct tests use the endpoints' normal MTU discovery.
 - Keep `environment.json`, `trials.jsonl` and `summary.json` together. Durations and RTT are in nanoseconds. Packet counters include warm-up. The summary uses the repository's 10,000 paired bootstrap samples. The upload criterion requires the **lower bound of the 95% interval for the median LQUIC/quic-go goodput ratio to be at least 0.95**. A failed trial, invalid evidence or a lower bound below 0.95 yields a nonzero exit status. This criterion allows a 5% margin. The separate `lower_bound_at_least_parity` field requires a lower bound of 1.00 or higher.
 - One scenario establishes no result for download, request latency, connection scaling, congestion fairness or any other release criterion. Keep each controller, network condition and QUIC version separate.
@@ -65,7 +66,7 @@ python3 -B netns.py --version 1 --binary /tmp/netprobe /tmp/preflight-v1
 
 Each trial creates two fresh network namespaces joined by a private veth pair. There is no default route. The runner configures 5 ms delay and 2% random loss on each direction. Network setup uses sudo. Both probe processes run under the invoking user's UID and GID with supplementary groups cleared. Temporary keys stay outside the results directory. Cleanup removes the namespaces created by the trial.
 
-For each QUIC version the script runs seven trials. Five cover each LQUIC controller with an LQUIC receiver. Two check LQUIC Cubic to quic-go and quic-go to LQUIC. Both endpoints explicitly pin the tested version. The additional loopback smoke test exercises both default dual-version receivers with clients pinned to v1 and v2.
+For each QUIC version the script runs eight trials. Six cover the LQUIC sender modes with an LQUIC receiver. Two check LQUIC Cubic to quic-go and quic-go to LQUIC. Both endpoints explicitly pin the tested version. The additional loopback smoke test exercises both default dual-version receivers with clients pinned to v1 and v2.
 
 Each trial requires both verified receipts, at least 1 second of warm-up and 5 seconds of measurement, a matching wire version, a smoothed RTT of at least 8 ms, a positive congestion window, a declared sender loss and increases in packet and drop counters for both netem queues. The delay check allows 20% timing tolerance. A run with no observed drops fails. Queue counters describe the entire trial, including handshake traffic. Kernel drops and QUIC declared losses need not match. Keep the raw JSON and logs from the workflow artifact.
 
@@ -75,10 +76,10 @@ For each namespace trial, the preflight saves the first handshake on each LQUIC 
 
 ### Two Linux guests on one runner
 
-[Guest interop](../../.github/workflows/network-vms.yml) boots two diskless Linux guests with QEMU on Ubuntu. A Unix socket carries Ethernet traffic between them. The server holds the ephemeral TLS private key. Only the public certificate is included on the client. The test checks 48 short uploads, including both directions of interop, the two QUIC versions, direct and impaired paths, and all five LQUIC congestion controllers. Both endpoints must report a clean build of the expected commit and distinct Linux boot identifiers.
+[Guest interop](../../.github/workflows/network-vms.yml) boots two diskless Linux guests with QEMU on Ubuntu. A Unix socket carries Ethernet traffic between them. The server holds the ephemeral TLS private key. Only the public certificate is included on the client. The test checks 56 short uploads, including both directions of interop, the two QUIC versions, direct and impaired paths, and all six LQUIC sender modes. Both endpoints must report a clean build of the expected commit and distinct Linux boot identifiers.
 
 The uploaded logs can be checked with `python3 -B vm/smoke.py --log /path/to/client.log --revision FULL_COMMIT`. The guests share a physical runner and the transfers use short measurement windows. Do not use these observations to estimate production throughput or to replace the two-host release matrix.
 
 ## Controller selection
 
-Run the [five Linux profiles](PROFILES.md) to compare the controllers across RTT, capacity and loss conditions. These single-host diagnostics measure bulk uploads. They are separate from the paired release matrix above.
+Run the [Linux profiles](PROFILES.md) to compare the controllers across RTT, capacity and loss conditions. These single-host diagnostics measure bulk uploads. They are separate from the paired release matrix above.

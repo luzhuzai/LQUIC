@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 import matrix
+from vm import smoke
 
 
 class MatrixTests(unittest.TestCase):
@@ -41,6 +42,8 @@ class MatrixTests(unittest.TestCase):
                                    Relay=dict(Upstream=100 if weak else 0, Forwarded=99 if weak else 0,
                                               Dropped=int(weak), Downstream=10 if weak else 0,
                                               MinDelay=cfg["delay_ms"]*1_000_000))
+                        if row["Controller"] == "auto":
+                            row["Stats"].update(ActiveController="bbr" if weak else "newreno", Switches=int(weak))
                         print(json.dumps(row), file=f)
 
     def test_verdict_uses_raw_measurements_and_all_scenarios(self):
@@ -50,9 +53,11 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(set(report["scenarios"]), {
             f"v{version}-{path}-{cc}" for version in (1, 2)
             for path in ("direct", "impaired")
-            for cc in ("newreno", "reno", "cubic", "bbr", "bbr2")
+            for cc in ("newreno", "reno", "cubic", "bbr", "bbr2", "auto")
         })
-        label = "v2-impaired-bbr2"
+        self.assertEqual(report["scenarios"]["v1-direct-auto"]["switched_uploads"], 0)
+        label = "v2-impaired-auto"
+        self.assertEqual(report["scenarios"][label]["finished_on_bbr"], 10)
         path = self.out / label / "trials.jsonl"
         rows = list(map(json.loads, path.read_text().splitlines()))
         for row in rows:
@@ -63,6 +68,26 @@ class MatrixTests(unittest.TestCase):
         report = matrix.audit(self.out, self.revision)
         self.assertFalse(report["passes_upload_matrix"])
         self.assertEqual(report["scenarios"][label]["lower95"], .5)
+
+    def test_guest_verification_covers_auto_and_interop(self):
+        log = self.out / "guest.log"
+        lines = []
+        for label, side, peer, cfg in smoke.trials():
+            rows = (self.out / label / "trials.jsonl").read_text().splitlines()
+            trial = next(r for r in rows if json.loads(r)["Sender"] == side)
+            lines.extend([f"CASE {label} {side}", trial])
+        self.assertEqual(len(lines), 2 * 56)
+        lines.append("VERIFIED_END")
+        log.write_text("\n".join(lines))
+        with mock.patch("sys.stdout"):
+            smoke.verify(log, self.revision)
+        index = lines.index("CASE v2-impaired-auto L") + 1
+        row = json.loads(lines[index])
+        row["Stats"]["Switches"] = 0
+        lines[index] = json.dumps(row)
+        log.write_text("\n".join(lines))
+        with self.assertRaisesRegex(ValueError, "auto controller"):
+            smoke.verify(log, self.revision)
 
     def test_wrong_scope(self):
         with self.assertRaises(ValueError):

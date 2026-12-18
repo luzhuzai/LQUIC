@@ -83,7 +83,7 @@ type ConnConfig struct {
 	Streams                   streams.Config
 	MaxDatagramSize           int
 	SocketBuffers             udpio.BufferStats
-	CongestionControl         string
+	CongestionControl         string // Defaults to NewReno. "auto" adapts independently on each path.
 	EnableDatagrams           bool
 	MaxDatagramFrameSize      uint64
 	Enable0RTT                bool
@@ -2665,6 +2665,10 @@ func makeController(cfg ConnConfig) (*recovery.Controller, error) {
 	cc := recovery.New(cfg.MaxDatagramSize, 25*time.Millisecond)
 	switch cfg.CongestionControl {
 	case "", "newreno":
+	case "auto":
+		if err := cc.EnableAuto(); err != nil {
+			return nil, err
+		}
 	case "reno":
 		if err := cc.EnableReno(); err != nil {
 			return nil, err

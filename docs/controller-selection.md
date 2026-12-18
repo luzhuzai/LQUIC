@@ -27,6 +27,24 @@ Values are Mbit/s across ten blocks. The first column lists added RTT, the rate 
 - **Persistent random loss.** Test `bbr` first. Its median paired goodput ratios to quic-go were 7.95 and 5.72 on the two lossy profiles. Approximate 95% paired bootstrap intervals across ten blocks were 7.32–8.27 and 5.16–5.82. For loss-based control, `reno` exceeded NewReno and CUBIC in both profiles, while trailing quic-go. Check fairness separately where losses signal queue congestion or other traffic shares the link.
 - **BBRv1 on short paths.** ProbeRTT no longer displaces the bandwidth estimate with samples from its four-packet cap. Goodput still varied widely at 2 ms, with an interquartile range of 56.82 Mbit/s. The median fell from 119.24 in [candidate 6366512](https://github.com/luzhuzai/LQUIC/actions/runs/50238344346) to 83.55 Mbit/s. These runs used different machines and revisions, so they cannot establish the cause of this difference.
 
+## Unknown or changing conditions
+
+Set `CongestionControl: "auto"` on the sender to allow changes during a connection. Configure the client for uploads, the server for downloads, or both for bidirectional transfers. The default remains fixed NewReno. The receiver's `AutoTuneReceiveWindow` independently adjusts flow control credit.
+
+```go
+sender := &lquic.QUICConfig{CongestionControl: "auto"}
+```
+
+Each path starts with NewReno. After handshake confirmation, the sender observes ACKs, loss and round-trip time (RTT). It excludes packets marked application-limited, 0-RTT packets and MTU probes. Most short requests finish before the sender has enough samples.
+
+Each observation window spans at least `max(250 ms, 4 × baseline RTT)`, with at least 32 eligible packets acknowledged. If latency increases without an address change, the policy can learn a higher baseline after observing stable window minima and a small flight over at least five seconds.
+
+- **Trying BBRv1.** The baseline RTT must reach 10 ms. At least two of the last three windows, including the latest, must show at least 0.5% loss across distinct recovery periods with little RTT inflation and no late ACKs for lost packets. The handoff preserves flight, window and initial pacing rate.
+- **Returning to NewReno.** The sender returns after two windows of sustained RTT inflation, six consecutive loss-free windows, or a drop in baseline RTT below 10 ms. Validated ECN-CE or persistent congestion triggers immediate fallback. The sender waits at least two seconds before gathering evidence for another trial.
+- **Monitoring.** Read `conn.Stats().ActiveCongestionControl` and `CongestionSwitches` for the current control path. A path reset restores NewReno and clears the count. Multipath connections make the decision separately for each path.
+
+This policy is experimental. Delay and loss alone cannot reliably identify every congested queue. The fixed-controller measurements above exclude `auto`. Compare goodput, tail latency and fairness with competing flows on the target network. Run `go test -run '^TestAuto' ./internal/recovery` to reproduce the [transition and fallback tests](../internal/recovery/auto_test.go).
+
 ## Configuration
 
 ```go

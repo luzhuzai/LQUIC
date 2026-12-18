@@ -15,7 +15,7 @@ import tempfile
 import time
 
 import netns
-from evidence import CONTROLLERS, impairment, require_int, transfer
+from evidence import CONTROLLERS, auto_summary, impairment, require_int, transfer
 from paired import timing_interrupted
 
 # Each direction: delay in microseconds, random loss in percent, rate in Mbit/s.
@@ -96,6 +96,7 @@ def summarize(records, revision, profile):
         ratio = median(v / b for v, b in zip(values, rates[BASELINE]))
         result[cc] = dict(median_mbps=median(values), iqr_mbps=q3-q1,
                           median_drain_ms=median(drain[cc]), median_paired_ratio=ratio)
+    result["auto"].update(auto_summary(r["trial"] for r in records))
     return dict(diagnostic_only=True, revision=revision, profile=profile, drops=drops, results=result)
 
 
@@ -186,6 +187,9 @@ def main():
     for cc, stats in report["results"].items():
         print(f"{cc} {stats['median_mbps']:.3f} {stats['iqr_mbps']:.3f} "
               f"{stats['median_drain_ms']:.2f} {stats['median_paired_ratio']:.4f}")
+    auto = report["results"]["auto"]
+    print(f"auto switched in {auto['switched_uploads']}/{ROUNDS} uploads, "
+          f"{auto['total_switches']} switches, {auto['finished_on_bbr']} finished on BBRv1")
 
 
 if __name__ == "__main__":
