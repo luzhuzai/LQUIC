@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"container/heap"
 	"sync"
 	"testing"
 	"time"
@@ -119,5 +120,57 @@ func TestPrecisionUnavailableUsesGoTimer(t *testing.T) {
 	}
 	if ready, _, _ := s.Next(time.Now()); ready != c || s.precision.joined {
 		t.Fatal("failed to service fallback")
+	}
+}
+
+// Several batches can become due together on a busy server. The shared
+// clock must rearm until the entire due set has been delivered, without
+// waking canceled schedulers or depending on the normal timer.
+func TestPrecisionClockBurst(t *testing.T) {
+	const count = 257
+	alarms := make([]precisionAlarm, count)
+	wakes := make([]chan struct{}, count)
+	for i := range alarms {
+		wakes[i] = make(chan struct{}, 1)
+		alarms[i].reset(time.Now().Add(time.Hour), wakes[i])
+		defer alarms[i].stop()
+		if alarms[i].unavailable {
+			t.Skip("timerfd unavailable")
+		}
+	}
+	// Move a full cohort into the past atomically to exercise the
+	// 64-event limit without an assumption about machine speed.
+	shortClock.mu.Lock()
+	if shortClock.file == nil {
+		shortClock.mu.Unlock()
+		t.Skip("timerfd unavailable")
+	}
+	at := time.Now().Add(-time.Millisecond)
+	for i := range alarms {
+		a := &alarms[i]
+		if i%4 == 0 {
+			heap.Remove(&shortClock.q, a.index)
+		} else {
+			a.at = at
+			heap.Fix(&shortClock.q, a.index)
+		}
+	}
+	shortClock.arm()
+	shortClock.mu.Unlock()
+	end := time.After(3 * time.Second)
+	for i, wake := range wakes {
+		if i%4 == 0 {
+			continue
+		}
+		select {
+		case <-wake:
+		case <-end:
+			t.Fatalf("missing notification for alarm %d", i)
+		}
+	}
+	for i, wake := range wakes {
+		if len(wake) != 0 {
+			t.Fatalf("unexpected notification for alarm %d", i)
+		}
 	}
 }
