@@ -880,8 +880,11 @@ func (c *Connection) receivePacketLocked(h wire.Header, pnOff int, p []byte) err
 		c.addressValidated = true
 		c.discardLevelLocked(tlsquic.LevelInitial)
 	}
-	ackEliciting := false
+	ackEliciting, streamEnd := false, false
 	for _, f := range frames {
+		if data, ok := f.(wire.StreamFrame); ok && data.Fin {
+			streamEnd = true
+		}
 		if ackElicits(f) {
 			ackEliciting = true
 		}
@@ -898,7 +901,7 @@ func (c *Connection) receivePacketLocked(h wire.Header, pnOff int, p []byte) err
 		}
 	}
 	if ackEliciting {
-		ps.scheduleAck(c.lastPacketReceived, space != 2 || reordered || c.paths.ecn == 3, time.Duration(c.cfg.TransportParameters.MaxAckDelay)*time.Millisecond)
+		ps.scheduleAck(c.lastPacketReceived, space != 2 || reordered || c.paths.ecn == 3, c.ackDelay(streamEnd))
 	}
 	if route != nil {
 		return c.probeExtraLocked(route, time.Now())
