@@ -335,6 +335,8 @@ Go 标准库 `crypto/tls.QUICConn` 负责 TLS 1.3 握手和密钥事件。LQUIC 
 
 [Linux 网络测试](experiments/network/README.md)覆盖 QUIC v1 和 v2，以及 NewReno、Reno、CUBIC、BBR、BBRv2 和可选的自动模式。双机测试验证直连与弱网下的传输和与 quic-go 的双向互通。CI 冒烟测试共享宿主机，不能据此判定生产网络性能。
 
+[拥塞控制验收](experiments/network/README.md#controller-qualification)在直连上比较 NewReno、Reno 和 CUBIC，在持续随机丢包时比较 BBRv1 和 BBRv2。auto 需要在两种链路上分别达标。每个适用场景相对于 quic-go 的配对吞吐比 95% 置信区间下界必须大于 1.00。报告也保留其他场景的实测结果。
+
 [持续集成](.github/workflows/native.yml) 在 Linux、macOS 和 Windows 上运行 Go 1.27.x 测试，并在 Linux 上检查 Go 1.26.x 兼容性。
 
 ```sh

@@ -335,6 +335,8 @@ The [LQUIC client configuration for XQUIC tests](xquic_interop_test.go) includes
 
 The [Linux network tests](experiments/network/README.md) exercise both QUIC versions with NewReno, Reno, CUBIC, BBR, BBRv2 and the opt-in automatic policy. Use the two-host matrix to verify direct and impaired paths and both directions of interop with quic-go. The CI smoke runs share a host and cannot establish network performance.
 
+[Controller qualification](experiments/network/README.md#controller-qualification) compares NewReno, Reno and CUBIC on a direct link, BBRv1 and BBRv2 under sustained random loss, and auto on both. Each assigned comparison must have a paired 95% goodput ratio lower bound above 1.00 against quic-go. The full report also includes results outside those assignments.
+
 [CI](.github/workflows/native.yml) runs the native tests on Linux, macOS and Windows with Go 1.27.x and also checks Go 1.26.x on Linux.
 
 ```sh

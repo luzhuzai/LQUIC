@@ -139,7 +139,7 @@ func (s *Socket) readVectorDatagram() ([]byte, *net.UDPAddr, uint8, bool, error)
 			return nil, nil, 0, true, err
 		}
 		if r.errno != 0 {
-			if unsupported(r.errno) || r.errno == syscall.ENOSYS || r.errno == syscall.EPERM {
+			if unsupported(r.errno) || r.errno == syscall.EMSGSIZE || r.errno == syscall.ENOSYS || r.errno == syscall.EPERM {
 				r.raw = nil
 				return nil, nil, 0, false, nil
 			}

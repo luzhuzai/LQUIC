@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import random
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -44,7 +45,88 @@ class MatrixTests(unittest.TestCase):
                                               MinDelay=cfg["delay_ms"]*1_000_000))
                         if row["Controller"] == "auto":
                             row["Stats"].update(ActiveController="bbr" if weak else "newreno", Switches=int(weak))
+                        else:
+                            row["Stats"].update(ActiveController=row["Controller"], Switches=0)
                         print(json.dumps(row), file=f)
+
+    def test_qualification_is_independent_and_keeps_all_results(self):
+        required = {f"v{v}-direct-{cc}" for v in (1, 2) for cc in ("newreno", "reno", "cubic", "auto")}
+        required |= {f"v{v}-impaired-{cc}" for v in (1, 2) for cc in ("bbr", "bbr2", "auto")}
+        for label, interop, _ in matrix.cases(25, .01):
+            if interop:
+                continue
+            path = self.out / label / "trials.jsonl"
+            rows = list(map(json.loads, path.read_text().splitlines()))
+            for row in rows:
+                if row["side"] == "L":
+                    row.update(Bytes=131072 if label in required else 32768, mbps=99999)
+            path.write_text("".join(json.dumps(r)+"\n" for r in rows))
+
+        def run(command, success):
+            result = subprocess.run([sys.executable, "-B", matrix.__file__, command,
+                                     str(self.out), "--revision", self.revision],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode == 0, success, result.stderr)
+            return json.loads(result.stdout)
+
+        report = run("qualify", True)
+        self.assertTrue(report["passes_qualification"])
+        self.assertEqual(report["failed_applicable_scenarios"], [])
+        self.assertFalse(report["passes_upload_matrix"])
+        self.assertEqual(report["verified_uploads"], 488)
+        self.assertEqual(report["verified_interop_uploads"], 8)
+        self.assertEqual(len(report["scenarios"]), 24)
+        for label, score in report["scenarios"].items():
+            self.assertEqual(score["applicable"], label in required)
+            self.assertEqual(score["beats_quic_go"], label in required)
+            self.assertEqual(score["lower95"], 2 if label in required else .5)
+            self.assertEqual(score["passes_5pct_margin"], label in required)
+        legacy = run("audit", False)
+        self.assertNotIn("passes_qualification", legacy)
+        self.assertFalse(legacy["passes_upload_matrix"])
+
+        # The median still wins, but the paired lower bound is exactly parity.
+        label = "v2-impaired-auto"
+        path = self.out / label / "trials.jsonl"
+        rows = list(map(json.loads, path.read_text().splitlines()))
+        for row in rows:
+            if row["side"] == "L" and row["round"] < 4:
+                row["Bytes"] = 65536
+        path.write_text("".join(json.dumps(r)+"\n" for r in rows))
+        (self.out / "summary.json").write_text(json.dumps(report))
+        failed = run("qualify", False)
+        self.assertFalse(failed["passes_qualification"])
+        self.assertEqual(failed["failed_applicable_scenarios"], [label])
+        score = failed["scenarios"][label]
+        self.assertEqual((score["ratio"], score["lower95"]), (2, 1))
+        self.assertTrue(score["lower_bound_at_least_parity"])
+        self.assertFalse(score["beats_quic_go"])
+
+    def test_qualification_locks_settings_and_all_trials(self):
+        meta = self.out / "environment.json"
+        for change in (dict(delay_ms=24), dict(loss=.02), dict(seed=9370), dict(seed=9369.0)):
+            meta.write_text(json.dumps(dict(self.meta, **change)))
+            with self.subTest(change), self.assertRaisesRegex(ValueError, "qualification requires"):
+                matrix.qualify(self.out, self.revision)
+        meta.write_text(json.dumps(self.meta))
+        for label in ("v1-direct-interop", "v1-direct-newreno", "v1-direct-bbr"):
+            path = self.out / label / "trials.jsonl"
+            original = path.read_text()
+            path.unlink()
+            with self.subTest(label), self.assertRaisesRegex(ValueError, "missing"):
+                matrix.qualify(self.out, self.revision)
+            path.write_text(original)
+
+        # Even a diagnostic-only scenario must have valid trial evidence.
+        path = self.out / "v1-direct-bbr" / "trials.jsonl"
+        rows = list(map(json.loads, path.read_text().splitlines()))
+        for changes in (dict(exit=1), dict(timing_interrupted=True), dict(seed=1),
+                        dict(SHA256="invalid"), dict(error="failed"),
+                        dict(Stats=dict(rows[0]["Stats"], ActiveController="auto"))):
+            trials = [dict(rows[0], **changes)] + rows[1:]
+            path.write_text("".join(json.dumps(r)+"\n" for r in trials))
+            with self.subTest(changes), self.assertRaises(ValueError):
+                matrix.qualify(self.out, self.revision)
 
     def test_verdict_uses_raw_measurements_and_all_scenarios(self):
         report = matrix.audit(self.out, self.revision)

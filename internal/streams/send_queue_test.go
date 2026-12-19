@@ -168,3 +168,53 @@ func TestQueueLimitChangesPreserveReservations(t *testing.T) {
 		t.Fatal("expanded capacity was not available")
 	}
 }
+
+func BenchmarkStreamBulkDrain(b *testing.B) {
+	data := make([]byte, 64<<10)
+	m := NewManager(Config{SendMaxData: 1 << 60, SendMaxStreamData: 1 << 60})
+	s, _ := m.Open(0, false, true)
+	var q SendQueue
+	q.Start(128, 1200, false, func() {}, nil)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(data)))
+	for b.Loop() {
+		for remaining := data; len(remaining) > 0; {
+			n, err := s.BufferWrite(&q, remaining, false, 0)
+			if err != nil || n == 0 {
+				b.Fatalf("write %d: %v", n, err)
+			}
+			remaining = remaining[n:]
+		}
+		q.Drain(func(f wire.StreamFrame) { f.ReleaseData() })
+		q.SetPending(0)
+	}
+}
+
+func TestBulkFrameGrowthAndOwnership(t *testing.T) {
+	m := NewManager(Config{SendMaxData: 1 << 30, SendMaxStreamData: 1 << 30})
+	s, _ := m.Open(0, false, true)
+	var q SendQueue
+	q.Start(256, 1201, false, func() {}, nil)
+	for _, count := range []int{16, 32, 33, 64, 65, 128, 129, 16} {
+		for i := range count {
+			p := make([]byte, 1200)
+			p[0] = byte(i + 1)
+			if n, err := s.BufferWrite(&q, p, false, 0); n != len(p) || err != nil {
+				t.Fatalf("write %d: %d, %v", i, n, err)
+			}
+			p[0] = 0
+		}
+		seen := 0
+		q.Drain(func(f wire.StreamFrame) {
+			defer f.ReleaseData()
+			seen++
+			if len(f.Data) != 1200 || f.Data[0] != byte(seen) {
+				t.Fatalf("frame %d/%d was lost or aliased", seen, count)
+			}
+		})
+		q.SetPending(0)
+		if seen != count || q.occupied.Load() != 0 {
+			t.Fatalf("got %d of %d, occupied %d", seen, count, q.occupied.Load())
+		}
+	}
+}

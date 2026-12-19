@@ -269,6 +269,12 @@ const packetCapacity = 1536
 var largePackets = sync.Pool{New: func() any { return new([largePayload]byte) }}
 var packetBuffers = sync.Pool{New: func() any { return new([packetCapacity]byte) }}
 
+// Concurrent UDP writes can own the previous batch while the connection
+// composes its next one. Reuse a vector without growing per-connection caches.
+const batchSlots = 16
+
+var outboundBatches = sync.Pool{New: func() any { return new([batchSlots]OutboundDatagram) }}
+
 // ReleaseBatch is exclusively for managed endpoints after the last UDP
 // write or abandonment. Public DrainPathDatagrams callers own their data.
 func ReleaseBatch(c *Connection, batch []OutboundDatagram) {
@@ -294,6 +300,9 @@ func finishBatch(s *Scheduler, c *Connection, batch []OutboundDatagram) (ConnSta
 	defer c.mu.Unlock()
 	if len(batch) > 0 && cap(batch) <= 256 && cap(batch) > cap(c.spareBatch) {
 		c.spareBatch = batch[:0]
+	} else if cap(batch) == batchSlots {
+		clear(batch[len(batch):cap(batch)])
+		outboundBatches.Put((*[batchSlots]OutboundDatagram)(batch[:batchSlots]))
 	}
 	if s != nil && c.state != StateClosed {
 		s.rearmLocked(c)

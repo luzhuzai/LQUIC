@@ -3,6 +3,7 @@
 package udpio
 
 import (
+	"errors"
 	"io"
 	"net"
 	"sync"
@@ -207,10 +208,14 @@ func (s *Socket) WriteBatchObserved(packets [][]byte, addr *net.UDPAddr, ecn uin
 				if n > 0 {
 					return done, io.ErrShortWrite
 				}
-				if !unsupported(err) {
+				// An oversized segment batch can fail even when the first
+				// datagram fits. Retry it on its own before reporting a path
+				// MTU error. Do not blacklist offload for later small sends.
+				if unsupported(err) {
+					s.gso.Store(false)
+				} else if !errors.Is(err, syscall.EMSGSIZE) {
 					return done, err
 				}
-				s.gso.Store(false)
 			}
 		}
 		n, err = s.writeToUDP(tail[0], addr, ecn, try)
