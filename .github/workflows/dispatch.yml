@@ -2,7 +2,7 @@ name: Diagnose HTTP/3 dispatch latency
 on:
   workflow_dispatch:
   push:
-    branches: ['codex/production-readiness', 'codex/verify-v0.4.*']
+    branches: ['codex/production-readiness', 'codex/verify-v0.3.*', 'codex/verify-v0.4.*']
     paths:
       - 'benchmarks/dispatch.py'
       - 'benchmarks/test_dispatch.py'
