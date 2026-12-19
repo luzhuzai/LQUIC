@@ -339,6 +339,8 @@ Go 标准库 `crypto/tls.QUICConn` 负责 TLS 1.3 握手和密钥事件。LQUIC 
 - 参阅[拥塞控制选型与实测结果](docs/controller-selection.zh-CN.md)和 [Linux 测试配置](experiments/network/PROFILES.md)。发送端用 `QUICConfig.CongestionControl` 选择算法。默认 `newreno` 每次拥塞事件将窗口减半，`reno` 保留 70%，两者都保留最小窗口。
 - 通过[网络测试](experiments/network/README.md)验证丢包、延迟、拥塞控制与互通。[聚合监控指标](metrics/README.md)只应开放在受保护的内部诊断端点。
 
+[拥塞控制验收](experiments/network/README.md#controller-qualification)在直连上比较 NewReno、Reno 和 CUBIC，在持续随机丢包时比较 BBRv1 和 BBRv2。auto 需要在两种链路上分别达标。每个适用场景相对于 quic-go 的配对吞吐比 95% 置信区间下界必须大于 1.00。报告也保留其他场景的实测结果。
+
 [持续集成](.github/workflows/native.yml) 在 Linux、macOS 和 Windows 上运行 Go 1.27.x 测试，并在 Linux 上检查 Go 1.26.x 兼容性。
 
 ```sh

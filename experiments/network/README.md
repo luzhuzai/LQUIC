@@ -47,6 +47,25 @@ Allow at least 9 hours 29 minutes 20 seconds for 488 sequential uploads plus set
 
 For a connectivity check, add `--smoke` to `matrix.py run`. This produces 56 short uploads and no performance summary. The audit rejects smoke records. The GitHub preflight exercises this mode on loopback and separately tests isolated namespaces. Formal measurements need two authorized, independently provisioned Linux hosts with a working UDP route.
 
+## Controller qualification
+
+Choose the target paths before running the matrix. For this release, a controller must beat the default **quic-go** sender in its intended upload environment on both QUIC versions. The fixed assignment covers all six modes. The labels describe the conditions under test, not a claim about other production paths.
+
+| Path | Sender modes required to win | Why test here |
+| --- | --- | --- |
+| Direct, no injected delay or loss | NewReno, Reno, CUBIC, auto | Compare window growth and pacing on a nearby link. |
+| 25 ms extra uplink delay, 1% random uplink loss | BBRv1, BBRv2, auto | Compare delivery-rate models where loss alone is a poor estimate of capacity. |
+
+Use the same complete run for the two reports. Preserve the raw files and the original exit status even when a diagnostic setting misses the all-path target.
+
+```sh
+python3 -B matrix.py qualify /tmp/network-matrix --revision FULL_COMMIT
+```
+
+- The qualifier verifies all 488 uploads from the raw records, including the 8 interop transfers. It requires the standard seed (9369), clean matching builds, separate Linux kernels, valid payload receipts, the configured controllers and the full trial schedule. A failed transfer or missing diagnostic file invalidates the run.
+- For **each of 14 applicable comparisons**, the lower endpoint of the paired 95% interval for the median LQUIC/quic-go goodput ratio must be **strictly above 1.00**. Equality fails. The other 10 comparisons remain visible with the same point estimates, intervals and individual verdicts.
+- `passes_qualification` measures superiority on the assigned paths. `passes_upload_matrix` retains the separate 0.95 all-path comparison from `run` and `audit`. A qualifying controller can still perform poorly elsewhere. Inspect both flags and publish the individual results. HTTP/3 latency, general throughput and compatibility remain independent checks.
+
 ## Evidence and limits
 
 - Each connection sends one warm-up stream and one timed stream. Each stream carries numbered 32 KiB chunks. The receiver returns the byte count and SHA-256 digest after EOF. Goodput includes hashing and waiting for the verified receipt. The handshake is timed separately.

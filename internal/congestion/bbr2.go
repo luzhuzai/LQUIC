@@ -106,6 +106,7 @@ func (c *Controller) OnECN(sentAt, now time.Time, ce, marked uint64) {
 		return
 	}
 	c.lastCE = now
+	c.aggregation = ackAggregation{}
 	if c.v2 == nil {
 		c.cwnd = max(2*c.cfg.MaxDatagramSize, c.cwnd/2)
 		c.pacingRate *= 0.5
@@ -191,6 +192,9 @@ func (v *bbr2Model) enter(c *Controller, phase probePhase, now time.Time) {
 		v.probeAt = now.Add(2*time.Second + time.Duration(rand.Int64N(int64(time.Second))))
 		v.probeRound = c.roundCount + uint64(max(1, min(63, c.targetCwnd(1)/c.cfg.MaxDatagramSize)-rand.IntN(3)))
 		v.probeUpRounds, v.probeUpAcked = 0, 0
+	case probeCruise:
+		// A timer can end drain without an ACK to refresh the window.
+		c.cwnd = c.boundedWindow(c.cwnd)
 	case probeRefill:
 		v.bwLo, v.inflightLo = 0, 0
 		if v.bwHi[1] > 0 {

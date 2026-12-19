@@ -247,9 +247,14 @@ func (q *SendQueue) Drain(emit func(wire.StreamFrame)) (depth int, since time.Ti
 
 // Keep descriptor storage lazy even for read-only streams. Recycle the
 // common single-frame and bulk sizes independently of the payload blocks
-// owned by recovery. Larger batches are short lived.
+// owned by recovery. Multiple 16-frame admissions before one drain grow
+// geometrically. Bound pooled arrays to 128 frames, even on very long paths.
 var singleFrames = sync.Pool{New: func() any { return new([1]wire.StreamFrame) }}
 var bulkFrames = sync.Pool{New: func() any { return new([16]wire.StreamFrame) }}
+
+var frames32 = sync.Pool{New: func() any { return new([32]wire.StreamFrame) }}
+var frames64 = sync.Pool{New: func() any { return new([64]wire.StreamFrame) }}
+var frames128 = sync.Pool{New: func() any { return new([128]wire.StreamFrame) }}
 
 func acquireFrames(n int) []wire.StreamFrame {
 	switch {
@@ -257,6 +262,12 @@ func acquireFrames(n int) []wire.StreamFrame {
 		return singleFrames.Get().(*[1]wire.StreamFrame)[:]
 	case n <= 16:
 		return bulkFrames.Get().(*[16]wire.StreamFrame)[:]
+	case n <= 32:
+		return frames32.Get().(*[32]wire.StreamFrame)[:]
+	case n <= 64:
+		return frames64.Get().(*[64]wire.StreamFrame)[:]
+	case n <= 128:
+		return frames128.Get().(*[128]wire.StreamFrame)[:]
 	default:
 		return make([]wire.StreamFrame, n)
 	}
@@ -270,5 +281,14 @@ func releaseFrames(frames []wire.StreamFrame) {
 	case 16:
 		clear(frames)
 		bulkFrames.Put((*[16]wire.StreamFrame)(frames[:16]))
+	case 32:
+		clear(frames)
+		frames32.Put((*[32]wire.StreamFrame)(frames[:32]))
+	case 64:
+		clear(frames)
+		frames64.Put((*[64]wire.StreamFrame)(frames[:64]))
+	case 128:
+		clear(frames)
+		frames128.Put((*[128]wire.StreamFrame)(frames[:128]))
 	}
 }

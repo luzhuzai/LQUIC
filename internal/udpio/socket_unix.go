@@ -166,8 +166,10 @@ func (s *Socket) trySend(data []byte, addr *net.UDPAddr, mark uint8, seg uint16)
 	return n, sendErr
 }
 
+// A failed MTU probe says nothing about socket capabilities. Keep
+// EMSGSIZE visible to path discovery, including on marked datagrams.
 func unsupported(err error) bool {
-	return errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOPROTOOPT) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EIO) || errors.Is(err, unix.EMSGSIZE)
+	return errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOPROTOOPT) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EIO)
 }
 
 func (s *Socket) bufferSizes() (r, w int, err error) {

@@ -112,6 +112,7 @@ type Controller struct {
 	ceRate                    float64
 	probeRTTSample            time.Duration
 	priorCwnd                 int
+	aggregation               ackAggregation
 
 	state     State
 	modeSince time.Time
@@ -142,6 +143,7 @@ type Controller struct {
 	appLimitedUntil uint64
 
 	probeBWPhase      uint8
+	probeBWLoss       bool
 	probeBWStart      time.Time
 	probeRTTStarted   time.Time
 	probeRTTDone      time.Time
@@ -293,6 +295,7 @@ func (c *Controller) OnPacketAcked(ack Ack) error {
 		return ErrInvalidPacket
 	}
 	c.observeTime(ack.AckedAt)
+	priorFlight := c.bytesInFlight
 	delete(c.packets, ack.ID)
 	if p.InFlight {
 		c.bytesInFlight -= p.Bytes
@@ -326,10 +329,9 @@ func (c *Controller) OnPacketAcked(ack Ack) error {
 			c.v2.onDelivery(c, p, sample)
 		}
 	}
-	c.updateModel(ack.AckedAt)
+	c.updateModel(ack.AckedAt, priorFlight, false)
 	c.updateCwnd(newlyDelivered, sample, ack.AckedAt)
 	c.updatePacingRate()
-	c.advanceProbeRTT(ack.AckedAt)
 	return nil
 }
 
@@ -345,6 +347,7 @@ func (c *Controller) OnPacketLost(id uint64, now time.Time) error {
 		return ErrInvalidPacket
 	}
 	c.observeTime(now)
+	priorFlight := c.bytesInFlight
 	delete(c.packets, id)
 	if p.InFlight {
 		c.bytesInFlight -= p.Bytes
@@ -355,9 +358,14 @@ func (c *Controller) OnPacketLost(id uint64, now time.Time) error {
 	if c.v2 != nil && p.InFlight {
 		c.v2.onLoss(c, p, now)
 	}
-	c.updateModel(now)
+	if p.InFlight {
+		if c.state == ProbeBW && (c.aggregation.peak > 0 || c.aggregation.previous > 0) {
+			c.cwnd = min(c.cwnd, c.baseWindow())
+		}
+		c.aggregation = ackAggregation{}
+	}
+	c.updateModel(now, priorFlight, p.InFlight)
 	c.updatePacingRate()
-	c.advanceProbeRTT(now)
 	return nil
 }
 
@@ -379,9 +387,8 @@ func (c *Controller) Tick(now time.Time) {
 		return
 	}
 	c.observeTime(now)
-	c.updateModel(now)
+	c.updateModel(now, c.bytesInFlight, false)
 	c.updatePacingRate()
-	c.advanceProbeRTT(now)
 }
 
 // ResetPath clears measurements and outstanding packet accounting for a new
@@ -418,6 +425,7 @@ func (c *Controller) OnPersistentCongestion() {
 	c.fullBandwidth = 0
 	c.state = Startup
 	c.maxBandwidth, c.bandwidthFilter = 0, nil
+	c.aggregation = ackAggregation{}
 	c.minRTTAt, c.rttInitialized = time.Time{}, false
 	c.probeRTTExpired = false
 	c.pacingRate = float64(c.cwnd) / c.minRTT.Seconds() * startupPacingGain
@@ -481,6 +489,9 @@ func (c *Controller) updateBandwidth(sample rateSample, _ time.Time) {
 	if n > 0 && c.bandwidthFilter[n-1].round == c.bandwidthRound {
 		c.bandwidthFilter[n-1].rate = max(c.bandwidthFilter[n-1].rate, rate)
 	} else {
+		// An application-limited ACK is not evidence of a lower path
+		// rate. Age the filter only when a replacement sample qualifies.
+		c.expireBandwidthFilter()
 		c.bandwidthFilter = append(c.bandwidthFilter, bandwidthSample{rate: rate, round: c.bandwidthRound})
 	}
 	c.maxBandwidth = max(c.maxBandwidth, rate)
@@ -494,6 +505,9 @@ func (c *Controller) maybeAdvanceRound(p sentPacket, limited bool) {
 		c.roundCount++
 		c.roundEndDelivered = c.delivered
 		c.hasRound = true
+		if c.state != ProbeRTT && !p.probeRTT {
+			c.aggregation.nextRound()
+		}
 		if c.v2 != nil {
 			c.v2.round(c)
 		} else if c.state != ProbeRTT && !p.probeRTT {
@@ -501,7 +515,6 @@ func (c *Controller) maybeAdvanceRound(p sentPacket, limited bool) {
 			// cap. Advance the probe timer, but don't age out the path estimate
 			// on those rounds, including their ACKs after leaving ProbeRTT.
 			c.bandwidthRound++
-			c.expireBandwidthFilter()
 		}
 		if !limited && c.state == Startup && c.maxBandwidth > 0 {
 			if c.fullBandwidth == 0 || c.maxBandwidth >= c.fullBandwidth*fullBandwidthGrowth {
@@ -550,7 +563,7 @@ func (c *Controller) updateRTT(sample time.Duration, now time.Time) {
 	}
 }
 
-func (c *Controller) updateModel(now time.Time) {
+func (c *Controller) updateModel(now time.Time, priorFlight int, lost bool) {
 	if c.state != ProbeRTT && c.rttInitialized && now.Sub(c.minRTTAt) >= c.cfg.MinRTTWindow {
 		c.probeRTTExpired = true
 	}
@@ -567,13 +580,12 @@ func (c *Controller) updateModel(now time.Time) {
 		if c.probeRTTExpired {
 			c.probeRTTExitState = ProbeBW
 			c.enter(ProbeRTT, now)
+		} else if c.v2 != nil {
+			c.v2.advance(c, now)
+		} else {
+			c.advanceProbeBW(now, priorFlight, lost)
 		}
-	case ProbeRTT:
-		c.advanceProbeRTT(now)
 	}
-}
-
-func (c *Controller) advanceProbeRTT(now time.Time) {
 	if c.state == ProbeRTT {
 		if c.bytesInFlight <= c.probeRTTWindow() {
 			if c.probeRTTStarted.IsZero() {
@@ -598,26 +610,31 @@ func (c *Controller) advanceProbeRTT(now time.Time) {
 		} else {
 			c.probeRTTStarted, c.probeRTTDone = time.Time{}, time.Time{}
 		}
-		return
 	}
-	if c.state == ProbeBW {
-		if c.v2 != nil {
-			c.v2.advance(c, now)
+}
+
+// Advance a single gain phase per observation. On short paths a delayed
+// wakeup may span several RTTs without actually probing any extra bandwidth.
+func (c *Controller) advanceProbeBW(now time.Time, priorFlight int, lost bool) {
+	elapsed := now.Sub(c.probeBWStart) >= c.minRTT
+	switch c.probeBWPhase {
+	case 0:
+		c.probeBWLoss = c.probeBWLoss || lost
+		if !elapsed || (!c.probeBWLoss && priorFlight < c.targetCwnd(1.25)) {
 			return
 		}
-		if c.probeBWStart.IsZero() {
-			c.probeBWStart = now
+	case 1:
+		if !elapsed && c.bytesInFlight > c.targetCwnd(1) {
+			return
 		}
-		cycle := c.minRTT
-		if cycle <= 0 {
-			cycle = 333 * time.Millisecond
-		}
-		if now.Sub(c.probeBWStart) >= cycle {
-			steps := int(now.Sub(c.probeBWStart) / cycle)
-			c.probeBWPhase = uint8((int(c.probeBWPhase) + steps) % probeBWCycleLength)
-			c.probeBWStart = c.probeBWStart.Add(time.Duration(steps) * cycle)
+	default:
+		if !elapsed {
+			return
 		}
 	}
+	c.probeBWPhase = (c.probeBWPhase + 1) % probeBWCycleLength
+	c.probeBWLoss = false
+	c.probeBWStart = now
 }
 
 func (c *Controller) probeRTTWindow() int {
@@ -628,8 +645,16 @@ func (c *Controller) probeRTTWindow() int {
 	return limit
 }
 
-func (c *Controller) updateCwnd(newlyAcked uint64, sample rateSample, _ time.Time) {
-	target := max(c.targetCwnd(c.cwndGain()), c.cfg.MaxDatagramSize*4)
+func (c *Controller) baseWindow() int {
+	return max(c.targetCwnd(c.cwndGain()), c.cfg.MaxDatagramSize*4)
+}
+
+func (c *Controller) updateCwnd(newlyAcked uint64, sample rateSample, now time.Time) {
+	target := c.baseWindow()
+	if c.state == ProbeBW && c.fullBandwidthReached && c.maxBandwidth > 0 && !now.Before(c.ceUntil) {
+		extra := c.aggregation.update(now, int(newlyAcked), sample, c)
+		target += min(math.MaxInt-target, extra)
+	}
 	inc := min(math.MaxInt-c.cwnd, int(newlyAcked))
 	if c.fullBandwidthReached {
 		c.cwnd = min(c.cwnd+inc, target)
@@ -723,6 +748,7 @@ func (c *Controller) enter(state State, now time.Time) {
 			c.v2.enter(c, probeDown, now)
 		}
 		c.probeBWPhase = 0
+		c.probeBWLoss = false
 		c.probeBWStart = now
 	case ProbeRTT:
 		c.priorCwnd, c.probeRTTSample = c.cwnd, 0

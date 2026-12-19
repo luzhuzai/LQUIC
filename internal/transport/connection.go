@@ -1837,7 +1837,11 @@ func (c *Connection) sendOnRouteLocked(level tlsquic.EncryptionLevel, frames []w
 	}
 	if len(c.out) == 0 {
 		if c.out == nil {
-			c.out, c.spareBatch = c.spareBatch, nil
+			if c.scheduler != nil && len(c.pending) >= batchSlots && cap(c.spareBatch) < batchSlots {
+				c.out = outboundBatches.Get().(*[batchSlots]OutboundDatagram)[:0]
+			} else {
+				c.out, c.spareBatch = c.spareBatch, nil
+			}
 		}
 		c.wakeLocked()
 	}

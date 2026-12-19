@@ -339,6 +339,8 @@ This branch contains unreleased work. The example above installs the exact check
 - See [measured controller recommendations](docs/controller-selection.md) and the [Linux test profiles](experiments/network/PROFILES.md). Set `QUICConfig.CongestionControl` on the sender. The default `newreno` halves the window on loss. The optional `reno` retains 70% before applying the minimum window.
 - Use [network tests](experiments/network/README.md) for loss, delay, congestion control and interoperability. Expose [aggregate metrics](metrics/README.md) only on a private diagnostics endpoint.
 
+[Controller qualification](experiments/network/README.md#controller-qualification) compares NewReno, Reno and CUBIC on a direct link, BBRv1 and BBRv2 under sustained random loss, and auto on both. Each assigned comparison must have a paired 95% goodput ratio lower bound above 1.00 against quic-go. The full report also includes results outside those assignments.
+
 [CI](.github/workflows/native.yml) runs the native tests on Linux, macOS and Windows with Go 1.27.x and also checks Go 1.26.x on Linux.
 
 ```sh
