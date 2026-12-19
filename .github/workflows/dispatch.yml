@@ -2,8 +2,15 @@ name: Diagnose HTTP/3 dispatch latency
 on:
   workflow_dispatch:
   push:
-    branches: ['codex/production-readiness']
-    paths: ['benchmarks/dispatch.py', 'benchmarks/test_dispatch.py', '.github/workflows/dispatch.yml']
+    branches: ['codex/production-readiness', 'codex/verify-v0.4.*']
+    paths:
+      - 'benchmarks/dispatch.py'
+      - 'benchmarks/test_dispatch.py'
+      - '.github/workflows/dispatch.yml'
+      - 'internal/transport/ack.go'
+      - 'internal/transport/connection.go'
+      - 'internal/transport/scheduler.go'
+      - 'internal/transport/precision*.go'
 
 permissions:
   contents: read

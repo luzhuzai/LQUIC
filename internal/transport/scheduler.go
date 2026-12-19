@@ -9,11 +9,11 @@ import (
 )
 
 type job struct {
-	conn  *Connection
-	key   string
-	at    time.Time
-	index int
-	ready bool
+	conn       *Connection
+	key        string
+	at         time.Time
+	index      int
+	ready, ack bool
 }
 
 type deadlines []*job
@@ -34,12 +34,14 @@ func (h *deadlines) Pop() any {
 // Scheduler has one consumer. Producers never need the endpoint's routing
 // lock. The channel is only a doorbell; queued work survives coalescing.
 type Scheduler struct {
-	mu       sync.Mutex
-	queue    deadlines
-	wake     chan struct{}
-	timer    *time.Timer
-	armed    time.Time
-	sleeping bool
+	mu        sync.Mutex
+	queue     deadlines
+	wake      chan struct{}
+	timer     *time.Timer
+	armed     time.Time
+	sleeping  bool
+	precision precisionAlarm
+	short     bool
 }
 
 func NewScheduler() *Scheduler {
@@ -47,7 +49,13 @@ func NewScheduler() *Scheduler {
 	t.Stop()
 	return &Scheduler{wake: make(chan struct{}, 1), timer: t}
 }
-func (s *Scheduler) Stop()                 { s.timer.Stop() }
+func (s *Scheduler) Stop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.timer.Stop()
+	s.precision.stop()
+	s.short = false
+}
 func (s *Scheduler) Wake() <-chan struct{} { return s.wake }
 func (s *Scheduler) Attach(c *Connection, key string) {
 	c.mu.Lock()
@@ -131,6 +139,10 @@ func (s *Scheduler) rearmLocked(c *Connection) {
 		return
 	}
 	j.ready = false
+	// Only pending ACK deadlines need the extra clock. Ordinary pacing
+	// and loss recovery never contend on the shared timerfd.
+	ps := &c.spaces[recovery.Application]
+	j.ack = ps.ackPending && !ps.ackDue.IsZero() && at.Equal(ps.ackDue)
 	j.at = at
 	if at.IsZero() {
 		if j.index >= 0 {
@@ -152,6 +164,7 @@ func (s *Scheduler) Next(now time.Time) (*Connection, string, <-chan time.Time) 
 	defer s.mu.Unlock()
 	s.sleeping = true
 	if len(s.queue) == 0 {
+		s.disarmShort()
 		s.armed = time.Time{}
 		return nil, "", nil
 	}
@@ -160,14 +173,30 @@ func (s *Scheduler) Next(now time.Time) (*Connection, string, <-chan time.Time) 
 	// but before Next acquired the lock. Such work needs no timer.
 	if j.ready || !now.Before(j.at) {
 		s.sleeping = false
+		s.disarmShort()
 		heap.Pop(&s.queue)
 		return j.conn, j.key, nil
 	}
 	if !s.armed.Equal(j.at) {
-		s.timer.Reset(j.at.Sub(now))
+		delay := j.at.Sub(now)
+		s.timer.Reset(delay)
+		if j.ack && delay < time.Millisecond {
+			s.short = true
+			s.precision.reset(j.at, s.wake)
+		} else {
+			s.disarmShort()
+		}
 		s.armed = j.at
 	}
 	return nil, "", s.timer.C
+}
+
+func (s *Scheduler) disarmShort() {
+	if s.short {
+		s.precision.reset(time.Time{}, nil)
+		s.short = false
+		s.armed = time.Time{}
+	}
 }
 
 func (c *Connection) HandshakeDone() <-chan struct{} { return c.handshakeDone }

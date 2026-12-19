@@ -28,8 +28,8 @@ Each milestone builds on the previous one. The following checks require addition
 
 | Milestone | Evidence to retain |
 | --- | --- |
-| v0.3.0 | [Linux network experiments](../experiments/network/README.md) on two independently provisioned hosts, both QUIC versions, bidirectional interop, direct and impaired paths, congestion control settings, byte counts and verified stream receipts. A single-kernel namespace run exercises the tooling only. |
-| v0.4.0 | [Scale and endurance](../experiments/scale/README.md) with 10,000 distinct established connections, verified traffic on every connection, worker configuration, throughput, loss, heap and socket recovery. Retain the full soak time series. Two one-minute sweeps do not establish long-term stability. |
+| v0.3.0 | [Linux network experiments](../experiments/network/README.md) on two independently provisioned hosts, both QUIC versions, bidirectional interop, direct and impaired paths, congestion control settings, byte counts and verified stream receipts. Retain all 24 paired comparisons and both reports. The [controller qualification](../experiments/network/README.md#controller-qualification) requires a lower 95% bound above 1.00 against quic-go on all 14 assigned comparisons. A single-kernel namespace run exercises the tooling only. |
+| v0.4.0 | [Scale and endurance](../experiments/scale/README.md) with 10,000 distinct established connections, verified traffic on every connection, worker configuration, throughput, loss, heap and socket recovery. Keep the same bounded echo worker mode on both sides and verify reclamation within 15 seconds. Retain the full four-hour time series on the verification branch. Two one-minute sweeps do not establish long-term stability. |
 | v0.5.0 | A report from an independent reviewer identifying the reviewed commit, scope, unresolved findings and retest status, plus an authorized canary report with rollback results. |
 | v1.0.0 | A reviewed public API baseline, documented support and maintenance ownership, repeatable upgrade and rollback results, and evidence from sustained production use. Publish an API stability commitment only after these are in place. |
 

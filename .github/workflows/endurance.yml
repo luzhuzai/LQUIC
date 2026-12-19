@@ -7,6 +7,9 @@ on:
       - 'experiments/scale/**'
       - 'client/path.go'
       - 'internal/transport/ack.go'
+      - 'internal/transport/connection.go'
+      - 'internal/transport/scheduler.go'
+      - 'internal/transport/precision*.go'
       - 'server/packet_*.go'
       - 'internal/transport/stream_history.go'
   workflow_dispatch:
@@ -42,7 +45,7 @@ jobs:
           go build -mod=readonly -buildvcs=true -o "$RUNNER_TEMP/scale" .
       - name: Check limits and verify each sweep
         env:
-          MINUTES: ${{ inputs.minutes || '20' }}
+          MINUTES: ${{ inputs.minutes || (startsWith(github.ref_name, 'codex/verify-v0.4.') && '240') || '20' }}
         run: |
           set -euo pipefail
           [[ "$MINUTES" =~ ^(20|60|240)$ ]]

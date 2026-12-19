@@ -14,6 +14,9 @@ on:
       - 'experiments/scale/**'
       - 'client/path.go'
       - 'internal/transport/ack.go'
+      - 'internal/transport/connection.go'
+      - 'internal/transport/scheduler.go'
+      - 'internal/transport/precision*.go'
 
 permissions:
   contents: read

@@ -58,3 +58,31 @@ func BenchmarkOrderedPacketRanges(b *testing.B) {
 		s.record(uint64(s.largest+1), now)
 	}
 }
+
+func TestStreamEndAckBudget(t *testing.T) {
+	c := bareConnectionForCloseTest()
+	c.cfg.TransportParameters.MaxAckDelay = 25
+	rtt := &c.recovery.RTT
+	rtt.Smoothed, rtt.Initialized = 120*time.Microsecond, true
+	if c.ackDelay(true) != 25*time.Millisecond {
+		t.Fatal("shortened handshake ACK budget")
+	}
+	c.handshakeConfirmed = true
+	if c.ackDelay(false) != 25*time.Millisecond {
+		t.Fatal("changed non-final ACK budget")
+	}
+	for _, tc := range []struct{ rtt, want time.Duration }{
+		{120 * time.Microsecond, 200 * time.Microsecond},
+		{6 * time.Millisecond, 3 * time.Millisecond},
+		{80 * time.Millisecond, 25 * time.Millisecond},
+	} {
+		rtt.Smoothed = tc.rtt
+		if got := c.ackDelay(true); got != tc.want {
+			t.Errorf("rtt=%v: got %v want %v", tc.rtt, got, tc.want)
+		}
+	}
+	c.cfg.TransportParameters.MaxAckDelay = 0
+	if c.ackDelay(true) != 0 {
+		t.Fatal("ignored immediate ACK policy")
+	}
+}

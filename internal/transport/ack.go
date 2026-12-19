@@ -163,3 +163,14 @@ func (c *Connection) sendPTOProbeLocked(space int) error {
 	}
 	return err
 }
+
+// A stream FIN can be the last packet of a flight. Leave time for a
+// response to carry the ACK, but avoid holding a short-path sender for
+// many RTTs waiting for a second packet. Preserve the advertised limit.
+func (c *Connection) ackDelay(streamEnd bool) time.Duration {
+	delay := time.Duration(c.cfg.TransportParameters.MaxAckDelay) * time.Millisecond
+	if streamEnd && c.handshakeConfirmed && c.mp == nil && c.recovery.RTT.Initialized {
+		delay = min(delay, max(200*time.Microsecond, c.recovery.RTT.Smoothed/2))
+	}
+	return delay
+}
