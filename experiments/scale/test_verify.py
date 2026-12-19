@@ -12,7 +12,8 @@ import verify as v
 
 
 REVISION = "a" * 40
-PROFILE = dict(formal=True, connections=10000, workers=16, packet_workers=4, seed=9369, revision=REVISION)
+PROFILE = dict(formal=True, connections=10000, workers=16, packet_workers=4, seed=9369,
+               revision=REVISION, echo_mode=v.BOUNDED)
 BASE = dict(Goroutines=3, FDs=8, Sockets=0, CPU=10, PeakRSS=100000, LiveHeap=1000, Stack=100, HeapObjects=50)
 
 
@@ -24,9 +25,9 @@ def meta(cfg, index=0):
             "vcs.modified": "false", "vcs.revision": REVISION, "Started": start.isoformat() + ".123456789Z"}
 
 
-def records(side="L", minutes=0, index=0, sweeps=100):
+def records(side="L", minutes=0, index=0, sweeps=100, mode=v.BOUNDED):
     def sample(phase, verified, elapsed):
-        r = dict(Phase=phase, Cycle=1, Connections=10000, Verified=verified, Elapsed=elapsed,
+        r = dict(Phase=phase, Cycle=1, EchoMode=mode, Connections=10000, Verified=verified, Elapsed=elapsed,
                  P50=1000, P99=2000, PerSecond=verified * 1e9 / elapsed,
                  Usage=dict(BASE, FDs=10009, Sockets=10001),
                  Delta=dict(FDs=0, Sockets=0, Goroutines=0, LiveHeap=0))
@@ -36,11 +37,11 @@ def records(side="L", minutes=0, index=0, sweeps=100):
             r["WorkerQueueDrops"] = 0
         return r
 
-    return [meta(v.settings(PROFILE, side, minutes), index),
+    return [meta(v.settings(dict(PROFILE, echo_mode=mode), side, minutes), index),
             sample("setup", 10000, 10**9), sample("warm", 200000, 10 * 10**9),
             *[sample("measure", 10000 * sweeps * j, j * (60 * 10**9 + 1))
               for j in range(1, (minutes or 1) + 1)],
-            dict(Phase="closed", Cycle=1, Usage=BASE.copy(),
+            dict(Phase="closed", Cycle=1, EchoMode=mode, Usage=BASE.copy(), Elapsed=v.SECOND,
                  Delta=dict(FDs=0, Sockets=0, Goroutines=0, LiveHeap=0)),
             dict(Phase="complete", Cycles=1)]
 
@@ -72,6 +73,7 @@ class VerifyTest(unittest.TestCase):
     def test_recompute_and_enforce_bootstrap(self):
         self.evidence()
         self.assertEqual(self.check()["req/s"]["lower95"], 1)
+        self.assertEqual(self.check()["echo_mode"], v.BOUNDED)
         self.evidence(94)
         with self.assertRaisesRegex(ValueError, "below 0.95"):
             self.check()
@@ -116,6 +118,36 @@ class VerifyTest(unittest.TestCase):
                 data[index]["Delta"][key] += excess
                 with self.assertRaisesRegex(ValueError, "recovery|growth"):
                     v.row(lines(data), self.env, 0, "L")
+
+    def test_cleanup_deadline_applies_to_success(self):
+        data = records()
+        data[-2]["Elapsed"] = 15 * v.SECOND
+        self.assertEqual(v.row(lines(data), self.env, 0, "L")["exit"], 0)
+        for elapsed in (15 * v.SECOND + 1, 0, -1, True, 1.5, None):
+            data[-2]["Elapsed"] = elapsed
+            with self.assertRaisesRegex(ValueError, "recovery sample"):
+                v.row(lines(data), self.env, 0, "L")
+
+    def test_modes_cannot_be_mixed(self):
+        legacy = "per-connection-v1"
+        for side in "LQ":
+            with self.assertRaisesRegex(ValueError, "workload"):
+                v.row(lines(records(side, mode=legacy)), self.env, 0, side)
+            for i in range(1, 5):
+                for marker in (None, legacy):
+                    data = records(side)
+                    data[i]["EchoMode"] = marker
+                    with self.assertRaisesRegex(ValueError, "echo mode"):
+                        v.row(lines(data), self.env, 0, side)
+        self.evidence()
+        for mode in (legacy, None):
+            (self.root / "environment.json").write_text(json.dumps(dict(self.env, echo_mode=mode)))
+            with self.assertRaisesRegex(ValueError, "bounded echo"):
+                self.check()
+        path = self.root / "results.jsonl"
+        path.write_bytes(lines(records(minutes=20, mode=legacy)))
+        with self.assertRaisesRegex(ValueError, "workload"):
+            v.check_endurance(path, REVISION, 20)
 
     def test_endurance_needs_continuous_progress(self):
         path = self.root / "results.jsonl"
@@ -200,10 +232,10 @@ class VerifyTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             v.row(lines(data), env, 0, "L", 1, err)
 
-    def run_diagnostic(self, fail_side="Q", extra=False):
+    def run_diagnostic(self, fail_side="Q", extra=False, mode=v.BOUNDED):
         out = self.root / "diagnostic"
         args = ["paired.py", str(out), "--binary", "scale", "--formal", "--diagnose-retained",
-                "--connections", "10000", "--workers", "16", "--packet-workers", "4"]
+                "--connections", "10000", "--workers", "16", "--packet-workers", "4", "--echo-mode", mode]
         order = list(v.schedule(9369, True))
         runs = []
 
@@ -211,7 +243,8 @@ class VerifyTest(unittest.TestCase):
             index = len(runs)
             i, side = order[index]
             self.assertEqual(cmd[cmd.index("-impl")+1], "lquic" if side == "L" else "quic-go")
-            data = records(side, index=index, sweeps=100+i if side == "L" else 100)
+            self.assertEqual(cmd[cmd.index("-echo-mode")+1], mode)
+            data = records(side, index=index, sweeps=100+i if side == "L" else 100, mode=mode)
             if side == fail_side:
                 stderr.write(self.retained(data).decode())
             if extra:
@@ -220,7 +253,7 @@ class VerifyTest(unittest.TestCase):
             stdout.write(runs[-1].decode())
             return paired.subprocess.CompletedProcess(cmd, int(side == fail_side))
 
-        preflight = [REVISION, json.dumps(self.env["preflight"])]
+        preflight = [REVISION, json.dumps(meta(v.settings(dict(PROFILE, echo_mode=mode), "L", preflight=True)))]
         with patch("sys.argv", args), patch("sys.stdout", io.StringIO()), \
                 patch("paired.subprocess.check_output", side_effect=preflight), \
                 patch("paired.subprocess.run", side_effect=trial), self.assertRaises(SystemExit) as stopped:
@@ -257,6 +290,22 @@ class VerifyTest(unittest.TestCase):
     def test_additional_failure_stops_diagnostic(self):
         out = self.run_diagnostic(fail_side="L", extra=True)
         self.assertFalse((out / "diagnostics.json").exists())
+
+    def test_legacy_reproduction_is_diagnostic_only(self):
+        mode = "per-connection-v1"
+        out = self.run_diagnostic(mode=mode)
+        report = v.check_paired(out, REVISION, 16, 4, 9369, diagnostic=True)
+        self.assertEqual(report["echo_mode"], mode)
+        self.assertFalse(report["release_eligible"])
+        rows = [json.loads(line) for line in (out / "trials.jsonl").read_bytes().splitlines()]
+        with self.assertRaisesRegex(ValueError, "bounded echo"):
+            v.summarize(rows, 9369)
+        rows[3]["echo_mode"] = v.BOUNDED
+        with self.assertRaisesRegex(ValueError, "echo mode"):
+            v.diagnostics(rows, 9369)
+        args = ["paired.py", str(out), "--binary", "scale", "--formal", "--echo-mode", mode]
+        with patch("sys.argv", args), patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            paired.main()
 
 
 if __name__ == "__main__":

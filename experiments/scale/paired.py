@@ -5,7 +5,8 @@ import json
 import subprocess
 from pathlib import Path
 
-from verify import check_preflight, check_start, check_target, diagnostics, row, schedule, settings, summarize
+from verify import (BOUNDED, ECHO_MODES, check_preflight, check_start, check_target, diagnostics,
+                    row, schedule, settings, summarize)
 
 
 def run_trial(args, env, i, side, log):
@@ -21,7 +22,8 @@ def run_trial(args, env, i, side, log):
         stderr = path.with_suffix(".stderr").read_bytes() if env.get("diagnose_retained") else b""
         result = row(path.read_bytes(), env, i, side, code, stderr)
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, OverflowError, AttributeError) as exc:
-        failed = {"case": "scale", "side": side, "round": i, "exit": code, "error": str(exc)}
+        failed = {"case": "scale", "side": side, "round": i, "exit": code, "error": str(exc),
+                  "echo_mode": env["echo_mode"]}
         if path.exists():
             failed["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
         print(json.dumps(failed), file=log, flush=True)
@@ -37,6 +39,8 @@ def main():
     p.add_argument("--binary", required=True)
     p.add_argument("--connections", type=int, default=4)
     p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--echo-mode", choices=ECHO_MODES, default=BOUNDED,
+                   help="per-connection-v1 is for smoke or diagnostic reproduction only")
     p.add_argument("--packet-workers", type=int, default=0, help="LQUIC packet schedulers only")
     p.add_argument("--seed", type=int, default=9369)
     p.add_argument("--formal", action="store_true", help="10 pairs, clean Linux checkout, 10s warm-up, 60s saturated")
@@ -45,9 +49,11 @@ def main():
     a = p.parse_args()
     if a.diagnose_retained and not (a.formal and a.connections == 10000):
         p.error("--diagnose-retained requires --formal --connections 10000")
+    if a.formal and not a.diagnose_retained and a.echo_mode != BOUNDED:
+        p.error("formal runs require bounded echo workers")
     if not (1 <= a.connections <= 10000 and 1 <= a.workers <= 128 and 0 <= a.packet_workers <= 1024):
         p.error("invalid connection or worker count")
-    args = [a.binary, "-connections", str(a.connections), "-workers", str(a.workers)]
+    args = [a.binary, "-connections", str(a.connections), "-workers", str(a.workers), "-echo-mode", a.echo_mode]
     revision = None
     if a.formal:
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True,

@@ -15,6 +15,8 @@ from compare import intervals
 
 SECOND = 10**9
 RUNTIME = ("OS", "Arch", "Go", "Procs", "vcs.modified", "vcs.revision")
+BOUNDED = "bounded-v1"
+ECHO_MODES = (BOUNDED, "per-connection-v1")
 
 
 def require(ok, reason):
@@ -31,8 +33,9 @@ def schedule(seed, formal):
 
 def settings(env, side, minutes=0, preflight=False):
     formal = env["formal"]
+    require(env.get("echo_mode") in ECHO_MODES, "missing or unknown echo mode")
     return dict(Impl="lquic" if side == "L" else "quic-go", Connections=env["connections"],
-                Workers=env["workers"], PacketWorkers=env["packet_workers"] if side == "L" else 0,
+                EchoMode=env["echo_mode"], Workers=env["workers"], PacketWorkers=env["packet_workers"] if side == "L" else 0,
                 Cycles=1, Warm=(10 if formal else 1) * SECOND, Sample=60 * SECOND,
                 Duration=(minutes * 60 or (60 if formal else 2)) * SECOND,
                 Pause=0 if formal and not minutes else SECOND // 10,
@@ -78,6 +81,8 @@ def check_run(records, expected, revision, preflight=None, *, retained_failure=F
     require(setup["Phase"] == "setup" and warm["Phase"] == "warm" and
             all(r["Phase"] == "measure" for r in samples) and closed["Phase"] == "closed" and
             all(r["Cycle"] == 1 for r in records[1:-1]), "incomplete or out-of-order cycle")
+    require(all(r.get("EchoMode") == expected["EchoMode"] for r in records[1:-1]),
+            "missing or inconsistent echo mode")
 
     base = meta["Baseline"]
     n = expected["Connections"]
@@ -127,6 +132,8 @@ def check_run(records, expected, revision, preflight=None, *, retained_failure=F
                 "expected only retained heap failure after cleanup")
     else:
         require(final == {"Cycles": 1, "Phase": "complete"}, "incomplete cycle")
+        require(type(closed.get("Elapsed")) is int and 0 < closed["Elapsed"] <= expected["Settle"],
+                "missing or late resource recovery sample")
         require(recovered["LiveHeap"] <= limit, "resource recovery outside limits")
     return samples[-1]
 
@@ -137,7 +144,7 @@ def row(raw, env, i, side, code=0, stderr=b""):
     records = [json.loads(line) for line in raw.splitlines()]
     r = check_run(records, settings(env, side), env["revision"], env["preflight"],
                   retained_failure=code == 1)
-    receipt = {"case": "scale", "side": side, "round": i, "exit": code,
+    receipt = {"case": "scale", "side": side, "round": i, "exit": code, "echo_mode": env["echo_mode"],
                "started": records[0]["Started"], "sha256": hashlib.sha256(raw).hexdigest(),
                "req/s": r["Verified"] * SECOND / r["Elapsed"], "p50": r["P50"] / 1000,
                "p99": r["P99"] / 1000, "rss": r["Usage"]["PeakRSS"]}
@@ -161,8 +168,10 @@ def row(raw, env, i, side, code=0, stderr=b""):
 
 
 def summarize(rows, seed):
-    return {metric: dict(L=l, Q=q, ratio=ratio, lower95=lo, upper95=hi)
-            for _, metric, l, q, ratio, lo, hi in intervals(rows, seed)}
+    require(all(r.get("echo_mode") == BOUNDED for r in rows), "formal runs require bounded echo workers")
+    summary = {metric: dict(L=l, Q=q, ratio=ratio, lower95=lo, upper95=hi)
+               for _, metric, l, q, ratio, lo, hi in intervals(rows, seed)}
+    return dict(summary, echo_mode=BOUNDED)
 
 
 def check_target(summary):
@@ -171,6 +180,8 @@ def check_target(summary):
 
 def diagnostics(rows, seed):
     require([(r["round"], r["side"]) for r in rows] == list(schedule(seed, True)), "expected ten pairs")
+    mode = rows[0].get("echo_mode")
+    require(mode in ECHO_MODES and all(r.get("echo_mode") == mode for r in rows), "inconsistent echo mode")
     sides = {side: [r for r in rows if r["side"] == side] for side in "LQ"}
     # Match the first bootstrap metric in compare.intervals. That function
     # rightly rejects nonzero process exits, so never send it altered receipts.
@@ -180,7 +191,7 @@ def diagnostics(rows, seed):
     recovery = {side: dict(failed=sum(r["exit"] for r in trials),
                            retained_bytes=[r["retained_bytes"] for r in trials])
                 for side, trials in sides.items()}
-    return dict(diagnostic_only=True, release_eligible=False, pairs=len(ratios),
+    return dict(diagnostic_only=True, release_eligible=False, pairs=len(ratios), echo_mode=mode,
                 recovery=recovery, retained_limit_bytes=32 << 20,
                 median_echoes_per_second={k: median(r["req/s"] for r in rs) for k, rs in sides.items()},
                 throughput_ratio=dict(median=median(ratios), lower95=boots[249], upper95=boots[9749]))
@@ -199,6 +210,7 @@ def check_start(trial, previous, profile):
 def check_paired(root, revision, workers, packet_workers, seed, *, diagnostic=False):
     env = json.loads((root / "environment.json").read_text())
     require(env.get("diagnose_retained", False) is diagnostic, "wrong evidence mode")
+    require(diagnostic or env.get("echo_mode") == BOUNDED, "formal runs require bounded echo workers")
     other = "summary.json" if diagnostic else "diagnostics.json"
     require(not (root / other).exists(), "mixed diagnostic and formal evidence")
     require(env["formal"] is True and env["revision"] == revision and env["connections"] == 10000 and
@@ -231,10 +243,10 @@ def check_paired(root, revision, workers, packet_workers, seed, *, diagnostic=Fa
 
 
 def check_endurance(path, revision, minutes):
-    env = dict(formal=True, connections=10000, workers=16, packet_workers=4)
+    env = dict(formal=True, connections=10000, workers=16, packet_workers=4, echo_mode=BOUNDED)
     records = [json.loads(line) for line in path.read_bytes().splitlines()]
     final = check_run(records, settings(env, "L", minutes), revision)
-    return dict(minutes=minutes, samples=len(records)-5, verified=final["Verified"],
+    return dict(minutes=minutes, samples=len(records)-5, verified=final["Verified"], echo_mode=BOUNDED,
                 elapsed_ns=final["Elapsed"], recovered=records[-2]["Delta"])
 
 

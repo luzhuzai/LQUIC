@@ -172,16 +172,21 @@ func writeMessage(s stream, b payload) error {
 	return s.Close()
 }
 
+func acceptMessage(ctx context.Context, next openStream, timeout time.Duration) (stream, payload, error) {
+	s, err := next(ctx)
+	if err != nil {
+		return nil, payload{}, err
+	}
+	if err = s.SetDeadline(time.Now().Add(timeout)); err != nil {
+		return nil, payload{}, err
+	}
+	b, err := readMessage(s)
+	return s, b, err
+}
+
 func echo(ctx context.Context, next openStream, timeout time.Duration) error {
 	for {
-		s, err := next(ctx)
-		if err != nil {
-			return err
-		}
-		if err = s.SetDeadline(time.Now().Add(timeout)); err != nil {
-			return err
-		}
-		b, err := readMessage(s)
+		s, b, err := acceptMessage(ctx, next, timeout)
 		if err != nil {
 			return err
 		}
@@ -191,7 +196,7 @@ func echo(ctx context.Context, next openStream, timeout time.Duration) error {
 	}
 }
 
-func (ep *endpoints) serve(ctx context.Context, cancel context.CancelCauseFunc, timeout time.Duration) {
+func (ep *endpoints) servePerConnection(ctx context.Context, cancel context.CancelCauseFunc, timeout time.Duration) {
 	ep.handlers.Go(func() {
 		for {
 			next, err := ep.accept(ctx)
@@ -209,10 +214,15 @@ func (ep *endpoints) serve(ctx context.Context, cancel context.CancelCauseFunc, 
 	})
 }
 
-func exchange(ctx context.Context, c sender, id int, round uint64) error {
+func message(id int, round uint64) payload {
 	var request payload
 	binary.BigEndian.PutUint64(request[:], uint64(id))
 	binary.BigEndian.PutUint64(request[8:], round)
+	return request
+}
+
+func exchange(ctx context.Context, c sender, id int, round uint64) error {
+	request := message(id, round)
 	s, err := c.open(ctx)
 	if err != nil {
 		return err
