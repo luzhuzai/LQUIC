@@ -333,7 +333,7 @@ The [LQUIC client configuration for XQUIC tests](xquic_interop_test.go) includes
 
 ## Development
 
-**v1.0.0 is the next milestone after v0.4.0.** It combines a monitored two-host Linux canary of an open-source application, rollback, independent security review and strict comparisons with quic-go. Throughput must be higher, and equal-load latency, CPU cost, peak resident memory and host CPU utilization must be lower. The [release checks](docs/release-validation.md) use paired 95% intervals and reject ties.
+**v1.0.0 is the next milestone after v0.4.0.** The [two-host Linux drills](experiments/canary/README.md) cover goproxy module downloads and go-containerregistry image pulls, including monitoring and rollback. Each application must beat quic-go by at least 5% on throughput, P50 and P99, with a 10% stretch goal. Process CPU per job, peak RSS and host CPU utilization must also be lower on both machines at equal load. Independent security review is required. The [release checks](docs/release-validation.md) use paired 95% intervals and reject ties.
 
 - Set `server.Config.PacketWorkers` to run multiple packet schedulers on a single UDP port. Zero and one select the default single worker. Watch `srv.WorkerQueueDrops()` for full queues in multi-worker mode. See [scale tests](experiments/scale/README.md).
 - See [measured controller recommendations](docs/controller-selection.md) and the [Linux test profiles](experiments/network/PROFILES.md). Set `QUICConfig.CongestionControl` on the sender. The default `newreno` halves the window on loss. The optional `reno` retains 70% before applying the minimum window.

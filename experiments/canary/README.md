@@ -1,6 +1,13 @@
 # Private HTTP/3 canary
 
-This separate module serves pinned open-source Go modules from a read-only [goproxy](https://github.com/goproxy/goproxy/tree/v0.27.0) cache. A job requests the module info, module file and ZIP in sequence. The client checks HTTP/3 negotiation, TLS trust, byte counts and SHA-256 against its local manifest. The workload is synthetic and uses two private Linux hosts. No public website or public proxy is needed.
+The two Linux hosts run each application separately over HTTP/3. Both use the same pair of small and large fixtures. The client trusts a dedicated certificate, checks HTTP/3 negotiation and validates the contents of every download. Traffic stays on the private network. No public deployment is involved.
+
+| Application | One fixed-load job |
+| --- | --- |
+| [goproxy v0.27.0](https://github.com/goproxy/goproxy/tree/v0.27.0) | Fetch a module's info, go.mod and ZIP in sequence from a read-only cache. Verify lengths and SHA-256 digests. |
+| [go-containerregistry v0.22.1](https://github.com/google/go-containerregistry/tree/v0.22.1) | Pull a locally prepared image. Check the registry exchange, manifest, configuration and layer against the pinned fixture. |
+
+For image pulls, both hosts independently construct the same OCI manifest from each pinned ZIP in a single uncompressed tar layer. The server seeds the registry through its in-process HTTP handler before listening. Each pull uses the upstream remote client for four GETs, including the registry ping. The client checks the manifest and config against the local digests and reads the layer to verified EOF. Count the manifest, config and layer bytes once. Recompute expected byte counts on the coordinator with `go run -mod=readonly . manifest --application go-containerregistry --cache "$OUT_CACHE"`.
 
 ## Prepare the two hosts
 
@@ -31,14 +38,18 @@ Use SSH aliases with noninteractive access to the assigned hosts. Run the follow
 umask 077
 options=(--config "$SSH_CONFIG" --client "$CLIENT_ALIAS" --server "$SERVER_ALIAS"
          --addr "$SERVER_PRIVATE_IPV4" --directory "$REMOTE_DIR" --rate 10)
-python3 -B drive.py pilot "$PRIVATE/pilot" "${options[@]}"
-python3 -B drive.py canary "$PRIVATE/drill" "${options[@]}"
-python3 -B drive.py paired "$PRIVATE/comparison" "${options[@]}"
+for app in goproxy go-containerregistry; do
+  for mode in pilot capacity-pilot canary paired saturation; do
+    python3 -B drive.py "$mode" "$PRIVATE/$app/raw/$mode" --application "$app" "${options[@]}" || exit 1
+  done
+done
 ```
 
-The pilot exercises routing only. The canary starts at 10%, then sends 50% of complete jobs to the candidate for 60 seconds. After routing back, it allows five seconds for drainage and observes 60 seconds on the previous service. The server keeps per-second request counts including the rollback window. Verify that the candidate receives zero new requests and all control traffic completes. Investigate and retain every incomplete trial.
+The two pilots exercise routing and short capacity runs. Neither counts towards acceptance. The canary starts at 10%, then sends 50% of complete jobs to the candidate for 60 seconds. After routing back, it allows five seconds for drainage and observes 60 seconds on the previous service. The server keeps per-second request counts including the rollback window. Verify that the candidate receives zero new requests and all control traffic completes. Investigate and retain every incomplete trial.
 
-The independent load comparison uses ten randomized pairs, two Go processors per process and one active server at a time. Every trial includes a ten-second warm-up and a 60-second measurement. Run no other workloads on the hosts during the comparison. Record the same workload and admission limits for both stacks. The command fails on an incomplete job, incorrect protocol, invalid content, unexpected receipt or incomplete monitoring. Monitored RSS is a sampled peak. The [release check](../../docs/release-validation.md) separately enforces strict confidence intervals. The measurements cannot establish reviewer independence.
+Each independent comparison uses ten randomized pairs, two Go processors per process and one active server at a time. Every trial includes a ten-second warm-up and a 60-second measurement. Run no other workloads on the hosts during the comparison. Record the same workload and admission limits for both stacks. The command fails on an incomplete job, incorrect protocol, invalid content, unexpected receipt or incomplete monitoring. Monitored RSS is a sampled peak. The [release check](../../docs/release-validation.md) separately enforces strict confidence intervals. The measurements cannot establish reviewer independence.
+
+The scheduled comparison measures latency and machine load at the same rate. The saturation comparison continuously runs 16 workers. Each worker completes a small and a large download per cycle. Count only complete, verified cycles that start after warm-up and finish within the 60-second measurement. Keep the attempts that cross either boundary for reconciliation. No trial may overlap another on these hosts.
 
 ## Reconcile the measurements
 
@@ -47,10 +58,14 @@ Archive every attempt in its own directory. Preserve incomplete and failed resul
 The pinned workload uses ten jobs per second, scheduled at the midpoint of each 100 ms slot on both stacks. Measure from the scheduled instant. Any job that misses the window still fails. Before testing, agree on the authorization, rollback owner and limits. The default drill requires complete downloads with matching contents, zero failed or late jobs, a P99 under 100 ms for each cohort and zero new candidate requests during rollback. Use the actual binaries sent to both hosts and the exact six files used for replay.
 
 ```sh
-record=(--private "$PRIVATE/records" --sha "$(git rev-parse HEAD)" --binary "$CURRENT"
-        --cache "$OUT_CACHE" --owner "$OWNER" --authorization "$AUTHORIZATION")
-python3 -B report.py canary --input "$PRIVATE/drill" --stable-binary "$STABLE" "${record[@]}"
-python3 -B report.py paired --input "$PRIVATE/comparison" "${record[@]}"
+record=(--sha "$(git rev-parse HEAD)" --binary "$CURRENT" --cache "$OUT_CACHE"
+        --owner "$OWNER" --authorization "$AUTHORIZATION")
+for app in goproxy go-containerregistry; do
+  for mode in canary paired saturation; do
+    python3 -B report.py "$mode" --input "$PRIVATE/$app/raw/$mode" --private "$PRIVATE/$app" \
+      --application "$app" --stable-binary "$STABLE" "${record[@]}"
+  done
+done
 ```
 
-Store the two reports together with the raw inputs outside the repository. For failed checks, the tool writes a separate failure report. It refuses to overwrite records. A successful application comparison covers eight intervals. The [full offline check](../../tools/assurance/README.md) also needs the original independent review and exact-revision benchmark results.
+Store the reports and raw inputs outside the repository. The tool keeps failure records and refuses to overwrite evidence. For each application, use the lower 95% bound for throughput (at least 1.05) and upper bounds for both latency percentiles (at most 0.95). Report 10% improvements separately. All six equal-load resource bounds must be below one. The [full offline check](../../tools/assurance/README.md) also needs an independent review at the private root and benchmark archives for that exact revision.

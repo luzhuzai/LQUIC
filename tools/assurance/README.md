@@ -7,13 +7,13 @@ sha=$(git rev-parse HEAD)
 python3 -B tools/assurance/check.py "$PRIVATE_DIR" --sha "$sha" --milestone v1.0.0
 ```
 
-The check reconciles the independent security review, monitored two-host canary and rollback with the tested revision. An authorized simulation using an open-source application on two Linux hosts qualifies for this drill. This command covers only the review and the canary. Run [check_release.py](../../benchmarks/check_release.py) to include the business comparison, five-workload benchmark archive and scale results as described in [release validation](../../docs/release-validation.md).
+The check reconciles the independent security review, monitored two-host canaries and rollbacks with the tested revision. Run the [two application drills](../../experiments/canary/README.md) on the same two Linux hosts. This command covers only the review and the canaries. Run [check_release.py](../../benchmarks/check_release.py) to include the business comparison, five-workload benchmark archive and scale results as described in [release validation](../../docs/release-validation.md).
 
-Exit zero means the records are internally consistent. A human must verify reviewer independence, scope, test provenance, source licensing, authorization, thresholds, monitoring coverage and rollback against the original evidence. The Python function `tools.assurance.check.verify(directory, sha)` returns the private canary metadata for local cross-checks and raises `Invalid` (a `ValueError`) on failure. Never log its return value.
+Exit zero means the records are internally consistent. A human must verify reviewer independence, scope, test provenance, source licensing, authorization, thresholds, monitoring coverage and rollback against the original evidence. The Python function `tools.assurance.check.verify(directory, sha)` returns private canary metadata keyed by application directory for local cross-checks and raises `Invalid` (a `ValueError`) on failure. Never log its return value.
 
 ## File format
 
-Supply `review.json`, `review.report`, `canary.json`, `canary.report`, `business.json` and `business.report` as regular files for the complete check. Each JSON file must be a single UTF-8 object up to 64 KiB. Each report must be nonempty and at most 16 MiB. All three objects contain `sha` (the candidate) and `report_sha256` (lowercase hex digest of the corresponding report bytes) plus exactly the fields below. Use full lowercase 40-character Git IDs for LQUIC revisions.
+Place a single `review.json` and `review.report` at the private root. Create two directories under that root, `goproxy/` and `go-containerregistry/`. Each needs three pairs of regular files for the complete check, named `canary.{json,report}`, `business.{json,report}` and `saturation.{json,report}`. Each JSON file must be a single UTF-8 object up to 64 KiB. Each report must be nonempty and at most 16 MiB. All seven objects contain `sha` (the candidate) and `report_sha256` (lowercase hex digest of the corresponding report bytes) plus exactly the fields below. Use full lowercase 40-character Git IDs for LQUIC revisions.
 
 ### Independent review
 
@@ -58,7 +58,13 @@ Each of the 20 trials has these fields.
 - `completed`, `errors`, `verified_bytes`, `p50_us`, `p99_us`. Complete all jobs, verify all bytes and require zero errors. Record positive integer microseconds and keep all retries in job latency.
 - `client` and `server` are objects with `cpu_us` (process user plus system CPU time in the window), `peak_rss_bytes`, `busy_ticks` and `total_ticks` (whole-machine counter deltas). Use equivalent sampling windows on both hosts. Exclude guest double-counting, idle and I/O wait from busy ticks.
 
-The checker computes eight paired intervals, covering P50, P99 and three resource ratios on each machine. The upper 95% bound for each L/Q ratio must be below one. Keep review and business files private even if a check fails.
+The checker computes eight paired intervals for each application. The upper 95% bounds for P50 and P99 must be at most 0.95. All six CPU, host utilization and RSS upper bounds must be below one.
+
+### Saturated throughput
+
+Archive a separate series of ten randomized pairs in `saturation.report`. Use the same ordering, applications, host identities and reference version as the fixed-load trials. A cycle contains both fixtures. In `saturation.json` record the common identifiers, `reference`, `warmup_seconds` (10), `seconds` (60), `workers` (16), `bytes_per_job` (one complete cycle) and `trials`. Each trial records `round`, `side`, `start`, `warm_end`, `end`, `drain_end`, `requests`, `warmup`, `completed`, `drained`, `errors` and `verified_bytes`. Include only verified cycles wholly inside the timed window in `completed` and `verified_bytes`. Retain every other attempt and require zero errors. Keep the hosts exclusive through drain.
+
+Each application's throughput lower 95% bound must be at least 1.05. Reaching 1.10 with both latency upper bounds at most 0.90 meets the additional 10% target. Preserve the resource requirements and keep all records private even if a check fails.
 
 Run the regression tests with `python3 -B -m unittest discover -s tools/assurance`.
 

@@ -1,5 +1,6 @@
-"""Check private v1.0.0 security review and two-host canary records offline."""
+"""Check the shared v1.0.0 review and both two-host canaries offline."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -7,6 +8,12 @@ import re
 import stat
 import sys
 import time
+
+APPLICATIONS = {
+    "goproxy": "github.com/goproxy/goproxy",
+    "go-containerregistry": "github.com/google/go-containerregistry",
+}
+WARMUP_SECONDS = 10
 
 
 class Invalid(ValueError):
@@ -72,6 +79,27 @@ def record(directory, name, sha, keys):
         raise Invalid("unreadable or malformed " + name + " record") from None
 
 
+@contextmanager
+def directory_fd(path, parent=None):
+    """Open each private directory relative to its verified parent."""
+    try:
+        fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY, dir_fd=parent)
+    except (OSError, ValueError):
+        raise Invalid("missing or unreadable private evidence directory") from None
+    try:
+        yield fd
+    except OSError:
+        raise Invalid("unreadable private evidence") from None
+    finally:
+        os.close(fd)
+
+
+def disjoint(windows):
+    ordered = sorted(windows)
+    for (_, end), (start, _) in zip(ordered, ordered[1:]):
+        require(end <= start, "overlapping evidence windows on shared hosts")
+
+
 def window(obj):
     start, end = count(obj, "start", 1), count(obj, "end", 1)
     require(start < end <= time.time(), "invalid observation window")
@@ -117,6 +145,11 @@ def rollout(obj, sha):
     sample(rollback["restored"], previous, rollback)
 
 
+def canary_window(canary):
+    # Include warm-up, the switch to the prior build and rollback.
+    return canary["start"] - WARMUP_SECONDS, canary["rollback"]["end"]
+
+
 def check(directory, sha):
     review = record(directory, "review", sha, "reviewer independent scope unresolved retest")
     reference(review, "reviewer")
@@ -125,26 +158,30 @@ def check(directory, sha):
     require(review["retest"] in ("passed", "not_required"), "retest incomplete")
     require(count(review, "unresolved") == 0, "unresolved security findings")
 
-    canary = record(directory, "canary", sha,
-                    "owner authorization objectives_met cohort application version os client_host server_host "
-                    "previous start end eligible candidate control rollback")
-    rollout(canary, sha)
-    return canary
+    canaries = {}
+    for name, project in APPLICATIONS.items():
+        with directory_fd(name, directory) as child:
+            require({"review.json", "review.report"}.isdisjoint(os.listdir(child)),
+                    "use only the shared review in the private root")
+            canary = record(child, "canary", sha,
+                            "owner authorization objectives_met cohort application version os client_host server_host "
+                            "previous start end eligible candidate control rollback")
+        rollout(canary, sha)
+        require(canary["application"] == project, "wrong application for " + name)
+        if canaries:
+            first = next(iter(canaries.values()))
+            require(all(canary[k] == first[k] for k in ("client_host", "server_host", "previous")),
+                    "canaries must share both Linux hosts and the control revision")
+        canaries[name] = canary
+    disjoint(canary_window(c) for c in canaries.values())
+    return canaries
 
 
 def verify(directory, sha):
-    """Return the private canary metadata for cross-checks. Raise Invalid on failure."""
+    """Return both private canaries keyed by project. Raise Invalid on failure."""
     commit(sha)
-    try:
-        fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
-        try:
-            return check(fd, sha)
-        finally:
-            os.close(fd)
-    except Invalid:
-        raise
-    except (OSError, ValueError):
-        raise Invalid("unreadable evidence") from None
+    with directory_fd(directory) as fd:
+        return check(fd, sha)
 
 
 def main():

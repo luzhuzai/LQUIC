@@ -1,8 +1,7 @@
-"""Verify one v1.0.0 candidate offline, including the two-host application comparison."""
+"""Verify one v1.0.0 candidate offline, including the two-host application comparisons."""
 import argparse
 from contextlib import redirect_stdout
 import json
-import os
 from pathlib import Path
 import random
 import subprocess
@@ -19,6 +18,11 @@ from tools.assurance import check as evidence
 
 SEED = 9369
 CONTEXT = "application version os client_host server_host"
+REFERENCE = "github.com/quic-go/quic-go v0.66.0"
+LATENCY_LIMIT = 0.95
+THROUGHPUT_MINIMUM = 1.05
+BUSINESS = CONTEXT + " reference jobs verified_bytes seconds trials"
+SATURATION = CONTEXT + " reference warmup_seconds seconds workers bytes_per_job trials"
 
 
 def measurements(row):
@@ -40,33 +44,23 @@ def measurements(row):
     return metrics
 
 
-def application_intervals(record, canary):
+def ordered_trials(record, canary):
     for key in CONTEXT.split():
         evidence.require(record[key] == canary[key], "application or Linux host mismatch")
-    evidence.require(record["reference"] == "github.com/quic-go/quic-go v0.66.0", "wrong reference")
-    jobs = evidence.count(record, "jobs", 1)
-    size = evidence.count(record, "verified_bytes", 1)
-    duration = evidence.count(record, "seconds", 60)
+    evidence.require(record["reference"] == REFERENCE, "wrong reference")
     rows = record["trials"]
     evidence.require(type(rows) is list and len(rows) == 20, "expected ten application pairs")
     order = random.Random(SEED)
-    series = {"L": [], "Q": []}
-    last = 0
     for i in range(10):
         for offset, side in enumerate(order.sample("LQ", 2)):
             trial = rows[2*i + offset]
-            values = measurements(trial)
-            evidence.require(evidence.count(trial, "round") == i and trial["side"] == side,
+            evidence.require(type(trial) is dict and "round" in trial and
+                             evidence.count(trial, "round") == i and trial.get("side") == side,
                              "wrong application trial order")
-            end = evidence.window(trial)
-            start = trial["start"]
-            evidence.require(start >= last and end - start == duration, "overlap or duration mismatch")
-            evidence.require(end <= canary["start"] or start >= canary["rollback"]["end"],
-                             "application trial overlaps the canary or rollback")
-            last = end
-            evidence.require(trial["completed"] == jobs and evidence.count(trial, "verified_bytes") == size,
-                             "incomplete application workload")
-            series[side].append(values)
+            yield side, trial
+
+
+def intervals(series):
     rng = random.Random(SEED)
     results = {}
     for key in series["L"][0]:
@@ -76,26 +70,120 @@ def application_intervals(record, canary):
     return results
 
 
+def application_intervals(record, canary):
+    """Recompute all eight paired fixed-load ratios, including historical runs."""
+    jobs = evidence.count(record, "jobs", 1)
+    size = evidence.count(record, "verified_bytes", 1)
+    duration = evidence.count(record, "seconds", 60)
+    series = {"L": [], "Q": []}
+    last = 0
+    for side, trial in ordered_trials(record, canary):
+        values = measurements(trial)
+        end = evidence.window(trial)
+        start = trial["start"]
+        evidence.require(start >= last and end - start == duration, "overlap or duration mismatch")
+        evidence.require(end <= canary["start"] or start >= canary["rollback"]["end"],
+                         "application trial overlaps the canary or rollback")
+        last = end
+        evidence.require(trial["completed"] == jobs and evidence.count(trial, "verified_bytes") == size,
+                         "incomplete application workload")
+        series[side].append(values)
+    return intervals(series)
+
+
+def saturation_intervals(record, canary):
+    """Only complete two-item downloads wholly inside the timed window earn credit."""
+    warm = evidence.count(record, "warmup_seconds")
+    duration = evidence.count(record, "seconds")
+    workers = evidence.count(record, "workers")
+    evidence.require((warm, duration, workers) == (evidence.WARMUP_SECONDS, 60, 16),
+                     "wrong saturation schedule or concurrency")
+    size = evidence.count(record, "bytes_per_job", 1)
+    series = {"L": [], "Q": []}
+    last = 0
+    for side, trial in ordered_trials(record, canary):
+        evidence.fields(trial, "round side start warm_end end drain_end requests completed warmup drained errors verified_bytes")
+        end = evidence.window(trial)
+        start = trial["start"]
+        measurement = evidence.count(trial, "warm_end")
+        evidence.require(start >= last and measurement == start + warm and end == measurement + duration,
+                         "saturation overlap or duration mismatch")
+        # Count only completed in-window cycles, but reserve both hosts
+        # until outstanding downloads have finished.
+        last = evidence.window(dict(start=start, end=trial["drain_end"]))
+        evidence.require(last >= end, "drain ends before the measurement")
+        evidence.disjoint([evidence.canary_window(canary), (start, last)])
+        completed = evidence.count(trial, "completed", 1)
+        warmup = evidence.count(trial, "warmup", 1)
+        drained = evidence.count(trial, "drained")
+        evidence.require(evidence.count(trial, "errors") == 0 and drained <= workers and
+                         evidence.count(trial, "requests") == warmup + completed + drained and
+                         evidence.count(trial, "verified_bytes") == completed * size,
+                         "incomplete saturation workload")
+        # Both sides ran exactly 60 seconds. Dividing integer counts only
+        # once avoids rounding an exact threshold below the required ratio.
+        series[side].append({"throughput": completed})
+    return intervals(series)
+
+
+def failed_metrics(results, *, target=False):
+    """The optional 10% performance target never changes release eligibility."""
+    throughput = 1.10 if target else THROUGHPUT_MINIMUM
+    latency = 0.90 if target else LATENCY_LIMIT
+    failed = []
+    for name, bounds in results.items():
+        if name == "throughput":
+            passed = bounds["lower95"] >= throughput
+        elif name in ("p50_us", "p99_us"):
+            passed = bounds["upper95"] <= latency
+        else:
+            passed = bounds["upper95"] < 1
+        if not passed:
+            failed.append(name)
+    return failed
+
+
 def check_application(directory, sha, canary):
-    fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
-    try:
-        record = evidence.record(fd, "business", sha,
-                                 CONTEXT + " reference jobs verified_bytes seconds trials")
-    finally:
-        os.close(fd)
+    """Check one fixed-load comparison for diagnostics, without approving a release."""
+    with evidence.directory_fd(directory) as fd:
+        record = evidence.record(fd, "business", sha, BUSINESS)
     results = application_intervals(record, canary)
-    failed = [name for name, value in results.items() if value["upper95"] >= 1]
+    failed = failed_metrics(results)
     if failed:
-        raise evidence.Invalid("application upper bound at or above 1 for " + ", ".join(failed))
+        raise evidence.Invalid("application upper bound failed for " + ", ".join(failed))
+    return results
+
+
+def check_projects(directory, sha, canaries):
+    evidence.require(canaries.keys() == evidence.APPLICATIONS.keys(), "missing private application")
+    windows = [evidence.canary_window(c) for c in canaries.values()]
+    results = {}
+    with evidence.directory_fd(directory) as root:
+        for name, canary in canaries.items():
+            with evidence.directory_fd(name, root) as fd:
+                business = evidence.record(fd, "business", sha, BUSINESS)
+                saturation = evidence.record(fd, "saturation", sha, SATURATION)
+            matched = application_intervals(business, canary)
+            capacity = saturation_intervals(saturation, canary)
+            evidence.require(business["jobs"] % 2 == 0 and
+                             business["verified_bytes"] == business["jobs"] // 2 * saturation["bytes_per_job"],
+                             "different fixed-load and saturation payloads")
+            windows.extend((r["start"] - evidence.WARMUP_SECONDS, r["end"]) for r in business["trials"])
+            windows.extend((r["start"], r["drain_end"]) for r in saturation["trials"])
+            results[name] = {**matched, **capacity}
+            failed = failed_metrics(results[name])
+            evidence.require(not failed, name + " failed paired bounds for " + ", ".join(failed))
+    evidence.disjoint(windows)
     return results
 
 
 def verify(directory, matrix, scale, sha):
-    canary = evidence.verify(directory, sha)
-    baseline = subprocess.check_output(["git", "rev-parse", "--verify", "v0.4.0^{commit}"],
+    canaries = evidence.verify(directory, sha)
+    baseline = subprocess.check_output(["git", "rev-parse", "--verify", "refs/tags/v0.4.0^{commit}"],
                                        cwd=ROOT, text=True).strip()
-    evidence.require(canary["previous"] == baseline, "control must be the published v0.4.0 build")
-    results = check_application(directory, sha, canary)
+    evidence.require(all(c["previous"] == baseline for c in canaries.values()),
+                     "control must be the published v0.4.0 build")
+    results = check_projects(directory, sha, canaries)
     roots = sorted(p.parent for p in matrix.rglob("environment.json"))
     validate_matrix(roots, sha, source_digest(sha))
     with redirect_stdout(sys.stderr):
@@ -123,7 +211,8 @@ def main():
     except (OSError, ValueError, TypeError, KeyError, ArithmeticError, subprocess.CalledProcessError,
             tarfile.TarError, RecursionError):
         p.error("invalid evidence, failed scale comparison or missing Git revision")
-    print(json.dumps(dict(milestone="v1.0.0", sha=args.sha, business=results,
+    target = {name: not failed_metrics(metrics, target=True) for name, metrics in results.items()}
+    print(json.dumps(dict(milestone="v1.0.0", sha=args.sha, business=results, target_10_percent=target,
                           records_consistent=True, human_review_required=True)))
 
 

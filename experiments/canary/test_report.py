@@ -19,7 +19,7 @@ class ReportTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
-        self.args = argparse.Namespace(mode="canary", sha="b"*40, owner="test", authorization="fixture",
+        self.args = argparse.Namespace(mode="canary", application=report.PROXY, sha="b"*40, owner="test", authorization="fixture",
                                       cache=root/"cache", input=root/"input", private=root/"private",
                                       binary=root/"current", stable_binary=root/"stable")
         self.args.binary.write_bytes(b"current")
@@ -29,7 +29,20 @@ class ReportTest(unittest.TestCase):
                 path = self.args.cache / (module[1:] + extension)
                 path.parent.mkdir(exist_ok=True, parents=True)
                 path.write_bytes(b"x")
+        self.sizes = dict.fromkeys(report.MODULES, 3)
         self.build("canary", "L", 100)
+
+    def use_registry(self):
+        self.args.application = report.REGISTRY
+        self.args.input /= "registry"
+        self.args.private /= "go-containerregistry"
+        self.sizes = dict(zip(report.MODULES, (5, 7)))
+        self.build("canary", "L", 100)
+
+    def write_role(self, folder, record):
+        for item in [record, *record["output"]]:
+            item["application"] = self.args.application
+        (folder / (record["role"] + ".json")).write_text(json.dumps(record))
 
     def build(self, label, side, start):
         canary = label == "canary"
@@ -41,19 +54,22 @@ class ReportTest(unittest.TestCase):
         latency = 500 if side == "L" else 1000
         for i, (seconds, percent) in enumerate(report.CANARY if canary else report.PAIRED):
             counts = {"candidate": 0, "control": 0}
+            sizes = dict.fromkeys(counts, 0)
             for j in range(seconds*10):
                 selected = (j % 10 == 4 and percent == 10) or (percent == 50 and j % 2 == 0)
                 target = "candidate" if selected else "control"
                 module = report.MODULES[counts[target] % 2]
                 counts[target] += 1
+                sizes[target] += self.sizes[module]
                 bins = receipts[target]
                 t = str(start + j//10)
-                bins[t] = bins.get(t, 0) + 3
+                bins[t] = bins.get(t, 0) + report.GETS[self.args.application]
                 jobs.append(f"{i},{start},{j},{target},{module},{j*100000000+50000000},{latency},ok")
             counts["total"] = sum(counts.values())
+            sizes["total"] = sum(sizes.values())
             phase = dict(start=start, end=start+seconds, stack=side, percent=percent, protocol="h3")
             for name, count in counts.items():
-                phase[name] = dict(requests=count, completed=count, errors=0, late=0, verified_bytes=3*count,
+                phase[name] = dict(requests=count, completed=count, errors=0, late=0, verified_bytes=sizes[name],
                                    p50_us=latency if count else 0, p99_us=latency if count else 0)
             phases.append(phase)
             start += seconds
@@ -69,7 +85,7 @@ class ReportTest(unittest.TestCase):
                 port = 4434 if canary and role == "candidate" else 4433
                 record["output"] = [dict(ready=True, stack=side, addr=f"10.0.0.2:{port}"),
                                     dict(stack=side, protocol="h3", requests=sum(bins.values()), seconds=bins)]
-            (folder / (role+".json")).write_text(json.dumps(record))
+            self.write_role(folder, record)
 
     @staticmethod
     def sample(start, load):
@@ -79,7 +95,17 @@ class ReportTest(unittest.TestCase):
         return dict(start=start, end=start+60, ticks_per_sec=100, timeline=rows, host=counters)
 
     def generate(self):
-        with patch.object(report.subprocess, "check_output", return_value="a"*40):
+        def run(args, **_):
+            if args[0] == "git":
+                return "a"*40
+            self.assertEqual(args[:-1], ["go", "run", "-mod=readonly", ".", "manifest",
+                                        "--application", "go-containerregistry", "--cache"])
+            cache = Path(args[-1])
+            self.assertTrue(cache.is_absolute())
+            self.assertEqual(len(list(cache.rglob("*.zip"))), 2)
+            return json.dumps(self.sizes).encode()
+
+        with patch.object(report.subprocess, "check_output", side_effect=run):
             report.generate(self.args)
 
     def paired(self):
@@ -91,6 +117,142 @@ class ReportTest(unittest.TestCase):
             for side in order.sample("LQ", 2):
                 self.build(f"{i}-{side}", side, t)
                 t += 80
+
+    def build_capacity(self, label, side, start, completed):
+        folder = self.args.input / label
+        folder.mkdir(parents=True)
+        size = sum(self.sizes.values())
+        jobs = [",".join(report.CAPACITY_HEADER)]
+        for worker in range(16):
+            # An attempt straddling warm_end stays in the warm-up. One ending
+            # exactly at the measurement cutoff is part of the drain.
+            at = 10 * report.NS + worker
+            jobs.append(f"{len(jobs)-1},{worker},0,{at},{size},ok")
+            for j in range(completed):
+                finish = at + report.NS
+                jobs.append(f"{len(jobs)-1},{worker},{at},{finish},{size},ok")
+                at = finish
+            jobs.append(f"{len(jobs)-1},{worker},{at},{70*report.NS+worker},{size},ok")
+        requests = len(jobs) - 1
+        for role in ("client", "candidate"):
+            data = dict(role=role, exit=0, host=("1" if role == "client" else "2")*64,
+                        binary=report.digest(b"current"), samples=[self.sample(start+10, 500)])
+            if role == "client":
+                phase = dict(start=start, warm_end=start+10, end=start+70, stack=side, protocol="h3",
+                             workers=16, requests=requests, completed=16*completed, errors=0, warmup=16,
+                             drained=16, verified_bytes=16*completed*size)
+                data.update(samples_csv="\n".join(jobs)+"\n", output=[phase])
+            else:
+                gets = requests * 2 * report.GETS[self.args.application]
+                bins = {str(start-1): 1, str(start+20): gets-2, str(start+76): 1}
+                data["output"] = [dict(ready=True, stack=side, addr="10.0.0.2:4433"),
+                                  dict(stack=side, protocol="h3", requests=gets, seconds=bins)]
+            self.write_role(folder, data)
+
+    def saturation(self, left=21):
+        self.args.input /= "saturated"
+        self.args.mode = "saturation"
+        order = random.Random(9369)
+        start = 3000
+        for i in range(10):
+            for side in order.sample("LQ", 2):
+                self.build_capacity(f"{i}-{side}", side, start, left if side == "L" else 20)
+                start += 80
+
+    def test_registry_complete_and_saturation_boundary(self):
+        self.use_registry()
+        self.paired()
+        self.generate()
+        self.saturation()
+        self.generate()
+        business = json.loads((self.args.private/"business.json").read_bytes())
+        self.assertEqual(business["application"], "github.com/google/go-containerregistry")
+        self.assertEqual(business["version"], "v0.22.1")
+        self.assertEqual(business["verified_bytes"], 600*6)
+        record = json.loads((self.args.private/"saturation.json").read_bytes())
+        raw = (self.args.private/"saturation.report").read_bytes()
+        self.assertEqual(record.pop("report_sha256"), report.digest(raw))
+        body = json.loads(raw)
+        self.assertEqual(record, body["record"])
+        self.assertEqual(body["settings"]["gets_per_job"], 8)
+        self.assertEqual(record["bytes_per_job"], 12)
+        self.assertEqual(body["intervals"]["throughput"]["lower95"], 1.05)
+        self.assertFalse(body["target_10pct_met"])
+        self.assertEqual(body["failed_metrics"], [])
+        self.assertEqual(len(record["trials"]), 20)
+        for trial in record["trials"]:
+            self.assertEqual(trial["drain_end"], trial["end"] + 1)
+            self.assertEqual(trial["requests"] - trial["completed"], 32)
+            self.assertEqual(trial["verified_bytes"], trial["completed"]*12)
+        client = body["runs"]["0-Q"]["client"]
+        self.assertNotIn("samples_csv", client["data"])
+        source = json.loads((self.args.input/"0-Q/client.json").read_bytes())
+        self.assertEqual(client["samples_sha256"], report.digest(source["samples_csv"].encode()))
+
+    def test_proxy_saturation_independent_of_paired(self):
+        self.generate()
+        self.saturation(left=20)
+        self.assert_failure("saturation", "throughput")
+        diagnostic = json.loads((self.args.private/"saturation.failed.report").read_bytes())
+        self.assertEqual(diagnostic["intervals"]["throughput"]["lower95"], 1)
+        self.assertEqual(diagnostic["failed_metrics"], ["throughput"])
+        self.assertEqual(len(diagnostic["record"]["trials"]), 20)
+        self.assertEqual(diagnostic["settings"]["gets_per_job"], 6)
+
+    def test_capacity_csv_and_accounting(self):
+        self.build_capacity("single", "L", 100, 2)
+        data = json.loads((self.args.input/"single/client.json").read_bytes())
+        self.assertEqual(report.check_capacity(data, "L", 6), 171)
+        rows = data["samples_csv"].splitlines()
+        for i, column, value in ((0, 0, "wrong"), (1, 0, "1"), (1, 1, "1"), (1, 2, "-1"),
+                                 (2, 2, "9999999999"), (3, 3, "1"), (3, 4, "7"), (4, 5, "error"),
+                                 (4, 2, "70000000000"), (5, 1, "16")):
+            bad = list(rows)
+            fields = bad[i].split(",")
+            fields[column] = value
+            bad[i] = ",".join(fields)
+            with self.subTest(row=i, column=column), self.assertRaises(ValueError):
+                report.check_capacity(dict(data, samples_csv="\n".join(bad)), "L", 6)
+        for key in ("workers", "completed", "warmup", "drained", "requests", "verified_bytes",
+                    "errors", "warm_end", "end"):
+            changed = deepcopy(data)
+            changed["output"][0][key] += 1
+            with self.subTest(counter=key), self.assertRaises(ValueError):
+                report.check_capacity(changed, "L", 6)
+
+    def test_capacity_server_receipts(self):
+        self.build_capacity("single", "Q", 100, 2)
+        path = self.args.input/"single"
+        client = json.loads((path/"client.json").read_bytes())
+        server = json.loads((path/"candidate.json").read_bytes())
+        for delta in (0, -2, 77):
+            changed = deepcopy(server)
+            result = changed["output"][1]
+            if delta == 0:
+                result["requests"] -= 6
+                result["seconds"]["120"] -= 6
+            else:
+                result["seconds"][str(100+delta)] = result["seconds"].pop("99")
+            with self.subTest(delta=delta), self.assertRaises(ValueError):
+                report.check_server(changed, "Q", client["output"], "control", 4433, 3, True)
+
+    def test_legacy_proxy_only(self):
+        for path in self.args.input.glob("canary/*.json"):
+            data = json.loads(path.read_bytes())
+            for item in [data, *data["output"]]:
+                item.pop("application")
+            path.write_text(json.dumps(data))
+        self.generate()
+        self.args.private /= "other"
+        self.args.application = report.REGISTRY
+        self.assert_failure("canary", "application mismatch")
+
+    def test_inconsistent_application(self):
+        path = self.args.input / "canary/candidate.json"
+        data = json.loads(path.read_bytes())
+        data["output"][0]["application"] = report.REGISTRY
+        path.write_text(json.dumps(data))
+        self.assert_failure("canary", "application mismatch")
 
     def test_accounting(self):
         self.paired()
@@ -185,6 +347,11 @@ class ReportTest(unittest.TestCase):
         self.assert_failure("business", "server_busy")
         failed = json.loads((self.args.private / "business.failed.report").read_bytes())
         self.assertEqual(failed["intervals"]["server_busy"]["upper95"], 1)
+        self.assertEqual(len(failed["intervals"]), 8)
+        self.saturation(left=22)
+        self.generate()
+        result = json.loads((self.args.private/"saturation.report").read_bytes())
+        self.assertTrue(result["target_10pct_met"])
 
 
 if __name__ == "__main__":
