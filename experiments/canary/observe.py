@@ -27,16 +27,18 @@ def invoke(args):
             or time.time() >= args.start or end - time.time() > 3600):
         raise ValueError("bad measurement window")
     command = [binary, "serve" if server else "run", "--stack", args.stack,
-               "--cache", "cache", "--addr", args.addr]
+               "--cache", "cache", "--addr", args.addr, "--application", args.application]
     if server:
         command.extend(["--cert", "tls.pem", "--key", "tls.key"])
     else:
         samples = Path("samples-%d.csv" % args.start)
         command.extend(["--ca", "tls.pem", "--samples", str(samples), "--rate", str(args.rate), "--phases", args.phases,
                         "--start", str(args.start)])
+        if args.saturate:
+            command.append("--saturate")
         if args.candidate:
             command.extend(["--candidate", args.candidate])
-    result = dict(role=args.role, binary=fingerprint(binary),
+    result = dict(role=args.role, application=args.application, binary=fingerprint(binary),
                   host=fingerprint("/proc/sys/kernel/random/boot_id"))
     with subprocess.Popen(command, stdout=subprocess.PIPE, env=dict(os.environ, GOMAXPROCS="2")) as proc:
         try:
@@ -46,12 +48,12 @@ def invoke(args):
                 if server:
                     # Drain after the final counter reading, while the client is
                     # still listening for GOAWAY and can acknowledge delivery.
-                    while time.time() < end + 0.5:
+                    while time.time() < end + (6 if args.saturate else 0.5):
                         if proc.poll() is not None:
                             raise RuntimeError("listener stopped early")
                         time.sleep(0.1)
                     proc.terminate()
-                output, _ = proc.communicate(timeout=max(10, end + 10 - time.time()))
+                output, _ = proc.communicate(timeout=max(10, end + 16 - time.time()))
                 result["output"] = [json.loads(line.decode()) for line in output.splitlines()]
                 result["exit"] = proc.returncode
                 if not server and samples.is_file():
@@ -73,6 +75,8 @@ def invoke(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("role", choices=["control", "candidate", "client"])
+    parser.add_argument("--application", choices=["goproxy", "go-containerregistry"], required=True)
+    parser.add_argument("--saturate", action="store_true")
     parser.add_argument("--stack", choices=["L", "Q"], required=True)
     parser.add_argument("--addr", required=True)
     parser.add_argument("--candidate")

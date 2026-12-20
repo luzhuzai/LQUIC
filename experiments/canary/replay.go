@@ -22,6 +22,9 @@ type phase struct{ seconds, percent int }
 
 type schedule struct {
 	addr, candidate, samples string
+	application              string
+	pull                     pullFunc
+	saturated                bool
 	start                    int64
 	rate, workers            int
 	phases                   []phase
@@ -103,14 +106,15 @@ type sample struct {
 }
 
 type phaseResult struct {
-	Stack     string `json:"stack"`
-	Protocol  string `json:"protocol"`
-	Start     int64  `json:"start"`
-	End       int64  `json:"end"`
-	Percent   int    `json:"percent"`
-	Control   sample `json:"control"`
-	Candidate sample `json:"candidate"`
-	Total     sample `json:"total"`
+	Application string `json:"application"`
+	Stack       string `json:"stack"`
+	Protocol    string `json:"protocol"`
+	Start       int64  `json:"start"`
+	End         int64  `json:"end"`
+	Percent     int    `json:"percent"`
+	Control     sample `json:"control"`
+	Candidate   sample `json:"candidate"`
+	Total       sample `json:"total"`
 }
 
 type observations struct {
@@ -151,7 +155,7 @@ func (s schedule) measure(client *http.Client, modules []module, p phase, start 
 	var wg sync.WaitGroup
 	for range min(s.workers, total) {
 		wg.Go(func() {
-			d := downloader{client: client, hash: sha256.New(), buf: make([]byte, 32<<10)}
+			d := newDownloader(client)
 			for {
 				i := int(next.Add(1) - 1)
 				if i >= total {
@@ -163,14 +167,7 @@ func (s schedule) measure(client *http.Client, modules []module, p phase, start 
 				if !time.Now().Before(end) {
 					return
 				}
-				var bytes int64
-				var err error
-				for _, a := range modules[index] {
-					if err = d.get(origins[side], a); err != nil {
-						break
-					}
-					bytes += a.bytes
-				}
+				bytes, err := s.fetch(d, origins[side], modules, index)
 				finish := time.Now()
 				elapsed := max(1, finish.Sub(at).Microseconds())
 				if samples != nil {
@@ -224,6 +221,12 @@ func (s schedule) replay(out *json.Encoder, stack string, tr roundTripper, modul
 	if !start.After(now) || start.Unix() != s.start {
 		return errors.New("--start must be a future Unix second")
 	}
+	if s.application == "" {
+		s.application = proxyApp
+	}
+	if s.saturated {
+		return s.capacity(out, client, stack, modules, start)
+	}
 	var samples [][]int64
 	if s.samples != "" {
 		file, openErr := os.OpenFile(s.samples, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
@@ -242,6 +245,7 @@ func (s schedule) replay(out *json.Encoder, stack string, tr roundTripper, modul
 		}
 		result, err := s.measure(client, modules, p, start, times)
 		result.Stack = stack
+		result.Application = s.application
 		if e := out.Encode(result); e != nil {
 			return e
 		}

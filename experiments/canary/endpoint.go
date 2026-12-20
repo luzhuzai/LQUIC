@@ -42,11 +42,23 @@ type service interface {
 	Close() error
 }
 
-func serve(ctx context.Context, out *json.Encoder, stack, addr, cache string, modules []module, cert tls.Certificate) error {
+func serve(ctx context.Context, out *json.Encoder, stack, addr, cache string, modules []module, cert tls.Certificate, application string) error {
 	var mu sync.Mutex
 	seconds := make(map[int64]int)
 	requests := 0
-	app := proxy(cache, modules)
+	var app http.Handler
+	switch application {
+	case proxyApp:
+		app = proxy(cache, modules)
+	case imageApp:
+		var err error
+		app, err = buildRegistry(cache, modules)
+		if err != nil {
+			return err
+		}
+	default:
+		return errors.New("unsupported application")
+	}
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		seconds[time.Now().Unix()]++
@@ -84,7 +96,7 @@ func serve(ctx context.Context, out *json.Encoder, stack, addr, cache string, mo
 		go func() { done <- s.Serve(pc) }()
 	}
 	defer srv.Close()
-	if err := out.Encode(map[string]any{"ready": true, "addr": addr, "stack": stack}); err != nil {
+	if err := out.Encode(map[string]any{"application": application, "ready": true, "addr": addr, "stack": stack}); err != nil {
 		return err
 	}
 	select {
@@ -102,5 +114,5 @@ func serve(ctx context.Context, out *json.Encoder, stack, addr, cache string, mo
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	return out.Encode(map[string]any{"stack": stack, "protocol": "h3", "requests": requests, "seconds": seconds})
+	return out.Encode(map[string]any{"application": application, "stack": stack, "protocol": "h3", "requests": requests, "seconds": seconds})
 }

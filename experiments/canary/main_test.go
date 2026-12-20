@@ -115,12 +115,15 @@ func TestSchedule(t *testing.T) {
 }
 
 func launch(t *testing.T, cache string, modules []module, stack string, cert tls.Certificate) (string, func() int) {
+	return launchApp(t, cache, modules, stack, cert, proxyApp)
+}
+func launchApp(t *testing.T, cache string, modules []module, stack string, cert tls.Certificate, application string) (string, func() int) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	pr, pw := io.Pipe()
 	t.Cleanup(func() { cancel(); pr.Close() })
 	go func() {
-		err := serve(ctx, json.NewEncoder(pw), stack, "127.0.0.1:0", cache, modules, cert)
+		err := serve(ctx, json.NewEncoder(pw), stack, "127.0.0.1:0", cache, modules, cert, application)
 		pw.CloseWithError(err)
 	}()
 	reader := json.NewDecoder(pr)

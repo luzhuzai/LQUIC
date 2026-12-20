@@ -1,4 +1,4 @@
-// Command canary replays verified Go module downloads on two private HTTP/3 endpoints.
+// Command canary replays verified Go module and OCI image downloads on two private HTTP/3 endpoints.
 package main
 
 import (
@@ -24,8 +24,11 @@ func main() {
 }
 
 func execute(args []string) error {
+	if len(args) > 0 && args[0] == "manifest" {
+		return imageSizes(args[1:])
+	}
 	if len(args) == 0 || (args[0] != "serve" && args[0] != "run") {
-		return errors.New("expected canary serve or canary run")
+		return errors.New("expected canary serve, run or manifest")
 	}
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	stack := f.String("stack", "L", "L for LQUIC, Q for quic-go")
@@ -33,6 +36,7 @@ func execute(args []string) error {
 	cache := f.String("cache", "", "dedicated offline module cache")
 	var cert, key, ca, name, phases string
 	cfg := schedule{}
+	f.StringVar(&cfg.application, "application", proxyApp, "goproxy or go-containerregistry")
 	if args[0] == "serve" {
 		f.StringVar(&cert, "cert", "", "server certificate in PEM")
 		f.StringVar(&key, "key", "", "server private key in PEM")
@@ -43,13 +47,14 @@ func execute(args []string) error {
 		f.Int64Var(&cfg.start, "start", 0, "absolute start time in Unix seconds")
 		f.IntVar(&cfg.rate, "rate", 0, "scheduled module downloads per second")
 		f.IntVar(&cfg.workers, "workers", 16, "maximum simultaneous downloads")
+		f.BoolVar(&cfg.saturated, "saturate", false, "continuous complete-manifest cycles over both phases")
 		f.StringVar(&cfg.samples, "samples", "", "optional new file for per-job CSV records")
 		f.StringVar(&phases, "phases", "", "comma-separated duration in seconds:candidate percentage")
 	}
 	if err := f.Parse(args[1:]); err != nil {
 		return err
 	}
-	if f.NArg() != 0 || (*stack != "L" && *stack != "Q") || *cache == "" || !validAddr(*addr) {
+	if (cfg.application != proxyApp && cfg.application != imageApp) || f.NArg() != 0 || (*stack != "L" && *stack != "Q") || *cache == "" || !validAddr(*addr) {
 		return errors.New("expected --stack L|Q, --cache and a unicast --addr IP:port")
 	}
 	modules, err := manifest(*cache)
@@ -64,7 +69,13 @@ func execute(args []string) error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 		defer stop()
-		return serve(ctx, out, *stack, *addr, *cache, modules, pair)
+		return serve(ctx, out, *stack, *addr, *cache, modules, pair, cfg.application)
+	}
+	if cfg.application == imageApp {
+		cfg.pull, err = newPuller(*cache, modules)
+		if err != nil {
+			return err
+		}
 	}
 	cfg.addr = *addr
 	if err := cfg.parse(phases); err != nil {
