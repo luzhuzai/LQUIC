@@ -60,13 +60,14 @@ func trial(k string, n, workers, size int, cert tls.Certificate, roots *x509.Cer
 	}
 	warm := arg("WARM", 0)
 	serverCtx, stop := context.WithCancel(ctx)
+	defer stop()
 	done := make(chan struct{})
 	if accept != nil {
 		go func() {
 			defer close(done)
 			for {
 				s, e := accept(serverCtx)
-				if serverCtx.Err() != nil {
+				if serverCtx.Err() == context.Canceled && e == context.Canceled {
 					return
 				}
 				check(e)
@@ -76,6 +77,13 @@ func trial(k string, n, workers, size int, cert tls.Certificate, roots *x509.Cer
 	} else {
 		close(done)
 	}
+	drain := func() {
+		stop()
+		<-done
+		if bg != nil {
+			bg.finish()
+		}
+	}
 	if load.IsServer() {
 		load.Serve(nil, func() load.Counters {
 			st := pair.Server()
@@ -84,12 +92,7 @@ func trial(k string, n, workers, size int, cert tls.Certificate, roots *x509.Cer
 			}
 			return st
 		})
-		stop()
-		<-done
-		if bg != nil {
-			bg.finish()
-			pair.Remote.Sync()
-		}
+		pair.Remote.Drain(ctx, drain)
 		return
 	}
 	once := func() { s, e := send(ctx); check(e); write(s, payload); read(s) }
@@ -111,13 +114,10 @@ func trial(k string, n, workers, size int, cert tls.Certificate, roots *x509.Cer
 	after := pair.Stats()
 	serverStats := pair.Remote.End(samples.Count, 1)
 	after = peers.Add(after, serverStats)
+	pair.Remote.Drain(ctx, drain)
 	if bg != nil {
-		bg.finish()
-		pair.Remote.Sync()
 		fmt.Printf("background_mbps=%.3f ", float64(delivered+serverStats.Background)*8/elapsed.Seconds()/1e6)
 	}
-	stop()
-	<-done
 	n = samples.Count
 	fmt.Printf("client=%s server=%s c=%d n=%d body=%d pkts=%.2f wire_B=%.1f loss_delta=%d ", k[:1], k[len(k)-1:], workers, n, size, float64(after.Sent-before.Sent)/float64(n), float64(after.Bytes-before.Bytes)/float64(n), int64(after.Lost)-int64(before.Lost))
 	load.Report(elapsed, samples)

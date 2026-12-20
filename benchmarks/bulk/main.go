@@ -94,7 +94,7 @@ func trial(k string, n, size int, cert tls.Certificate, roots *x509.CertPool) {
 			defer close(done)
 			for i := 0; ; i++ {
 				s, e := accept(serverCtx)
-				if e == context.Canceled && serverCtx.Err() != nil {
+				if e == context.Canceled && serverCtx.Err() == context.Canceled {
 					return
 				}
 				check(e)
@@ -117,10 +117,13 @@ func trial(k string, n, size int, cert tls.Certificate, roots *x509.CertPool) {
 	} else {
 		close(done)
 	}
-	if load.IsServer() {
-		load.Serve(nil, pair.Server)
+	drain := func() {
 		stop()
 		<-done
+	}
+	if load.IsServer() {
+		load.Serve(nil, pair.Server)
+		pair.Remote.Drain(ctx, drain)
 		return
 	}
 	s0, e := send(ctx)
@@ -170,8 +173,7 @@ func trial(k string, n, size int, cert tls.Certificate, roots *x509.CertPool) {
 	cpu = load.ProcessCPU() - cpu
 	runtime.ReadMemStats(&m2)
 	after := peers.Add(pair.Stats(), pair.Remote.End(n, 1))
-	stop()
-	<-done
+	pair.Remote.Drain(ctx, drain)
 	fmt.Printf("cpu_s=%.6f directions=%d ", cpu.Seconds(), directions)
 	fmt.Printf("stack=%s down=%t n=%d body=%d alloc_B=%d allocs=%d gc=%d mbps=%.2f elapsed=%v pkts=%d wire_B=%d loss_delta=%d\n", k, down, n, size, (m2.TotalAlloc-m1.TotalAlloc)/uint64(n), (m2.Mallocs-m1.Mallocs)/uint64(n), m2.NumGC-m1.NumGC, 8*float64(n)*float64(size)*float64(directions)/elapsed.Seconds()/1e6, elapsed, after.Sent-before.Sent, after.Bytes-before.Bytes, int64(after.Lost)-int64(before.Lost))
 }

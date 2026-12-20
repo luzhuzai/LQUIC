@@ -2,12 +2,14 @@ package load
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"runtime"
 	"syscall"
+	"time"
 )
 
 // Remote runs the server in a separate process with its own Go scheduler,
@@ -149,19 +151,54 @@ func (r *Remote) End(n, expected int) Counters {
 	return delta
 }
 
-// Sync keeps the sender's connection alive through the receiver's FIN and
-// payload verification, including batches still buffered when End ran.
-func (r *Remote) Sync() {
-	if IsServer() {
-		fmt.Println("drained")
-		_, err := io.Copy(io.Discard, os.Stdin)
+// Drain runs only after both measurements have stopped. Each peer must
+// finish its own payload checks before it can release the other endpoint.
+// A stalled read or missing control message fails the trial.
+func (r *Remote) Drain(ctx context.Context, finish func()) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		finish()
+		switch {
+		case IsServer():
+			done <- exchangeDrain(os.Stdin, os.Stdout, true)
+		case r != nil:
+			done <- exchangeDrain(r.from, r.to, false)
+		default:
+			done <- nil
+		}
+	}()
+	select {
+	case err := <-done:
 		must(err)
-	} else if r != nil {
-		var ack string
-		_, err := fmt.Fscanln(r.from, &ack)
-		must(err)
-		if ack != "drained" {
-			panic(ack)
+	case <-ctx.Done():
+		if r != nil {
+			// Remote.Close waits for this child even on the panic path.
+			_ = r.cmd.Process.Kill()
+		}
+		panic(fmt.Errorf("benchmark drain: %w", ctx.Err()))
+	}
+}
+
+// The client must receive the server's confirmation before closing QUIC.
+// Its reply lets the server close even when the server sent the last FIN.
+func exchangeDrain(from io.Reader, to io.Writer, server bool) error {
+	if server {
+		if _, err := fmt.Fprintln(to, "drained"); err != nil {
+			return err
 		}
 	}
+	var ack string
+	if _, err := fmt.Fscanln(from, &ack); err != nil {
+		return err
+	}
+	if ack != "drained" {
+		return fmt.Errorf("expected drain confirmation, got %q", ack)
+	}
+	if !server {
+		_, err := fmt.Fprintln(to, "drained")
+		return err
+	}
+	return nil
 }
