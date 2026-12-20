@@ -89,7 +89,8 @@ type detector struct {
 	lastAckElicit        time.Time
 	lastECN              ECNCounts
 	sentECN              ECNCounts
-	auxiliary            []SentPacket
+	auxiliary            []latePacket
+	auxMax               uint64
 }
 
 // Controller owns packet history, RTT estimates, loss detection, PTO state,
@@ -414,20 +415,48 @@ func (c *Controller) AppendAcknowledged(scratch []SentPacket, space Space, range
 	d.consume(end, holes)
 	// Lost and ACK-only packets have no outstanding flight or frames.
 	// A late ACK for either can still break a persistent-loss interval.
-	kept := d.auxiliary[:0]
-	for _, p := range d.auxiliary {
-		if contains(valid, p.Number) {
-			if c.auto != nil && space == Application && autoSample(p) {
-				// An in-flight packet in auxiliary was declared lost.
-				// A late ACK makes the loss evidence ambiguous.
+	// ACK-only packets and losses can be recorded out of packet-number
+	// order. The upper bound stays conservative across history eviction.
+	// Skip old ranges outright and compact only after an actual match.
+	if len(d.auxiliary) != 0 && d.auxMax >= valid[len(valid)-1].Smallest {
+		kept, index := 0, len(valid)-1
+		var high uint64
+		for i := range d.auxiliary {
+			p := &d.auxiliary[i]
+			// A descending range cursor works for the common ordered run.
+			// Search isolated older entries without rewinding the cursor.
+			var covered bool
+			if p.Number < high {
+				covered = contains(valid, p.Number)
+			} else {
+				for index >= 0 && valid[index].Largest < p.Number {
+					index--
+				}
+				covered = index >= 0 && valid[index].Smallest <= p.Number
+				high = p.Number
+			}
+			if !covered {
+				if i != kept {
+					d.auxiliary[kept] = *p
+				}
+				kept++
+				continue
+			}
+			if c.auto != nil && space == Application && p.auto {
+				// A late ACK makes this loss ambiguous for auto selection.
 				c.auto.reordered = true
 			}
-			noteAck(p)
-		} else {
-			kept = append(kept, p)
+			noteAck(SentPacket{Number: p.Number, SentAt: p.sentAt, ECN: p.ecn, AckEliciting: p.eliciting, historyID: p.historyID})
+		}
+		clear(d.auxiliary[kept:])
+		if kept < len(d.auxiliary) {
+			d.auxiliary = d.auxiliary[:kept]
+			d.auxMax = 0
+			for i := range d.auxiliary {
+				d.auxMax = max(d.auxMax, d.auxiliary[i].Number)
+			}
 		}
 	}
-	d.auxiliary = kept
 	if hasAckElicitingAck && (!c.isClient || c.peerAddressValidated || space == Handshake || c.handshakeConfirmed) {
 		c.ptoCount = 0
 	}

@@ -77,13 +77,26 @@ func (c *Controller) processECN(d *detector, counts *ECNCounts, newly ECNCounts,
 // Packet protection and retransmission data are never retained here.
 const maxAuxiliary = 1024
 
+// Late feedback needs a timestamp and delivery metadata, but never
+// references a STREAM payload or the retransmission queue.
+type latePacket struct {
+	Number          uint64
+	sentAt          time.Time
+	historyID       uint64
+	ecn             ECNMark
+	eliciting, auto bool
+}
+
 func (d *detector) remember(p SentPacket) {
-	p.Frames = nil
 	if len(d.auxiliary) == maxAuxiliary {
 		copy(d.auxiliary, d.auxiliary[maxAuxiliary/2:])
 		d.auxiliary = d.auxiliary[:maxAuxiliary/2]
 	}
-	d.auxiliary = append(d.auxiliary, p)
+	if len(d.auxiliary) == 0 || p.Number > d.auxMax {
+		d.auxMax = p.Number
+	}
+	d.auxiliary = append(d.auxiliary, latePacket{Number: p.Number, sentAt: p.SentAt, historyID: p.historyID,
+		ecn: p.ECN, eliciting: p.AckEliciting, auto: autoSample(p)})
 }
 
 // Only delivery and eliciting-loss events matter for persistent congestion.
