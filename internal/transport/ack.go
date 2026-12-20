@@ -21,6 +21,7 @@ type pnSpace struct {
 	ranges            []wire.AckRange
 	largestAt, ackDue time.Time
 	ackPending        bool
+	feedback          *ackFeedback
 	ecn               wire.ECNCounts
 }
 
@@ -53,6 +54,10 @@ func (s *pnSpace) record(pn uint64, now time.Time) bool {
 	if int64(pn) > s.largest {
 		s.largest = int64(pn)
 		s.largestAt = now
+	} else if s.feedback != nil {
+		// A new arrival filled an old hole. Repeat the full receive
+		// history until the peer has confirmed this newer observation.
+		*s.feedback = ackFeedback{}
 	}
 	if pn < s.floor {
 		return false
@@ -75,6 +80,9 @@ func (c *Connection) ackFrameLocked(space int) wire.AckFrame {
 }
 func (c *Connection) buildAckLocked(space int, s *pnSpace) wire.AckFrame {
 	f := wire.AckFrame{LargestAcked: s.ranges[0].Largest, Ranges: s.ranges}
+	if c.mp == nil && space == int(recovery.Application) && s.feedback != nil {
+		f.Ranges = s.feedback.advertise(f.Ranges)
+	}
 	if space == int(recovery.Application) {
 		f.Delay = uint64(max(0, time.Since(s.largestAt).Microseconds())) >> c.cfg.TransportParameters.AckDelayExponent
 	}

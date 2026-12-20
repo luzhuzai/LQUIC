@@ -1849,6 +1849,9 @@ func (c *Connection) sendOnRouteLocked(level tlsquic.EncryptionLevel, frames []w
 			}
 			if ack, ok := frame.(wire.AckFrame); ok && c.keyUpdate.responsePath == 0 {
 				c.keyUpdate.noteAckPacketSent(ack.Ranges)
+				if c.mp == nil && len(ack.Ranges) > 1 {
+					ps.sentFeedback(pn, ack.LargestAcked)
+				}
 			}
 		}
 	}
@@ -2754,6 +2757,11 @@ func (c *Connection) handleAckLocked(level tlsquic.EncryptionLevel, space int, x
 	acked, lost, recErr := cc.AppendAcknowledged(c.ackScratch, recovery.Space(space), x.Ranges, ackDelay, ecn, time.Now())
 	if recErr != nil {
 		return recErr
+	}
+	if c.mp == nil && space == int(recovery.Application) {
+		if feedback := c.spaces[space].feedback; feedback != nil {
+			feedback.confirm(x.Ranges)
+		}
 	}
 	if c.cfg.Role == Client && level == tlsquic.LevelHandshake {
 		c.recovery.SetPeerAddressValidated()
