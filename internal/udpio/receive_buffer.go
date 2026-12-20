@@ -22,29 +22,49 @@ func (s *Socket) ReadDatagram() ([]byte, *net.UDPAddr, uint8, error) {
 	return CopyDatagram(s.scratch[:n]), a, mark, nil
 }
 
-const datagramSize = 2048
+// ACKs and other short control packets need much less queue memory than
+// full-sized stream packets. Keep separate pools for common MTUs so a burst
+// of control traffic cannot strand all of the larger buffers.
+const (
+	shortDatagramSize = 256
+	pathDatagramSize  = 1536
+	datagramSize      = 2048
+	largeDatagramSize = 4096
+)
 
-const largeDatagramSize = 4096
-
+var shortDatagrams = sync.Pool{New: func() any { return new([shortDatagramSize]byte) }}
+var pathDatagrams = sync.Pool{New: func() any { return new([pathDatagramSize]byte) }}
 var largeDatagrams = sync.Pool{New: func() any { return new([largeDatagramSize]byte) }}
 var datagrams = sync.Pool{New: func() any { return new([datagramSize]byte) }}
 
 func CopyDatagram(p []byte) []byte {
-	if len(p) > datagramSize && len(p) <= largeDatagramSize {
+	switch {
+	case len(p) <= shortDatagramSize:
+		b := shortDatagrams.Get().(*[shortDatagramSize]byte)
+		return b[:copy(b[:], p)]
+	case len(p) <= pathDatagramSize:
+		b := pathDatagrams.Get().(*[pathDatagramSize]byte)
+		return b[:copy(b[:], p)]
+	case len(p) <= datagramSize:
+		b := datagrams.Get().(*[datagramSize]byte)
+		return b[:copy(b[:], p)]
+	case len(p) <= largeDatagramSize:
 		b := largeDatagrams.Get().(*[largeDatagramSize]byte)
 		return b[:copy(b[:], p)]
-	}
-	if len(p) > datagramSize {
+	default:
 		return append([]byte(nil), p...)
 	}
-	b := datagrams.Get().(*[datagramSize]byte)
-	return b[:copy(b[:], p)]
 }
 
 func ReleaseDatagram(b []byte) {
-	if cap(b) == datagramSize {
+	switch cap(b) {
+	case shortDatagramSize:
+		shortDatagrams.Put((*[shortDatagramSize]byte)(b[:shortDatagramSize]))
+	case pathDatagramSize:
+		pathDatagrams.Put((*[pathDatagramSize]byte)(b[:pathDatagramSize]))
+	case datagramSize:
 		datagrams.Put((*[datagramSize]byte)(b[:datagramSize]))
-	} else if cap(b) == largeDatagramSize {
+	case largeDatagramSize:
 		largeDatagrams.Put((*[largeDatagramSize]byte)(b[:largeDatagramSize]))
 	}
 }

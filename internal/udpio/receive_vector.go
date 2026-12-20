@@ -19,21 +19,41 @@ import (
 // Nonblocking recvmmsg or recvmsg_x returns all immediately available datagrams,
 // up to this limit. Reserve room for full-sized UDP datagrams, including
 // non-QUIC traffic. No receive storage stays on a socket sleeping in poll.
-const readBatch = 8
+const (
+	readBatch = 8
+	maxUDP    = 65535
+)
+
+// Reserve one shared batch in zero-initialized static memory. Short
+// datagrams touch just the first pages of each slot, without having to
+// allocate and zero a half-megabyte heap object when the socket starts.
+type receiveSlot [maxUDP + 1]byte
+
+var batchStorage [readBatch]receiveSlot
 
 type receiveVector struct {
 	headers [readBatch]messageHeader
 	iov     [readBatch]unix.Iovec
 	addr    [readBatch]unix.RawSockaddrInet4
 	control [readBatch][128]byte
-	data    [][65535]byte
+	data    []receiveSlot
 }
 
 func newReceiveVector(count int) *receiveVector {
-	v := &receiveVector{data: make([][65535]byte, count)}
+	return vectorFor(make([]receiveSlot, count))
+}
+
+func vectorFor(storage []receiveSlot) *receiveVector {
+	v := &receiveVector{data: storage}
 	for i := range v.data {
 		v.iov[i].Base = &v.data[i][0]
-		v.iov[i].SetLen(len(v.data[i]))
+		v.iov[i].SetLen(maxUDP)
+		// The kernel fills lengths, flags and pointed-to bytes on receive.
+		// The descriptor pointers stay with the vector for its lifetime.
+		h := &v.headers[i]
+		h.Name = (*byte)(unsafe.Pointer(&v.addr[i]))
+		h.Iov, h.Iovlen = &v.iov[i], 1
+		h.Control = &v.control[i][0]
 	}
 	return v
 }
@@ -43,6 +63,14 @@ func newReceiveVector(count int) *receiveVector {
 var receiveVectors = sync.Pool{New: func() any { return newReceiveVector(1) }}
 var spareVector atomic.Pointer[receiveVector]
 var initVector sync.Once
+
+func acquireVector() *receiveVector {
+	initVector.Do(func() { spareVector.Store(vectorFor(batchStorage[:])) })
+	if v := spareVector.Swap(nil); v != nil {
+		return v
+	}
+	return receiveVectors.Get().(*receiveVector)
+}
 
 func releaseVector(v *receiveVector) {
 	if len(v.data) == readBatch {
@@ -70,18 +98,13 @@ type receiver struct {
 }
 
 func (r *receiver) recv(fd uintptr) bool {
-	initVector.Do(func() { spareVector.Store(newReceiveVector(readBatch)) })
-	v := spareVector.Swap(nil)
-	if v == nil {
-		v = receiveVectors.Get().(*receiveVector)
-	}
+	v := acquireVector()
 	for {
 		for i := range v.data {
-			v.headers[i] = messageHeader{Msghdr: unix.Msghdr{
-				Name: (*byte)(unsafe.Pointer(&v.addr[i])), Namelen: unix.SizeofSockaddrInet4,
-				Iov: &v.iov[i], Iovlen: 1, Control: &v.control[i][0],
-			}}
-			v.headers[i].SetControllen(len(v.control[i]))
+			h := &v.headers[i]
+			h.Namelen = unix.SizeofSockaddrInet4
+			h.SetControllen(len(v.control[i]))
+			h.Flags, h.dataLen = 0, 0
 		}
 		n, _, err := syscall.RawSyscall6(receiveMany, fd, uintptr(unsafe.Pointer(&v.headers[0])), uintptr(len(v.data)), unix.MSG_DONTWAIT, 0, 0)
 		runtime.KeepAlive(v)
@@ -166,7 +189,7 @@ func (s *Socket) readVectorDatagram() ([]byte, *net.UDPAddr, uint8, bool, error)
 
 func (s *Socket) appendVectorPacket(ready []receivedPacket, v *receiveVector, i int) []receivedPacket {
 	h, a := v.headers[i], v.addr[i]
-	if h.Flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || uint64(h.Controllen) > uint64(len(v.control[i])) || uint64(h.dataLen) > uint64(len(v.data[i])) {
+	if h.Flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || uint64(h.Controllen) > uint64(len(v.control[i])) || h.dataLen > maxUDP {
 		return append(ready, receivedPacket{err: io.ErrShortBuffer})
 	}
 	if a.Family != unix.AF_INET || h.Namelen != unix.SizeofSockaddrInet4 {

@@ -137,12 +137,20 @@ func TestBatchConstraints(t *testing.T) {
 }
 
 func TestQueuedDatagramsPreserveContents(t *testing.T) {
-	for _, size := range []int{0, 1200, 1452, 2048, 2049, 65535} {
+	for _, size := range []int{0, 256, 257, 1200, 1452, 1536, 1537, 2048, 2049, 4096, 4097, 65535} {
 		scratch := bytes.Repeat([]byte{7}, size)
 		b := CopyDatagram(scratch)
 		clear(scratch)
 		if !bytes.Equal(b, bytes.Repeat([]byte{7}, size)) {
 			t.Fatal("reader alias", size)
+		}
+		for _, limit := range []int{256, 1536, 2048, 4096} {
+			if size <= limit {
+				if cap(b) != limit {
+					t.Fatalf("%d-byte payload uses %d bytes of queue storage, want %d", size, cap(b), limit)
+				}
+				break
+			}
 		}
 		ReleaseDatagram(b)
 	}

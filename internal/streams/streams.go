@@ -170,6 +170,7 @@ type Stream struct {
 	callbacks         *abortCallback
 	deadlines         *streamDeadlines
 	buffer            reassembly
+	tail              *receivePage
 	readOffset        uint64
 	receivedUnique    uint64
 	receiveObserver   func(uint64, bool)
@@ -256,9 +257,17 @@ func (s *Stream) Receive(offset uint64, data []byte, fin bool) error {
 		offset += drop
 		data = data[drop:]
 	}
-	added, err := s.buffer.check(offset, data)
-	if err != nil {
-		return err
+	added := uint64(len(data))
+	sequential := s.buffer == nil && offset == s.readOffset+s.receivedUnique
+	if added != 0 && !sequential {
+		if s.tail != nil {
+			s.indexSequential()
+		}
+		var err error
+		added, err = s.buffer.check(offset, data)
+		if err != nil {
+			return err
+		}
 	}
 	if s.receivedUnique+added > s.manager.config.MaxStreamBufferedBytes {
 		return ErrBufferLimit
@@ -273,10 +282,14 @@ func (s *Stream) Receive(offset uint64, data []byte, fin bool) error {
 		return err
 	}
 	if added > 0 {
-		if s.buffer == nil {
-			s.buffer = smallReassemblies.Get().(reassembly)
+		if sequential {
+			s.appendSequential(data)
+		} else {
+			if s.buffer == nil {
+				s.buffer = smallReassemblies.Get().(reassembly)
+			}
+			s.buffer.put(offset, data)
 		}
-		s.buffer.put(offset, data)
 		s.receivedUnique += added
 		if offset <= s.readOffset {
 			s.signalReadable()
@@ -289,8 +302,8 @@ func (s *Stream) Receive(offset uint64, data []byte, fin bool) error {
 	return nil
 }
 
-// Readable signals new data or a changed read deadline. Fetch it again
-// before each wait, as a deadline change wakes all readers.
+// Readable signals new data, a changed read deadline or terminal state.
+// Fetch it again before each wait, as a deadline change wakes all readers.
 func (s *Stream) Readable() <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -299,7 +312,10 @@ func (s *Stream) Readable() <-chan struct{} {
 
 // A stream can be drained without waiting. The initial notification must
 // still cover data received between a would-block read and registration.
-func (s *Stream) readableLocked() chan struct{} {
+func (s *Stream) readableLocked() <-chan struct{} {
+	if s.readEnded.Load() {
+		return s.readDoneLocked()
+	}
 	if s.readable == nil {
 		s.readable = make(chan struct{}, 1)
 		s.signalReadable()
@@ -312,7 +328,7 @@ func (s *Stream) signalReadable() {
 		return
 	}
 	b := s.buffer[s.readOffset/blockSize]
-	if b != nil && b.has(int(s.readOffset%blockSize)) {
+	if s.tail != nil || b != nil && b.has(int(s.readOffset%blockSize)) {
 		select {
 		case s.readable <- struct{}{}:
 		default:
@@ -346,7 +362,12 @@ func (s *Stream) ReadWithCredit(p []byte, connWindow, streamWindow uint64) (int,
 			return 0, err, false
 		}
 	}
-	n := s.buffer.read(s.readOffset, p)
+	var n int
+	if s.buffer != nil {
+		n = s.buffer.read(s.readOffset, p)
+	} else {
+		n = s.readSequential(p)
+	}
 	if n == 0 {
 		if s.hasFinalSize && s.readOffset == s.finalSize {
 			return 0, io.EOF, false
@@ -380,6 +401,9 @@ func (s *Stream) Reset(finalSize, applicationCode uint64) error {
 }
 
 func (s *Stream) discardBufferedLocked() {
+	for s.tail != nil {
+		s.dropHead()
+	}
 	for _, b := range s.buffer {
 		b.release()
 	}
@@ -513,6 +537,10 @@ func (s *Stream) ReadEnded() bool { return s.readEnded.Load() }
 func (s *Stream) ReadDone() <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.readDoneLocked()
+}
+
+func (s *Stream) readDoneLocked() <-chan struct{} {
 	if s.readDone == nil {
 		s.readDone = make(chan struct{})
 		if s.readEnded.Load() {
@@ -525,6 +553,12 @@ func (s *Stream) ReadDone() <-chan struct{} {
 func (s *Stream) endReadLocked() {
 	if !s.readEnded.Load() {
 		s.readEnded.Store(true)
+		// Readers only need a single wake channel. A separate ReadDone
+		// subscription stays lazy for callers interested solely in EOF.
+		if s.readable != nil {
+			close(s.readable)
+			s.readable = nil
+		}
 		if s.readDone != nil {
 			close(s.readDone)
 		}

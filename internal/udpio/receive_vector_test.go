@@ -12,6 +12,27 @@ import (
 	"time"
 )
 
+func TestReceiveVectorStorage(t *testing.T) {
+	shared := acquireVector()
+	defer releaseVector(shared)
+	parallel := acquireVector()
+	defer releaseVector(parallel)
+	if len(shared.data) != readBatch || &shared.data[0] != &batchStorage[0] {
+		t.Fatal("expected one shared full batch")
+	}
+	if len(parallel.data) != 1 {
+		t.Fatal("concurrent read allocated a second batch")
+	}
+	for i := range shared.data {
+		if shared.iov[i].Base != &shared.data[i][0] || shared.iov[i].Len != maxUDP {
+			t.Fatal("wrong slot or UDP capacity", i)
+		}
+		if shared.iov[i].Base == parallel.iov[0].Base {
+			t.Fatal("concurrent reads share a buffer")
+		}
+	}
+}
+
 func TestReceiveVectorIsolatesPeersAndDatagrams(t *testing.T) {
 	srv, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

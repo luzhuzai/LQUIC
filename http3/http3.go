@@ -274,7 +274,8 @@ func (s *Server) serveIncomingStream(stream *transport.Stream, wt *wtConn, peer 
 		}
 		defer s.endRequest()
 	}
-	fields, err := peer.readHeaders(stream, &typ)
+	var scratch [8]qpack.HeaderField
+	fields, err := peer.readHeaders(stream, &typ, scratch[:])
 	if !deadline.stop() {
 		_ = peer.decoder.Cancel(stream.ID())
 		return

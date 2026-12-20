@@ -1746,8 +1746,8 @@ func (c *Connection) sendOnRouteLocked(level tlsquic.EncryptionLevel, frames []w
 	}
 	ackEliciting := false
 	hasPadding := len(plain) > plainLen
-	retrans := make([]any, 0, len(frames))
-	for _, f := range frames {
+	var retrans []any
+	for i, f := range frames {
 		if f.FrameType() == 0 {
 			hasPadding = true
 		}
@@ -1756,6 +1756,11 @@ func (c *Connection) sendOnRouteLocked(level tlsquic.EncryptionLevel, frames []w
 			switch f.(type) {
 			case wire.DatagramFrame, wire.PingFrame, wire.PathResponseFrame, wire.PathChallengeFrame:
 			default:
+				// Most packets start with an ACK. Only reserve recovery
+				// storage for the suffix that might need retransmission.
+				if retrans == nil {
+					retrans = make([]any, 0, len(frames)-i)
+				}
 				retrans = append(retrans, f)
 			}
 		}
@@ -2363,13 +2368,11 @@ func (s *Stream) Read(p []byte) (int, error) {
 		}
 		ready, at := s.inner.ReadWait()
 		select {
-		case <-ready:
-		case <-deadlineTimer(at):
-		case <-s.ReadDone():
-			if s.conn.State() >= StateClosing {
+		case _, open := <-ready:
+			if !open && s.inner.ReadEnded() && s.conn.State() >= StateClosing {
 				return 0, s.conn.closedError()
 			}
-
+		case <-deadlineTimer(at):
 		case <-s.conn.closed:
 			return 0, s.conn.closedError()
 		}

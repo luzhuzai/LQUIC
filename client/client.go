@@ -382,7 +382,12 @@ func (c *Client) negotiateInitial(ctx context.Context, udp *udpio.Socket, conn *
 	version := cfg.Version
 	switched := false
 	retried := false
-	buf := make([]byte, 65535)
+	// The socket already hands out owned datagrams. Keep the current packet
+	// through Retry or version processing, then return it before the next
+	// read. This also avoids growing the handshake goroutine's stack for
+	// a private maximum-size UDP buffer.
+	var data []byte
+	defer func() { udpio.ReleaseDatagram(data) }()
 	for {
 		if err := context.Cause(ctx); err != nil {
 			return conn, err
@@ -417,9 +422,12 @@ func (c *Client) negotiateInitial(ctx context.Context, udp *udpio.Socket, conn *
 		if err := udp.SetReadDeadline(readUntil); err != nil {
 			return conn, fmt.Errorf("set Initial read deadline: %w", err)
 		}
-		n, _, ecn, err := udp.ReadFromUDP(buf)
+		udpio.ReleaseDatagram(data)
+		data = nil
+		var ecn uint8
+		var err error
+		data, _, ecn, err = udp.ReadDatagram()
 		if err == nil {
-			data := append([]byte(nil), buf[:n]...)
 			if h, _, parseErr := wire.ParseHeader(data, 0); parseErr == nil && h.Form == wire.LongHeader {
 				if h.Type == wire.PacketVersionNegotiation {
 					if switched || retried || !bytesEqual(h.DestConnID, cfg.LocalConnID) || !bytesEqual(h.SrcConnID, cfg.InitialDestinationCID) || containsVersion(h.VersionList, version) {

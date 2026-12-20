@@ -33,9 +33,14 @@ func (s *Stream) ResetAt(finalSize, code, reliable uint64) error {
 	s.resetCode, s.reliableSize = &code, reliable
 	if reliable <= s.readOffset {
 		s.discardBufferedLocked()
-	} else if removed := s.buffer.truncate(reliable, oldLimit); removed > 0 {
-		s.manager.releaseBuffer(removed)
-		s.receivedUnique -= removed
+	} else {
+		if s.tail != nil && reliable < s.readOffset+s.receivedUnique {
+			s.indexSequential()
+		}
+		if removed := s.buffer.truncate(reliable, oldLimit); removed > 0 {
+			s.manager.releaseBuffer(removed)
+			s.receivedUnique -= removed
+		}
 	}
 	s.recordConsumedLocked()
 	s.notifyReceiveLocked()

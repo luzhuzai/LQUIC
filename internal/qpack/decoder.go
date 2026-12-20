@@ -218,7 +218,13 @@ func aborted(signal <-chan struct{}) bool {
 // DecodeFrom consumes exactly length bytes on success. Callers process
 // field sections in wire order for each stream. On error, cancel the stream
 // and send Cancel to release the peer's pending references.
-func (d *Decoder) DecodeFrom(streamID uint64, src io.Reader, length uint64, canceled <-chan struct{}) (_ []HeaderField, err error) {
+func (d *Decoder) DecodeFrom(streamID uint64, src io.Reader, length uint64, canceled <-chan struct{}) ([]HeaderField, error) {
+	return d.DecodeInto(nil, streamID, src, length, canceled)
+}
+
+// DecodeInto uses caller-owned scratch for the decoded section. The returned
+// fields may alias scratch. The decoder never keeps that slice after return.
+func (d *Decoder) DecodeInto(scratch []HeaderField, streamID uint64, src io.Reader, length uint64, canceled <-chan struct{}) (_ []HeaderField, err error) {
 	// 30-bit Huffman codes can make a valid literal larger on the wire
 	// than its uncompressed size. The extra allowance covers the prefix.
 	if length > 4*d.fieldLimit+20 {
@@ -324,7 +330,7 @@ func (d *Decoder) DecodeFrom(streamID uint64, src io.Reader, length uint64, canc
 	} else {
 		reader = bufio.NewReaderSize(&r.LimitedReader, int(min(r.N, 4096)))
 	}
-	fields, err := d.decodeFields(reader, &r.LimitedReader, base, required)
+	fields, err := d.decodeFields(scratch, reader, &r.LimitedReader, base, required)
 	if err != nil {
 		return nil, err
 	}
@@ -413,8 +419,11 @@ func requiredInserts(encoded, inserted, maxEntries uint64) (uint64, error) {
 	return required, nil
 }
 
-func (d *Decoder) decodeFields(r *bufio.Reader, src *io.LimitedReader, base, required uint64) ([]HeaderField, error) {
-	fields := make([]HeaderField, 0, min(8, src.N))
+func (d *Decoder) decodeFields(scratch []HeaderField, r *bufio.Reader, src *io.LimitedReader, base, required uint64) ([]HeaderField, error) {
+	fields := scratch[:0]
+	if fields == nil {
+		fields = make([]HeaderField, 0, min(8, src.N))
+	}
 	var size, highest uint64
 	for src.N > 0 || r.Buffered() > 0 {
 		b, err := r.ReadByte()

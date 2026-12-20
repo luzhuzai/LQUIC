@@ -98,15 +98,15 @@ func (p *peerControlState) nextMessageFrame(stream *transport.Stream, first *uin
 	}
 }
 
-func (p *peerControlState) readFields(stream *transport.Stream, n uint64) ([]qpack.HeaderField, error) {
-	fields, err := p.decoder.DecodeFrom(stream.ID(), stream, n, stream.ReadAborted())
+func (p *peerControlState) readFields(stream *transport.Stream, n uint64, scratch []qpack.HeaderField) ([]qpack.HeaderField, error) {
+	fields, err := p.decoder.DecodeInto(scratch, stream.ID(), stream, n, stream.ReadAborted())
 	if err != nil {
 		return nil, p.fieldError(stream, err)
 	}
 	return fields, nil
 }
 
-func (p *peerControlState) readHeaders(stream *transport.Stream, first *uint64) ([]qpack.HeaderField, error) {
+func (p *peerControlState) readHeaders(stream *transport.Stream, first *uint64, scratch []qpack.HeaderField) ([]qpack.HeaderField, error) {
 	typ, n, err := p.nextFrame(stream, first)
 	if err != nil {
 		return nil, err
@@ -114,28 +114,49 @@ func (p *peerControlState) readHeaders(stream *transport.Stream, first *uint64) 
 	if typ != frameHeaders {
 		return nil, p.unexpected(typ)
 	}
-	return p.readFields(stream, n)
+	return p.readFields(stream, n, scratch)
 }
+
+// Decoding can re-enter the response reader for pushed streams. Lease one
+// small section at a time and drop all field references before returning it.
+var responseSections = sync.Pool{New: func() any { return new([8]qpack.HeaderField) }}
 
 // Bound interim responses separately from QPACK's per-section size limit.
 // A peer can otherwise keep an exchange open with a stream of small hints.
 const maxInterimResponses = 32
 
+// Retain only decoded metadata between sections and during body delivery.
+func (p *peerControlState) readResponseHead(stream *transport.Stream, req *http.Request) (*http.Response, neverIndexSet, error) {
+	scratch := responseSections.Get().(*[8]qpack.HeaderField)
+	defer func() {
+		clear(scratch[:])
+		responseSections.Put(scratch)
+	}()
+	fields, err := p.readHeaders(stream, nil, scratch[:])
+	if err == io.EOF {
+		return nil, nil, io.ErrUnexpectedEOF // no final response
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := decodeResponse(req, fields)
+	if err != nil {
+		_ = stream.CancelRead(errMessage)
+		if stream.ID()%4 == 0 {
+			_ = stream.CancelWrite(errMessage)
+		}
+		return nil, nil, err
+	}
+	if resp.StatusCode < 200 {
+		return resp, nil, nil
+	}
+	return resp, decodedNeverIndex(fields), nil
+}
+
 func (p *peerControlState) readResponse(stream *transport.Stream, req *http.Request, received100 ...func()) (*http.Response, error) {
 	for count := 0; ; count++ {
-		fields, err := p.readHeaders(stream, nil)
-		if err == io.EOF {
-			return nil, io.ErrUnexpectedEOF // no final response
-		}
+		resp, sensitive, err := p.readResponseHead(stream, req)
 		if err != nil {
-			return nil, err
-		}
-		resp, err := decodeResponse(req, fields)
-		if err != nil {
-			_ = stream.CancelRead(errMessage)
-			if stream.ID()%4 == 0 {
-				_ = stream.CancelWrite(errMessage)
-			}
 			return nil, err
 		}
 		if resp.StatusCode < 200 {
@@ -170,7 +191,7 @@ func (p *peerControlState) readResponse(stream *transport.Stream, req *http.Requ
 		}
 		resp.Body = &messageBody{
 			peer: p, stream: stream, trailers: resp.Trailer, expected: length,
-			neverIndex: decodedNeverIndex(fields),
+			neverIndex: sensitive,
 			tunnel:     isTunnel(req, resp.StatusCode), noTrailers: !trailersAllowed(resp.StatusCode),
 		}
 		return resp, nil
@@ -314,7 +335,7 @@ func (b *messageBody) Read(dst []byte) (n int, err error) {
 			b.remaining = size
 			continue
 		}
-		fields, e := b.peer.readFields(b.stream, size)
+		fields, e := b.peer.readFields(b.stream, size, nil)
 		if e != nil {
 			return 0, e
 		}

@@ -265,3 +265,24 @@ func TestIntegerRange(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeIntoStorage(t *testing.T) {
+	d := NewDecoder(0, 0, io.Discard)
+	var scratch [8]HeaderField
+	for _, n := range []int{1, len(scratch), len(scratch) + 1, 2} {
+		block := append([]byte{0, 0}, bytes.Repeat([]byte{0xc1}, n)...)
+		reader := bytes.NewReader(append(block, 0xff))
+		fields, err := d.DecodeInto(scratch[:], 0, reader, uint64(len(block)), nil)
+		if err != nil || len(fields) != n || reader.Len() != 1 {
+			t.Fatalf("n=%d len=%d remaining=%d err=%v", n, len(fields), reader.Len(), err)
+		}
+		if n <= len(scratch) && &fields[0] != &scratch[0] {
+			t.Fatal("did not use caller storage")
+		}
+		for _, field := range fields {
+			if field.Name != ":path" || field.Value != "/" {
+				t.Fatalf("bad field: %+v", field)
+			}
+		}
+	}
+}

@@ -242,7 +242,7 @@ func (p *peerControlState) receivePromise(stream *transport.Stream, n uint64) er
 	if p.onPush == nil || !p.push.allowed || id > p.push.maxID {
 		return p.invalidPush(id)
 	}
-	fields, err := p.readFields(stream, uint64(reader.N))
+	fields, err := p.readFields(stream, uint64(reader.N), nil)
 	if err != nil {
 		return err
 	}
