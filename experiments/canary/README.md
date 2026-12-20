@@ -1,0 +1,41 @@
+# Private HTTP/3 canary
+
+This separate module serves pinned open-source Go modules from a read-only [goproxy](https://github.com/goproxy/goproxy/tree/v0.27.0) cache. A job requests the module info, module file and ZIP in sequence. The client checks HTTP/3 negotiation, TLS trust, byte counts and SHA-256 against its local manifest. The workload is synthetic and uses two private Linux hosts. No public website or public proxy is needed.
+
+## Prepare the two hosts
+
+Build `canary` with Go 1.27.5 and the same options for the candidate and the previous release. To build the previous version, copy the identical canary module into an extracted v0.4.0 source tree. Its relative replacement selects that tree. Keep each source commit and binary digest. For Linux amd64 run in each `experiments/canary` directory:
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -o "$OUT" .
+```
+
+Use a dedicated private directory with the same absolute path on both hosts. Keep raw records out of Git. Place `observe.py`, [linux_sample.py](../../tools/assurance/linux_sample.py) and the candidate executable named `current` there. Put the previous executable named `stable` only on the server. The server needs a dedicated `tls.pem` and `tls.key` for `canary.lquic.test`. The client needs the issuing CA in `tls.pem` or the dedicated self-signed public certificate. Keep the key only on the server. Restrict UDP 4433 and 4434 to the client. Check both machines' clocks before starting.
+
+Prepare matching caches with the three files for each pinned version. This example uses the project's checksummed dependencies. Copy only this cache to the two hosts as `cache/`.
+
+```sh
+go mod download github.com/dunglas/httpsfv golang.org/x/net
+base=$(go env GOMODCACHE)/cache/download
+for path in github.com/dunglas/httpsfv/@v/v1.1.2 golang.org/x/net/@v/v0.65.0; do
+  mkdir -p "$OUT_CACHE/$(dirname "$path")"
+  for ext in info mod zip; do cp "$base/$path.$ext" "$OUT_CACHE/$path.$ext"; done
+done
+```
+
+## Run from a separate coordinator
+
+Use SSH aliases with noninteractive access to the assigned hosts. Run the following Bash commands from this directory. Use fresh private output paths. The coordinator invokes only the installed observer in the specified remote directory.
+
+```sh
+umask 077
+options=(--config "$SSH_CONFIG" --client "$CLIENT_ALIAS" --server "$SERVER_ALIAS"
+         --addr "$SERVER_PRIVATE_IPV4" --directory "$REMOTE_DIR" --rate 10)
+python3 -B drive.py pilot "$PRIVATE/pilot" "${options[@]}"
+python3 -B drive.py canary "$PRIVATE/drill" "${options[@]}"
+python3 -B drive.py paired "$PRIVATE/comparison" "${options[@]}"
+```
+
+The pilot exercises routing only. The canary starts at 10%, then sends 50% of complete jobs to the candidate for 60 seconds. After routing back, it allows five seconds for drainage and observes 60 seconds on the previous service. The server keeps per-second request counts including the rollback window. Verify that the candidate receives zero new requests and all control traffic completes. Investigate and retain every incomplete trial.
+
+The independent load comparison uses ten randomized pairs, two Go processors per process and one active server at a time. Every trial includes a ten-second warm-up and a 60-second measurement. Run no other workloads on the hosts during the comparison. Record the same workload and admission limits for both stacks. The command fails on an incomplete job, incorrect protocol, invalid content, unexpected receipt or incomplete monitoring. Monitored RSS is a sampled peak. The [release check](../../docs/release-validation.md) separately enforces strict confidence intervals. The measurements cannot establish reviewer independence.
