@@ -45,23 +45,30 @@ func (r *Receiver) OnData(streamID, offset, length uint64) error {
 	if !ok {
 		return ErrOffset
 	}
-	return r.update(streamID, end, false, true)
+	return r.update(streamID, end, false, true, nil)
 }
 
 // OnFinalSize reserves any not-yet-accounted portion of a stream final size.
 // Repeating the same final size is permitted; changing it or choosing a size
 // below already received data is a protocol error.
 func (r *Receiver) OnFinalSize(streamID, finalSize uint64) error {
-	return r.update(streamID, finalSize, true, true)
+	return r.update(streamID, finalSize, true, true, nil)
 }
 
 // CheckData validates connection and stream limits before allocating
 // reassembly buffers. The committing methods repeat checks under the lock.
 func (r *Receiver) CheckData(streamID, end uint64, final bool) error {
-	return r.update(streamID, end, final, false)
+	return r.update(streamID, end, final, false, nil)
 }
 
-func (r *Receiver) update(streamID, end uint64, final, commit bool) error {
+// AdmitData validates the exclusive stream end before reserving buffer
+// space. Once reserve succeeds, credit and any final size are committed
+// before unlocking. The callback must not block or re-enter the receiver.
+func (r *Receiver) AdmitData(streamID, end uint64, final bool, reserve func() error) error {
+	return r.update(streamID, end, final, true, reserve)
+}
+
+func (r *Receiver) update(streamID, end uint64, final, commit bool, reserve func() error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	state := r.streams[streamID]
@@ -75,6 +82,11 @@ func (r *Receiver) update(streamID, end uint64, final, commit bool) error {
 	delta := newHighest - state.highest
 	if delta > r.maxData-r.used {
 		return ErrFlowControl
+	}
+	if reserve != nil {
+		if err := reserve(); err != nil {
+			return err
+		}
 	}
 	if !commit || delta == 0 && (!final || state.final) {
 		return nil

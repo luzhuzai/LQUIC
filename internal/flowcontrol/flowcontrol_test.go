@@ -93,3 +93,31 @@ func TestSequentialReservation(t *testing.T) {
 		t.Fatal(n, e)
 	}
 }
+
+func TestAdmitDataRejectsBeforeCommit(t *testing.T) {
+	r := NewReceiver(9, 8)
+	calls := 0
+	budgetErr := errors.New("no space")
+	reject := func() error { calls++; return budgetErr }
+	if err := r.AdmitData(0, 9, true, reject); err != ErrFlowControl || calls != 0 {
+		t.Fatal(err, calls)
+	}
+	if err := r.AdmitData(0, 7, true, reject); err != budgetErr || calls != 1 || r.StreamUsed(0) != 0 {
+		t.Fatal(err, calls)
+	}
+	if err := r.OnData(0, 0, 8); err != nil {
+		t.Fatal("rejected FIN still in effect", err)
+	}
+	if err := r.AdmitData(0, 7, true, reject); err != ErrFinalSize || calls != 1 {
+		t.Fatal(err, calls)
+	}
+	if err := r.AdmitData(4, 2, false, reject); err != ErrFlowControl || calls != 1 {
+		t.Fatal(err, calls)
+	}
+	if err := r.AdmitData(0, 8, true, func() error { calls++; return nil }); err != nil || calls != 2 {
+		t.Fatal(err, calls)
+	}
+	if err := r.OnData(0, 8, 1); err != ErrFinalSize {
+		t.Fatal(err)
+	}
+}

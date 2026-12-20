@@ -249,8 +249,14 @@ func (s *Stream) Receive(offset uint64, data []byte, fin bool) error {
 		s.notifyReceiveLocked()
 		return nil
 	}
-	if err := s.manager.receiver.CheckData(s.id, end, fin); err != nil {
-		return err
+	// Exact in-order arrivals need no overlap check or reassembly work
+	// before charging flow control. Check all other frames up front so
+	// peer errors still precede conflicts and local buffer limits.
+	ordered := s.buffer == nil && s.resetCode == nil && offset == s.readOffset+s.receivedUnique
+	if !ordered {
+		if err := s.manager.receiver.CheckData(s.id, end, fin); err != nil {
+			return err
+		}
 	}
 	if offset < s.readOffset {
 		drop := min(uint64(len(data)), s.readOffset-offset)
@@ -269,17 +275,30 @@ func (s *Stream) Receive(offset uint64, data []byte, fin bool) error {
 			return err
 		}
 	}
-	if s.receivedUnique+added > s.manager.config.MaxStreamBufferedBytes {
-		return ErrBufferLimit
-	}
-	if added > 0 && !s.manager.reserveBuffer(added) {
-		return ErrBufferLimit
-	}
-	if err := record(); err != nil {
-		if added > 0 {
-			s.manager.releaseBuffer(added)
+	reserve := func() error {
+		if s.receivedUnique+added > s.manager.config.MaxStreamBufferedBytes {
+			return ErrBufferLimit
 		}
-		return err
+		if added > 0 && !s.manager.reserveBuffer(added) {
+			return ErrBufferLimit
+		}
+		return nil
+	}
+	if ordered {
+		if err := s.manager.receiver.AdmitData(s.id, end, fin, reserve); err != nil {
+			return err
+		}
+		if fin {
+			s.finalSize, s.hasFinalSize = end, true
+		}
+	} else {
+		if err := reserve(); err != nil {
+			return err
+		}
+		if err := record(); err != nil {
+			s.manager.releaseBuffer(added)
+			return err
+		}
 	}
 	if added > 0 {
 		if sequential {
