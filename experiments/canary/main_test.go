@@ -216,10 +216,10 @@ func TestSampleOrderAndExclusiveCreation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, want := out.String(), `phase,start,index,target,module,scheduled_ns,elapsed_us,status
-0,100,0,candidate,/example.com/sample/@v/v1.0.1,0,50,ok
-0,100,1,control,/example.com/sample/@v/v1.0.1,500000000,100,error
-1,101,0,control,/example.com/sample/@v/v1.0.1,0,70,ok
-1,101,1,control,/example.com/sample/@v/v1.0.2,500000000,0,unsent
+0,100,0,candidate,/example.com/sample/@v/v1.0.1,250000000,50,ok
+0,100,1,control,/example.com/sample/@v/v1.0.1,750000000,100,error
+1,101,0,control,/example.com/sample/@v/v1.0.1,250000000,70,ok
+1,101,1,control,/example.com/sample/@v/v1.0.2,750000000,0,unsent
 `; got != want {
 		t.Fatalf("CSV got %q", got)
 	}

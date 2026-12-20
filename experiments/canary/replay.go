@@ -130,6 +130,13 @@ func (o observations) summary(n int) sample {
 	return s
 }
 
+// Center each arrival in its own slot. With synchronized machines this
+// keeps boundary traffic out of the adjacent server counter window. Record
+// the same deadline in the CSV and time every job from that deadline.
+func (s schedule) offset(i int) time.Duration {
+	return (2*time.Duration(i) + 1) * time.Second / (2 * time.Duration(s.rate))
+}
+
 func (s schedule) measure(client *http.Client, modules []module, p phase, start time.Time, samples []int64) (phaseResult, error) {
 	end := start.Add(time.Duration(p.seconds) * time.Second)
 	total := s.rate * p.seconds
@@ -150,7 +157,7 @@ func (s schedule) measure(client *http.Client, modules []module, p phase, start 
 				if i >= total {
 					return
 				}
-				at := start.Add(time.Duration(i) * time.Second / time.Duration(s.rate))
+				at := start.Add(s.offset(i))
 				side, index := route(i, p.percent, len(modules))
 				time.Sleep(time.Until(at))
 				if !time.Now().Before(end) {
@@ -268,7 +275,7 @@ func (s schedule) writeSamples(dst io.Writer, modules []module, samples [][]int6
 				status = "error"
 				elapsed = -elapsed
 			}
-			scheduled := time.Duration(i) * time.Second / time.Duration(s.rate)
+			scheduled := s.offset(i)
 			file := strings.TrimSuffix(modules[index][0].path, ".info")
 			if err := w.Write([]string{strconv.Itoa(phase), strconv.FormatInt(start, 10),
 				strconv.Itoa(i), targets[side], file, strconv.FormatInt(int64(scheduled), 10),

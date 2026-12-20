@@ -41,10 +41,12 @@ def invoke(args):
     with subprocess.Popen(command, stdout=subprocess.PIPE, env=dict(os.environ, GOMAXPROCS="2")) as proc:
         try:
             with ThreadPoolExecutor(max_workers=len(windows)) as pool:
-                futures = [pool.submit(sample, proc.pid, start, length) for start, length in windows]
+                futures = [pool.submit(sample, proc.pid, start, length, keep_series=True)
+                           for start, length in windows]
                 if server:
-                    # Keep serving until after the client closes its connections.
-                    while time.time() < end + 3:
+                    # Drain after the final counter reading, while the client is
+                    # still listening for GOAWAY and can acknowledge delivery.
+                    while time.time() < end + 0.5:
                         if proc.poll() is not None:
                             raise RuntimeError("listener stopped early")
                         time.sleep(0.1)

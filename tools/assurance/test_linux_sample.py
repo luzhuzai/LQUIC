@@ -25,7 +25,7 @@ def host(i):
 
 
 class SamplerTest(unittest.TestCase):
-    def invoke(self, bad_process=None, bad_host=None, late=0, jump=0, start=100, ok=False):
+    def invoke(self, bad_process=None, bad_host=None, late=0, jump=0, start=100, ok=False, series=False):
         proc, machine = MagicMock(), MagicMock()
         proc.__enter__.return_value = proc
         machine.__enter__.return_value = machine
@@ -52,6 +52,8 @@ class SamplerTest(unittest.TestCase):
             clock.time_ns.side_effect = lambda: round((now + (jump if now > 100.4 else 0)) * 1e9)
             clock.monotonic_ns.side_effect = lambda: round((now - 80) * 1e9)
             clock.sleep.side_effect = sleep
+            if series:
+                return sampler.sample(123, start, 1, keep_series=True)
             if ok:
                 sampler.main()
                 self.assertEqual([c.args[0] for c in files.call_args_list], ["/proc/123/stat", "/proc/stat"])
@@ -65,6 +67,16 @@ class SamplerTest(unittest.TestCase):
     def test_tick_conversion_peak_and_steady_schedule(self):
         self.assertEqual(self.invoke(ok=True), dict(start=100, end=101, host=dict(
             cpu_us=200000, peak_rss_bytes=70*4096, busy_ticks=90, total_ticks=200)))
+
+    def test_series_has_raw_counters_and_both_boundaries(self):
+        result = self.invoke(series=True)
+        self.assertEqual(result["ticks_per_sec"], 100)
+        points = result["timeline"]
+        self.assertEqual(len(points), 11)
+        for i, point in enumerate(points):
+            self.assertEqual(point, [i*100000000, 30+i*2, (70 if i == 4 else 45)*4096,
+                                     106+i*9, 106+i*20])
+        self.assertEqual(result["host"], self.invoke(ok=True)["host"])
 
     def test_process_changes(self):
         for frame in (b"", OSError(), KeyboardInterrupt(), process(4, birth=301), process(4, state=b"Z"),

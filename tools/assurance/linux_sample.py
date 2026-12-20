@@ -47,7 +47,7 @@ def machine(stream):
     return cpus, ticks
 
 
-def sample(pid, start, seconds):
+def sample(pid, start, seconds, *, keep_series=False):
     if min(pid, start, seconds) <= 0:
         raise ValueError("expected positive PID, start and duration")
     ticks_per_sec = os.sysconf("SC_CLK_TCK")
@@ -63,16 +63,23 @@ def sample(pid, start, seconds):
             raise ValueError("start must be in the future")
         origin = monotonic_ns() + delay
         peak = 0
+        timeline = []
         for offset in range(0, seconds * NS + 1, PERIOD):
             deadline = origin + offset
             remaining = deadline - monotonic_ns()
-            if remaining > 0:
-                time.sleep(remaining / NS)
+            while remaining > 0:
+                # A long relative sleep on a guest can drift tens of ms
+                # before rollback starts. Recheck the absolute deadline
+                # without changing the start time or the 50 ms limit.
+                time.sleep(min(remaining, NS) / NS)
+                remaining = deadline - monotonic_ns()
             identity, u, s, rss = process(proc, pid)
             cpus, ticks = machine(host)
-            if (not 0 <= monotonic_ns() - deadline < PERIOD // 2
-                    or abs(wall_ns() - (start * NS + offset)) >= PERIOD // 2):
-                raise ValueError("missed sample or clock change")
+            elapsed = monotonic_ns() - origin
+            wall_error = wall_ns() - (start * NS + offset)
+            if not 0 <= elapsed - offset < PERIOD // 2 or abs(wall_error) >= PERIOD // 2:
+                raise ValueError("missed sample at %d ns (monotonic %+d ns, wall %+d ns)"
+                                 % (offset, elapsed - offset, wall_error))
             if identity != birth or u < user or s < system:
                 raise ValueError("process changed")
             if offset == 0:
@@ -81,6 +88,10 @@ def sample(pid, start, seconds):
                   or any(a < b for a, b in zip(ticks, previous))):
                 raise ValueError("CPU topology or counters changed unexpectedly")
             peak = max(peak, rss)
+            if keep_series:
+                absolute = sum(ticks)
+                timeline.append([elapsed, u + s, rss * page_size,
+                                 absolute - ticks[3] - ticks[4], absolute])
             user, system, previous = u, s, ticks
 
     delta = [a - b for a, b in zip(ticks, initial_ticks)]
@@ -90,7 +101,10 @@ def sample(pid, start, seconds):
     if min(cpu_us, busy) <= 0:
         raise ValueError("no measured work")
     usage = dict(cpu_us=cpu_us, peak_rss_bytes=peak * page_size, busy_ticks=busy, total_ticks=total)
-    return dict(start=start, end=start + seconds, host=usage)
+    result = dict(start=start, end=start + seconds, host=usage)
+    if keep_series:
+        result.update(ticks_per_sec=ticks_per_sec, timeline=timeline)
+    return result
 
 
 def main():

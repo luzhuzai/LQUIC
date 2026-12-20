@@ -39,3 +39,18 @@ python3 -B drive.py paired "$PRIVATE/comparison" "${options[@]}"
 The pilot exercises routing only. The canary starts at 10%, then sends 50% of complete jobs to the candidate for 60 seconds. After routing back, it allows five seconds for drainage and observes 60 seconds on the previous service. The server keeps per-second request counts including the rollback window. Verify that the candidate receives zero new requests and all control traffic completes. Investigate and retain every incomplete trial.
 
 The independent load comparison uses ten randomized pairs, two Go processors per process and one active server at a time. Every trial includes a ten-second warm-up and a 60-second measurement. Run no other workloads on the hosts during the comparison. Record the same workload and admission limits for both stacks. The command fails on an incomplete job, incorrect protocol, invalid content, unexpected receipt or incomplete monitoring. Monitored RSS is a sampled peak. The [release check](../../docs/release-validation.md) separately enforces strict confidence intervals. The measurements cannot establish reviewer independence.
+
+## Reconcile the measurements
+
+Archive every attempt in its own directory. Preserve incomplete and failed results. The observer requests graceful shutdown after the final counter reading while the client is still available to acknowledge the server's GOAWAY. Keep the original 100 ms samples, client CSV and per-second server counts. For each 60-second interval the checker requires all 601 counter readings, including both endpoints, and recomputes peak process RSS, process CPU time and host busy ticks.
+
+The pinned workload uses ten jobs per second, scheduled at the midpoint of each 100 ms slot on both stacks. Measure from the scheduled instant. Any job that misses the window still fails. Before testing, agree on the authorization, rollback owner and limits. The default drill requires complete downloads with matching contents, zero failed or late jobs, a P99 under 100 ms for each cohort and zero new candidate requests during rollback. Use the actual binaries sent to both hosts and the exact six files used for replay.
+
+```sh
+record=(--private "$PRIVATE/records" --sha "$(git rev-parse HEAD)" --binary "$CURRENT"
+        --cache "$OUT_CACHE" --owner "$OWNER" --authorization "$AUTHORIZATION")
+python3 -B report.py canary --input "$PRIVATE/drill" --stable-binary "$STABLE" "${record[@]}"
+python3 -B report.py paired --input "$PRIVATE/comparison" "${record[@]}"
+```
+
+Store the two reports together with the raw inputs outside the repository. For failed checks, the tool writes a separate failure report. It refuses to overwrite records. A successful application comparison covers eight intervals. The [full offline check](../../tools/assurance/README.md) also needs the original independent review and exact-revision benchmark results.
