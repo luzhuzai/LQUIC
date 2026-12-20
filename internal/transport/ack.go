@@ -155,7 +155,7 @@ func (c *Connection) sendPTOProbeLocked(space int) error {
 						continue
 					}
 				}
-				if sf, ok := f.(wire.StreamFrame); ok && len(sf.Data) > c.streamPayload(sf.StreamID) {
+				if sf, ok := outgoingStream(f); ok && len(sf.Data) > c.streamPayload(sf.StreamID) {
 					sf.Data = sf.Data[:c.streamPayload(sf.StreamID)]
 					sf.Fin = false
 					f = sf

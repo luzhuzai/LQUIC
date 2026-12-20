@@ -59,7 +59,7 @@ type sendTrace struct {
 func (c *Connection) tracePacket(d *OutboundDatagram, frames []wire.Frame) {
 	tail := &d.trace
 	for _, f := range frames {
-		if sf, ok := f.(wire.StreamFrame); ok {
+		if sf, ok := outgoingStream(f); ok {
 			*tail = &sendTrace{conn: c, id: sf.StreamID, emptyFIN: sf.Fin && len(sf.Data) == 0}
 			tail = &(*tail).next
 		}
@@ -80,13 +80,13 @@ func RecordDatagramsSent(packets []OutboundDatagram) {
 func (c *Connection) tracePacingBlocked(frames []wire.Frame) {
 	now := time.Now()
 	for i, f := range frames {
-		sf, ok := f.(wire.StreamFrame)
+		sf, ok := outgoingStream(f)
 		if !ok {
 			continue
 		}
 		duplicate := false
 		for _, prev := range frames[:i] {
-			if p, ok := prev.(wire.StreamFrame); ok && p.StreamID == sf.StreamID {
+			if p, ok := outgoingStream(prev); ok && p.StreamID == sf.StreamID {
 				duplicate = true
 				break
 			}

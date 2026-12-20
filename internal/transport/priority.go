@@ -4,7 +4,6 @@ import (
 	"errors"
 
 	"github.com/luzhuzai/LQUIC/internal/tlsquic"
-	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
 // StreamPriority follows RFC 9218. Unset streams use the protocol defaults.
@@ -52,12 +51,12 @@ func (c *Connection) nextScheduledFrameIndex() int {
 	if len(c.streamPriorities) == 0 || len(c.pending) == 0 || c.pending[0].level != tlsquic.LevelApplication {
 		return 0
 	}
-	if _, ok := c.pending[0].frame.(wire.StreamFrame); !ok {
+	if _, ok := outgoingStream(c.pending[0].frame); !ok {
 		return 0
 	}
 	end := 1
 	for end < len(c.pending) && c.pending[end].level == tlsquic.LevelApplication {
-		if _, ok := c.pending[end].frame.(wire.StreamFrame); !ok {
+		if _, ok := outgoingStream(c.pending[end].frame); !ok {
 			break
 		}
 		end++
@@ -65,7 +64,7 @@ func (c *Connection) nextScheduledFrameIndex() int {
 	best := 0
 	bestPriority := StreamPriority{Urgency: 8}
 	for i := 0; i < end; i++ {
-		frame := c.pending[i].frame.(wire.StreamFrame)
+		frame, _ := outgoingStream(c.pending[i].frame)
 		priority := c.streamPriorityLocked(frame.StreamID)
 		if priority.Urgency < bestPriority.Urgency {
 			best, bestPriority = i, priority
@@ -82,8 +81,9 @@ func (c *Connection) nextScheduledFrameIndex() int {
 		}
 		if priority.Incremental && bestPriority.Incremental {
 			last := c.priorityCursor[priority.Urgency]
-			if (frame.StreamID > last && (c.pending[best].frame.(wire.StreamFrame)).StreamID <= last) ||
-				(frame.StreamID > last && (c.pending[best].frame.(wire.StreamFrame)).StreamID > last && frame.StreamID < (c.pending[best].frame.(wire.StreamFrame)).StreamID) {
+			current, _ := outgoingStream(c.pending[best].frame)
+			if (frame.StreamID > last && current.StreamID <= last) ||
+				(frame.StreamID > last && current.StreamID > last && frame.StreamID < current.StreamID) {
 				best, bestPriority = i, priority
 			}
 		}
@@ -92,7 +92,7 @@ func (c *Connection) nextScheduledFrameIndex() int {
 }
 
 func (c *Connection) noteScheduledFrame(frame queuedFrame) {
-	stream, ok := frame.frame.(wire.StreamFrame)
+	stream, ok := outgoingStream(frame.frame)
 	if !ok || !c.streamPriorityLocked(stream.StreamID).Incremental {
 		return
 	}
@@ -180,7 +180,7 @@ func (c *Connection) orderPrefixLocked() int {
 	sorted := true
 	var last uint8
 	for _, q := range c.pending {
-		f, ok := q.frame.(wire.StreamFrame)
+		f, ok := outgoingStream(q.frame)
 		if !ok || q.level != tlsquic.LevelApplication {
 			break
 		}
@@ -207,7 +207,8 @@ func (c *Connection) orderPrefixLocked() int {
 	}
 	scratch := c.order[:n]
 	for _, q := range c.pending[:n] {
-		u := c.streamPriorityLocked(q.frame.(wire.StreamFrame).StreamID).Urgency
+		f, _ := outgoingStream(q.frame)
+		u := c.streamPriorityLocked(f.StreamID).Urgency
 		scratch[cursor[u]] = q
 		cursor[u]++
 	}
@@ -225,13 +226,13 @@ func (c *Connection) expediteShortStreamLocked() {
 		return
 	}
 	first := c.pending[0]
-	head, ok := first.frame.(wire.StreamFrame)
+	head, ok := outgoingStream(first.frame)
 	if !ok || first.level != tlsquic.LevelApplication || head.Fin {
 		return
 	}
 	for i := 1; i < min(32, len(c.pending)); i++ {
 		q := c.pending[i]
-		f, ok := q.frame.(wire.StreamFrame)
+		f, ok := outgoingStream(q.frame)
 		if !ok || q.level != tlsquic.LevelApplication {
 			return
 		}

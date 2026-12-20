@@ -51,7 +51,7 @@ func (c *Connection) drainWritesLocked() {
 		if f.Fin && len(f.Data) == 0 && mergePendingFIN(c.pending[:previous], f.StreamID, f.Offset) {
 			return
 		}
-		c.pending = append(c.pending, queuedFrame{level: tlsquic.LevelApplication, frame: f})
+		c.pending = append(c.pending, queuedFrame{level: tlsquic.LevelApplication, frame: newFlightStream(f)})
 	})
 	if depth > 0 && c.perf != nil {
 		c.perf.ReadyHigh = max(c.perf.ReadyHigh, depth)
@@ -73,7 +73,7 @@ func mergePendingFIN(pending []queuedFrame, id, off uint64) bool {
 		pending = pending[len(pending)-maxPending:]
 	}
 	for i := len(pending) - 1; i >= 0; i-- {
-		prev, ok := pending[i].frame.(wire.StreamFrame)
+		prev, ok := outgoingStream(pending[i].frame)
 		if !ok || prev.StreamID != id {
 			continue
 		}

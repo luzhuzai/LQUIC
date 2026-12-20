@@ -108,7 +108,7 @@ func (c *Connection) notePacketLocked(frames []wire.Frame, inFlight bool) {
 		}
 	}
 	for _, frame := range frames {
-		if sf, ok := frame.(wire.StreamFrame); ok {
+		if sf, ok := outgoingStream(frame); ok {
 			p.StreamBytes += uint64(len(sf.Data))
 			if sf.Fin && len(sf.Data) == 0 {
 				p.EmptyFIN++

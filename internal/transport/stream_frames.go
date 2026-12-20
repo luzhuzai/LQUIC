@@ -18,10 +18,11 @@ func (c *Connection) notifyBlockedLocked(id uint64) bool {
 // A lost copy or a queued probe can outlive the stream state that caused
 // it to be sent. Check immediately before transmission on every path.
 func (c *Connection) frameObsoleteLocked(frame wire.Frame) bool {
-	switch f := frame.(type) {
-	case wire.StreamFrame:
+	if f, ok := outgoingStream(frame); ok {
 		st, ok := c.streamManager.Get(f.StreamID)
 		return !ok || !st.NeedsData(f.Offset, f.Offset+uint64(len(f.Data)), f.Fin)
+	}
+	switch f := frame.(type) {
 	case wire.ResetStreamFrame:
 		st, ok := c.streamManager.Get(f.StreamID)
 		return !ok || !st.NeedsReset(0)

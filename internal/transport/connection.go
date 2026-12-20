@@ -1582,7 +1582,7 @@ func (c *Connection) flushLocked() error {
 func (c *Connection) sendFramesLocked(level tlsquic.EncryptionLevel, frames []wire.Frame, pad1200 bool) error {
 	if c.mp != nil && level == tlsquic.LevelApplication && len(frames) == 1 {
 		switch frames[0].(type) {
-		case wire.StreamFrame, wire.DatagramFrame:
+		case wire.StreamFrame, *flightStream, wire.DatagramFrame:
 			return c.sendScheduledLocked(frames[0])
 		}
 	}
@@ -1597,7 +1597,7 @@ func (c *Connection) requeueLocked(space int, frames []any) {
 		}
 		q := queuedFrame{level: spaceLevel(space), frame: f}
 		at := len(c.pending)
-		if sf, ok := f.(wire.StreamFrame); ok {
+		if sf, ok := outgoingStream(f); ok {
 			if c.perf != nil {
 				c.perf.RetransmitQueuedBytes += uint64(len(sf.Data))
 			}
@@ -1606,7 +1606,7 @@ func (c *Connection) requeueLocked(space int, frames []any) {
 			// bound the search even after a large burst of losses.
 			for i, first := at-1, max(0, at-maxPending); i >= first; i-- {
 				older := c.pending[i]
-				stream, ok := older.frame.(wire.StreamFrame)
+				stream, ok := outgoingStream(older.frame)
 				if !ok || older.level != q.level {
 					break
 				}
@@ -1638,7 +1638,7 @@ func (c *Connection) sendPacketLocked(level tlsquic.EncryptionLevel, frames []wi
 }
 func (c *Connection) sendOnRouteLocked(level tlsquic.EncryptionLevel, frames []wire.Frame, pad1200 bool, path Path, probe bool, r *mpRoute) error {
 	if probe && len(frames) == 1 {
-		if sf, ok := frames[0].(wire.StreamFrame); ok {
+		if sf, ok := outgoingStream(frames[0]); ok {
 			sf.Detach()
 			frames = []wire.Frame{sf}
 		}
@@ -1771,7 +1771,11 @@ func (c *Connection) sendOnRouteLocked(level tlsquic.EncryptionLevel, frames []w
 				// Most packets start with an ACK. Only reserve recovery
 				// storage for the suffix that might need retransmission.
 				if retrans == nil {
-					retrans = make([]any, 0, len(frames)-i)
+					if carrier, ok := f.(*flightStream); ok && i+1 == len(frames) {
+						retrans = carrier.single[:0]
+					} else {
+						retrans = make([]any, 0, len(frames)-i)
+					}
 				}
 				retrans = append(retrans, f)
 			}
@@ -1897,7 +1901,7 @@ func (c *Connection) sendOnRouteLocked(level tlsquic.EncryptionLevel, frames []w
 	}
 	if level == tlsquic.LevelEarly {
 		for _, f := range frames {
-			if sf, ok := f.(wire.StreamFrame); ok {
+			if sf, ok := outgoingStream(f); ok {
 				c.earlyFrames = append(c.earlyFrames, sf)
 			}
 		}
@@ -2247,7 +2251,7 @@ func (c *Connection) sendStreamLocked(streamID uint64, data []byte, fin bool, wa
 	}
 	if n > 0 && len(c.pending) > 0 {
 		tail := &c.pending[len(c.pending)-1]
-		if prev, ok := tail.frame.(wire.StreamFrame); ok && tail.level == tlsquic.LevelApplication && prev.StreamID == streamID && !prev.Fin && prev.Offset+uint64(len(prev.Data)) == off && len(prev.Data)+n <= c.streamPayload(streamID) {
+		if prev, ok := outgoingStream(tail.frame); ok && tail.level == tlsquic.LevelApplication && prev.StreamID == streamID && !prev.Fin && prev.Offset+uint64(len(prev.Data)) == off && len(prev.Data)+n <= c.streamPayload(streamID) {
 			prev.ExtendOwned(data[:n])
 			prev.Fin = sendFin
 			tail.frame = prev
@@ -2457,7 +2461,7 @@ func (s *Stream) writeDirectLocked(p []byte, final bool, waited time.Duration) (
 		// encryption level and flow credit before combining any bytes.
 		if i == 0 && len(part) > 1024 && len(s.conn.pending) > 0 {
 			last := s.conn.pending[len(s.conn.pending)-1]
-			if prev, ok := last.frame.(wire.StreamFrame); ok && prev.StreamID == s.ID() && !prev.Fin && last.level == tlsquic.LevelApplication {
+			if prev, ok := outgoingStream(last.frame); ok && prev.StreamID == s.ID() && !prev.Fin && last.level == tlsquic.LevelApplication {
 				if room := s.conn.streamPayload(s.ID()) - len(prev.Data); room > 0 && room < len(part) {
 					part = part[:room]
 				}
@@ -2769,7 +2773,10 @@ func (c *Connection) handleAckLocked(level tlsquic.EncryptionLevel, space int, x
 	for _, ap := range acked {
 		for _, v := range ap.Frames {
 			c.ackStreamFrameLocked(v)
-			if sf, ok := v.(wire.StreamFrame); ok {
+			switch sf := v.(type) {
+			case *flightStream:
+				sf.release()
+			case wire.StreamFrame:
 				sf.ReleaseData()
 			}
 			if retire, ok := v.(wire.PathRetireConnectionIDFrame); ok && c.mp != nil {

@@ -66,11 +66,11 @@ func (c *Connection) bulkPending() bool {
 		if i >= 8 {
 			return false
 		}
-		if f, ok := q.frame.(wire.StreamFrame); ok && len(f.Data) >= 1200 && q.level == tlsquic.LevelApplication {
+		if f, ok := outgoingStream(q.frame); ok && len(f.Data) >= 1200 && q.level == tlsquic.LevelApplication {
 			if i+1 == len(c.pending) {
 				return false
 			}
-			next, ok := c.pending[i+1].frame.(wire.StreamFrame)
+			next, ok := outgoingStream(c.pending[i+1].frame)
 			return ok && c.pending[i+1].level == tlsquic.LevelApplication && f.StreamID == next.StreamID && len(next.Data) >= 1200
 		}
 	}
@@ -186,7 +186,7 @@ func (c *Connection) PacketTooLarge(path Path, size int) bool {
 
 // Split only after path fallback. The tail retains the original FIN.
 func (c *Connection) fitStreamLocked(i int) {
-	f, ok := c.pending[i].frame.(wire.StreamFrame)
+	f, ok := outgoingStream(c.pending[i].frame)
 	if !ok || c.pending[i].level != tlsquic.LevelApplication {
 		return
 	}

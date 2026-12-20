@@ -12,8 +12,7 @@ import (
 // packet. Leave path validation, key transitions and closing to their own
 // send paths. A missing length consumes the entire rest of a packet.
 func packedLength(frame wire.Frame) int {
-	switch f := frame.(type) {
-	case wire.StreamFrame:
+	if f, ok := outgoingStream(frame); ok {
 		if !f.Length {
 			return -1
 		}
@@ -22,6 +21,8 @@ func packedLength(frame wire.Frame) int {
 			n += wire.VarIntLen(f.Offset)
 		}
 		return n
+	}
+	switch f := frame.(type) {
 	case wire.MaxStreamsFrame:
 		return 1 + wire.VarIntLen(f.Maximum)
 	case wire.MaxDataFrame:
@@ -65,10 +66,10 @@ func (c *Connection) composeLocked(index, ordered int, frames []wire.Frame) ([]w
 		if size < 0 || size > left {
 			break
 		}
-		if sf, ok := next.frame.(wire.StreamFrame); ok && len(c.streamPriorities) > 0 && count >= ordered {
+		if sf, ok := outgoingStream(next.frame); ok && len(c.streamPriorities) > 0 && count >= ordered {
 			// A control frame ends the scheduled prefix. A different
 			// stream may need to yield to an incremental competitor.
-			prev, contiguous := c.pending[count-1].frame.(wire.StreamFrame)
+			prev, contiguous := outgoingStream(c.pending[count-1].frame)
 			if !contiguous || prev.StreamID != sf.StreamID || c.streamPriorityLocked(prev.StreamID).Incremental {
 				break
 			}

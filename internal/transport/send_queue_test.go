@@ -82,7 +82,7 @@ func TestManagedWritesIndependentAndCoalesced(t *testing.T) {
 	}
 	c.orderPrefixLocked()
 	for i, want := range []string{"xyz", "abcdef"} {
-		f := c.pending[i].frame.(wire.StreamFrame)
+		f := mustStream(c.pending[i].frame)
 		if !f.Fin || f.Offset != 0 || string(f.Data) != want || f.StreamID != uint64(4-4*i) {
 			t.Fatalf("frame %d = %+v", i, f)
 		}
@@ -148,14 +148,14 @@ func TestManagedFINBurst(t *testing.T) {
 		t.Fatalf("lost FIN coalescing or control boundary: %d pending", len(c.pending))
 	}
 	for i, id := range []uint64{4, 0} {
-		f := c.pending[i].frame.(wire.StreamFrame)
+		f := mustStream(c.pending[i].frame)
 		if f.StreamID != id || !f.Fin || f.Offset != 0 || !bytes.Equal(f.Data, []byte{byte(id)}) {
 			t.Fatalf("priority or merged final data at %d: %+v", i, f)
 		}
 		f.ReleaseData()
 	}
 	for i, q := range c.pending[3:] {
-		f := q.frame.(wire.StreamFrame)
+		f := mustStream(q.frame)
 		if f.StreamID != uint64(8+4*i) || !f.Fin || f.Offset != uint64(i%2) || len(f.Data) != 0 {
 			t.Fatalf("standalone FIN at %d: %+v", i, f)
 		}
@@ -177,9 +177,9 @@ func TestDirectFINOutsideMergeWindow(t *testing.T) {
 	if len(c.pending) != maxPending+2 {
 		t.Fatalf("expected a separate FIN beyond the lookup window, got %d frames", len(c.pending))
 	}
-	data := c.pending[0].frame.(wire.StreamFrame)
+	data := mustStream(c.pending[0].frame)
 	defer data.ReleaseData()
-	fin := c.pending[len(c.pending)-1].frame.(wire.StreamFrame)
+	fin := mustStream(c.pending[len(c.pending)-1].frame)
 	if data.Fin || string(data.Data) != "abc" || !fin.Fin || fin.Offset != 3 || fin.StreamID != s.ID() || len(fin.Data) != 0 {
 		t.Fatalf("data %+v, FIN %+v", data, fin)
 	}
@@ -224,7 +224,7 @@ func TestManagedQueueFullAndWake(t *testing.T) {
 		if got := c.Stats().Performance.QueueHigh; got != maxPending {
 			t.Fatalf("peak pending frames = %d, want %d", got, maxPending)
 		}
-		last := c.pending[len(c.pending)-1].frame.(wire.StreamFrame)
+		last := mustStream(c.pending[len(c.pending)-1].frame)
 		if !last.Fin || string(last.Data) != "a" || last.Offset != uint64(len(data)) || len(c.pending) > maxPending {
 			t.Fatal(last)
 		}
@@ -250,7 +250,7 @@ func TestManagedPartialWriteResetAndDeadline(t *testing.T) {
 	}
 	var kept int
 	for _, q := range c.pending {
-		if f, ok := q.frame.(wire.StreamFrame); ok {
+		if f, ok := outgoingStream(q.frame); ok {
 			if f.Fin || len(f.Data) != 11 || f.Offset != 0 {
 				t.Fatal(f)
 			}
@@ -281,7 +281,7 @@ func TestManagedFinalUnderCreditAndClose(t *testing.T) {
 	if len(c.pending) != 1 {
 		t.Fatal(len(c.pending))
 	}
-	f := c.pending[0].frame.(wire.StreamFrame)
+	f := mustStream(c.pending[0].frame)
 	if !f.Fin || !bytes.Equal(f.Data, payload) {
 		t.Fatal(f)
 	}
@@ -432,7 +432,7 @@ func TestStreamRepairOrder(t *testing.T) {
 	}
 	// Fill the hole before FIN while preserving the other stream's FIFO order.
 	for i, want := range [][2]uint64{{0, 0}, {4, 0}, {0, 1}, {0, 2}, {0, 3}, {4, 1}} {
-		f := c.pending[i].frame.(wire.StreamFrame)
+		f := mustStream(c.pending[i].frame)
 		if c.pending[i].level != app || f.StreamID != want[0] || f.Offset != want[1] || f.Fin != (i == 4) || !bytes.Equal(f.Data, []byte{byte(want[1])}) {
 			t.Fatalf("frame %d = %+v", i, f)
 		}
@@ -443,7 +443,7 @@ func TestStreamRepairOrder(t *testing.T) {
 	} {
 		c.pending = []queuedFrame{{level: app, frame: data(0, 1)}, barrier, {level: app, frame: fin}}
 		c.requeueLocked(2, []any{data(0, 0)})
-		if len(c.pending) != 4 || c.pending[2].frame.(wire.StreamFrame).Offset != 0 || !c.pending[3].frame.(wire.StreamFrame).Fin {
+		if len(c.pending) != 4 || mustStream(c.pending[2].frame).Offset != 0 || !mustStream(c.pending[3].frame).Fin {
 			t.Fatalf("repair crossed boundary or trailed FIN: %+v", c.pending)
 		}
 	}

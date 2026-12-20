@@ -80,10 +80,9 @@ func (c *Connection) resetSendLocked(st *streams.Stream, code uint64, size *uint
 	// Retain obligations for bytes below the committed prefix in every
 	// outstanding packet, including PTO copies and independent MP paths.
 	edit := func(v any) any {
-		switch f := v.(type) {
-		case wire.StreamFrame:
+		if f, ok := outgoingStream(v); ok {
 			if f.StreamID != id {
-				return f
+				return v
 			}
 			if f.Offset >= reliable || len(f.Data) == 0 {
 				return nil
@@ -91,6 +90,8 @@ func (c *Connection) resetSendLocked(st *streams.Stream, code uint64, size *uint
 			f.Data = f.Data[:min(uint64(len(f.Data)), reliable-f.Offset)]
 			f.Fin = false
 			return f
+		}
+		switch f := v.(type) {
 		case wire.ResetStreamAtFrame:
 			if f.StreamID == id {
 				return nil
@@ -132,21 +133,23 @@ func (c *Connection) resetSendLocked(st *streams.Stream, code uint64, size *uint
 
 func (c *Connection) ackStreamFrameLocked(v any) {
 	var st *streams.Stream
-	switch f := v.(type) {
-	case wire.StreamFrame:
+	if f, ok := outgoingStream(v); ok {
 		st, _ = c.streamManager.Get(f.StreamID)
 		if st != nil {
 			st.AckData(f.Offset, f.Offset+uint64(len(f.Data)), f.Fin)
 		}
-	case wire.ResetStreamAtFrame:
-		st, _ = c.streamManager.Get(f.StreamID)
-		if st != nil {
-			st.AckReset(f.ReliableSize)
-		}
-	case wire.ResetStreamFrame:
-		st, _ = c.streamManager.Get(f.StreamID)
-		if st != nil {
-			st.AckReset(0)
+	} else {
+		switch f := v.(type) {
+		case wire.ResetStreamAtFrame:
+			st, _ = c.streamManager.Get(f.StreamID)
+			if st != nil {
+				st.AckReset(f.ReliableSize)
+			}
+		case wire.ResetStreamFrame:
+			st, _ = c.streamManager.Get(f.StreamID)
+			if st != nil {
+				st.AckReset(0)
+			}
 		}
 	}
 	if st != nil {
