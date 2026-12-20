@@ -99,9 +99,16 @@ func (c *Connection) flushPendingLocked() error {
 		c.perf.QueueDelay.record(start.Sub(c.queuedAt))
 		c.queuedAt = time.Time{}
 	}
+	// A full stream creates a sequence of equally sized datagrams. Allow
+	// two batches in one scheduler turn on ordinary paths. Keep the
+	// short turn for sparse writes and the 150 us fairness deadline.
+	packets, budget := 16, 24<<10
+	if len(c.pending) > packets && c.packetLimit() <= standardPayload && c.bulkPending() {
+		packets, budget = 32, 48<<10
+	}
 	sent, bytes, ordered := 0, 0, 0
 	for len(c.pending) > 0 {
-		if c.scheduler != nil && (sent >= 16 || bytes >= 24<<10 || sent > 0 && time.Since(start) >= 150*time.Microsecond) {
+		if c.scheduler != nil && (sent >= packets || bytes >= budget || sent > 0 && time.Since(start) >= 150*time.Microsecond) {
 			c.more = true
 			return nil
 		}

@@ -237,7 +237,9 @@ func (c *Client) drive(ctx context.Context, conn *transport.Connection) {
 					conn.Close(err)
 					return
 				}
-				if count >= 16 || len(c.input) == 0 || time.Since(start) > 100*time.Microsecond {
+				// Drain up to two ordinary receive batches when already
+				// queued. Never wait to fill a batch or postpone timer work.
+				if count >= 32 || len(c.input) == 0 || time.Since(start) > 100*time.Microsecond {
 					break
 				}
 				in = <-c.input

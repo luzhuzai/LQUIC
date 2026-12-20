@@ -73,6 +73,8 @@ type QUICConfig struct {
 	MaxDatagramSize           int
 	// Per-socket buffer hints in bytes. Negative values preserve OS defaults.
 	// Zero grows small receive buffers and leaves send buffers unchanged.
+	// On Linux the automatic setting retries a capped receive queue with
+	// SO_RCVBUFFORCE if the process already has permission.
 	UDPReadBuffer, UDPWriteBuffer  int
 	ActiveConnectionIDLimit        uint64 // maximum number of peer CIDs to retain, defaults to four
 	InitialMaxData                 uint64

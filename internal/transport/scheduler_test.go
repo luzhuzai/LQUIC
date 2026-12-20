@@ -75,9 +75,10 @@ func TestMTUFallbackRetainsDataAndFIN(t *testing.T) {
 	f.OwnData(data)
 	c.pending = []queuedFrame{{level: tlsquic.LevelApplication, frame: f}}
 	for i := 18; i < 21; i++ {
+		c.spaces[2].next = uint64(i + 1)
 		c.mtuResult(recovery.SentPacket{Number: uint64(i), Bytes: 1430}, false)
+		c.checkBlackHole()
 	}
-	c.checkBlackHole()
 	c.fitStreamLocked(0)
 	if c.packetLimit() != 1200 || len(c.pending) != 2 {
 		t.Fatal(c.packetLimit(), len(c.pending))

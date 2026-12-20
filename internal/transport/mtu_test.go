@@ -3,11 +3,143 @@ package transport
 import (
 	"bytes"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/luzhuzai/LQUIC/internal/recovery"
+	"github.com/luzhuzai/LQUIC/internal/streams"
 	"github.com/luzhuzai/LQUIC/internal/tlsquic"
 	"github.com/luzhuzai/LQUIC/internal/wire"
 )
+
+func confirmedMTU(limit int) *Connection {
+	c := resetConnection()
+	c.cfg.MaxDatagramSize, c.cfg.DiscoverMTU = 1200, true
+	c.peerTP.MaxUDPPayloadSize = uint64(limit)
+	c.spaces[2].next = 1 // packet zero confirmed this size
+	c.mtu = mtuState{confirmed: limit, upper: limit}
+	return c
+}
+
+// Withhold ACKs for the larger packets and acknowledge only the last
+// three. This exercises recovery's packet threshold even without a PTO.
+func mtuLossBurst(t *testing.T, c *Connection, count, large, small int) wire.AckFrame {
+	t.Helper()
+	for i := range count + 3 {
+		size := large
+		if i >= count {
+			size = small
+		}
+		p := recovery.SentPacket{Number: c.spaces[2].next, Bytes: size, InFlight: true, AckEliciting: true, SentAt: time.Now()}
+		if err := c.recovery.OnPacketSent(recovery.Application, p); err != nil {
+			t.Fatal(err)
+		}
+		c.spaces[2].next++
+	}
+	last := c.spaces[2].next - 1
+	return wire.AckFrame{LargestAcked: last, Ranges: []wire.AckRange{{Smallest: last - 2, Largest: last}}}
+}
+
+func TestMTUBurstAcrossACKs(t *testing.T) {
+	c := confirmedMTU(standardPayload)
+	var acks []wire.AckFrame
+	for _, count := range []int{100, 100, 54} {
+		acks = append(acks, mtuLossBurst(t, c, count, 1430, 64))
+	}
+	for _, ack := range acks {
+		if err := c.handleAckLocked(tlsquic.LevelApplication, 2, ack, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if c.stats.LostPackets != 254 || c.stats.MTUFallbacks != 0 || c.mtu.loss.flights != 1 {
+		t.Fatalf("losses=%d fallbacks=%d mtu=%+v", c.stats.LostPackets, c.stats.MTUFallbacks, c.mtu)
+	}
+	// Large packets in the next flight arrive normally.
+	ack := mtuLossBurst(t, c, 0, 0, 1430)
+	if err := c.handleAckLocked(tlsquic.LevelApplication, 2, ack, nil); err != nil || c.mtu.loss.flights != 0 {
+		t.Fatal(err, c.mtu)
+	}
+}
+
+func TestMTUBlackHoleWithSmallerPacketsDelivered(t *testing.T) {
+	for _, tc := range []struct{ limit, delivered int }{{standardPayload, 1200}, {largePayload, 1430}} {
+		c := confirmedMTU(tc.limit)
+		for i := 1; i <= 3; i++ {
+			ack := mtuLossBurst(t, c, 1, tc.limit-22, tc.delivered)
+			if err := c.handleAckLocked(tlsquic.LevelApplication, 2, ack, nil); err != nil {
+				t.Fatal(err)
+			}
+			if i < 3 && c.stats.MTUFallbacks != 0 {
+				t.Fatal("premature fallback", tc, i)
+			}
+		}
+		if c.stats.LostPackets != 3 || c.stats.PTOProbes != 0 || c.stats.MTUFallbacks != 1 || c.packetLimit() != 1200 {
+			t.Fatalf("missing fallback at %d: losses=%d mtu=%+v", tc.limit, c.stats.LostPackets, c.mtu)
+		}
+	}
+}
+
+func TestMTUReorderedFeedback(t *testing.T) {
+	c := confirmedMTU(standardPayload)
+	c.mtu.testing, c.mtu.pn = largePayload, 17
+	c.spaces[2].next = 19
+	c.mtuResult(recovery.SentPacket{Number: 18, Bytes: 1430}, true)
+	c.mtuResult(recovery.SentPacket{MTUProbe: true, Number: 17}, true)
+	c.mtuResult(recovery.SentPacket{Number: 16, Bytes: 1430}, false)
+	if c.mtu.loss.flights != 0 || c.mtu.loss.last != 18 {
+		t.Fatal("loss predating probe", c.mtu)
+	}
+	c.spaces[2].next = 21
+	c.mtuResult(recovery.SentPacket{Number: 20, Bytes: 4000}, false)
+	c.mtuResult(recovery.SentPacket{Number: 19, Bytes: 4000}, true)
+	if c.mtu.jumboLoss.flights != 1 || c.mtu.loss.flights != 1 {
+		t.Fatal("stale ACK superseded newer loss", c.mtu)
+	}
+	c.spaces[2].next = 23
+	c.mtuResult(recovery.SentPacket{Number: 22, Bytes: 4000}, true)
+	c.mtuResult(recovery.SentPacket{Number: 21, Bytes: 4000}, false)
+	if c.mtu.jumboLoss.flights != 0 || c.mtu.loss.flights != 0 {
+		t.Fatal("stale loss superseded newer ACK", c.mtu)
+	}
+}
+
+func TestMTUBlackHoleWithoutACKs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := confirmedMTU(standardPayload)
+		c.state, c.addressValidated, c.handshakeConfirmed = StateEstablished, true, true
+		c.recovery.SetHandshakeConfirmed()
+		c.keysWrite[tlsquic.LevelApplication] = testKey(t, 1)
+		c.streamManager = streams.NewManager(streams.Config{SendMaxData: 4096, SendMaxStreamData: 4096, MaxStreamBufferedBytes: 4096})
+		s, err := c.streamManager.Open(3, false, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := make([]byte, 1350)
+		if _, n, err := s.Write(data); err != nil || n != len(data) {
+			t.Fatal(n, err)
+		}
+		f := wire.StreamFrame{StreamID: 3, Data: data, Length: true}
+		if err := c.sendFramesLocked(tlsquic.LevelApplication, []wire.Frame{f}, false); err != nil {
+			t.Fatal(err)
+		}
+		for i := 1; i <= 2; i++ {
+			space, at := c.recovery.LossAlarm()
+			if space != recovery.Application || at.IsZero() {
+				t.Fatal(space, at)
+			}
+			time.Sleep(time.Until(at))
+			if err := c.OnTimer(time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if len(c.out) != i+1 || (len(c.out[i].Data) > 1200) != (i == 1) {
+				t.Fatalf("wrong probe after PTO %d: sent=%d mtu=%+v", i, len(c.out), c.mtu)
+			}
+		}
+		if c.stats.MTUFallbacks != 1 || c.stats.PTOProbes != 2 || len(c.out[2].Data) < 1100 {
+			t.Fatal("second PTO did not retransmit STREAM at reduced size")
+		}
+	})
+}
 
 func TestLargeProbeRequiresAckAndHonorsPeerLimit(t *testing.T) {
 	for _, limit := range []uint64{1452, 2048, 4096, 65527} {

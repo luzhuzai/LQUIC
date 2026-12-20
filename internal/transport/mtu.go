@@ -16,17 +16,37 @@ import (
 type mtuState struct {
 	confirmed, upper, testing int
 	pn                        uint64
-	sending                   bool
-	failures                  int
 	retry                     time.Time
-	lastLargeAck              uint64
-	triedLarge                bool
+	loss, jumboLoss           mtuLoss
+	sending, triedLarge       bool
 }
 
 const (
-	standardPayload = 1452
-	largePayload    = packetbuf.Size
+	standardPayload  = 1452
+	largePayload     = packetbuf.Size
+	blackHoleFlights = 3
 )
+
+// A queue overflow can lose a whole flight, reported over several ACKs
+// and timers. Count another failure only for data sent after we learned
+// about the previous one.
+type mtuLoss struct {
+	last, nextFlight uint64
+	flights          int
+}
+
+func (l *mtuLoss) observe(pn, next uint64, acked bool) {
+	if pn <= l.last {
+		return // reordered feedback cannot supersede newer evidence
+	}
+	l.last = pn
+	if acked {
+		l.flights = 0
+	} else if pn >= l.nextFlight {
+		l.flights++
+		l.nextFlight = next
+	}
+}
 
 func (c *Connection) packetLimit() int {
 	// A reduced congestion window must still be able to send a segment
@@ -104,7 +124,9 @@ func (c *Connection) mtuResult(p recovery.SentPacket, acked bool) {
 		}
 		if acked {
 			m.confirmed = m.testing
-			m.failures = 0
+			// The larger probe may be acknowledged after newer data.
+			m.loss = mtuLoss{last: max(m.loss.last, p.Number)}
+			m.jumboLoss = mtuLoss{last: p.Number}
 		} else {
 			c.stats.MTUProbeLosses++
 			switch {
@@ -122,18 +144,20 @@ func (c *Connection) mtuResult(p recovery.SentPacket, acked bool) {
 		m.testing = 0
 		return
 	}
-	if m.confirmed == 0 || p.Bytes <= 1200 || p.Number <= m.lastLargeAck {
+	if m.confirmed == 0 || p.Bytes <= max(1200, c.cfg.MaxDatagramSize) {
 		return
 	}
-	if acked {
-		m.failures = 0
-		m.lastLargeAck = p.Number
-		return
+	// Only a newly acknowledged packet of the relevant size proves
+	// delivery. In particular, a reduced congestion window may let
+	// standard packets through while every larger packet is lost.
+	m.loss.observe(p.Number, c.spaces[2].next, acked)
+	if p.Bytes > standardPayload {
+		m.jumboLoss.observe(p.Number, c.spaces[2].next, acked)
 	}
-	m.failures++
 }
 func (c *Connection) checkBlackHole() {
-	if c.mtu.confirmed != 0 && (c.mtu.failures >= 3 || c.recovery.PTOCount() >= 2) {
+	m := &c.mtu
+	if m.confirmed != 0 && (max(m.loss.flights, m.jumboLoss.flights) >= blackHoleFlights || c.recovery.PTOCount() >= 2) {
 		c.mtu = mtuState{retry: time.Now().Add(30 * time.Second)}
 		c.stats.MTUFallbacks++
 	}

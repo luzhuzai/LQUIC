@@ -52,7 +52,8 @@ func NewWithBuffers(conn *net.UDPConn, read, write int) *Socket {
 	s.configure()
 	s.setupReceiver()
 	b := &s.Buffers
-	if read == 0 {
+	autoRead := read == 0
+	if autoRead {
 		if r, _, err := s.bufferSizes(); err == nil && r < 4<<20 {
 			read = 4 << 20
 		}
@@ -69,6 +70,9 @@ func NewWithBuffers(conn *net.UDPConn, read, write int) *Socket {
 		}
 	}
 	r, w, err := s.bufferSizes()
+	if autoRead && err == nil && r > 0 && r < read && b.ReadError == "" && s.expandReceiveQueue(read) {
+		r, w, err = s.bufferSizes()
+	}
 	b.ReadActual, b.WriteActual = r, w
 	if err != nil {
 		b.QueryError = err.Error()
