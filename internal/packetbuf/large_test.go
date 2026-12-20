@@ -1,0 +1,58 @@
+package packetbuf_test
+
+import (
+	"bytes"
+	"runtime"
+	"sync"
+	"testing"
+
+	"github.com/luzhuzai/LQUIC/internal/packetbuf"
+	"github.com/luzhuzai/LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/udpio"
+	"github.com/luzhuzai/LQUIC/internal/wire"
+)
+
+func TestConcurrentLargeBlockOwnership(t *testing.T) {
+	const size = packetbuf.Size
+	zero := make([]byte, size)
+	var wg sync.WaitGroup
+	for id := range 12 {
+		wg.Go(func() {
+			src := bytes.Repeat([]byte{byte(id + 1)}, size)
+			conn := new(transport.Connection)
+			for i := range 128 {
+				n := size - i%128
+				var f wire.StreamFrame
+				f.OwnData(src[:n])
+				packet := packetbuf.Get()
+				if !bytes.Equal(packet[:], zero) {
+					t.Error("stale contents in packet")
+					return
+				}
+				copy(packet[:], src)
+				packet[0] ^= 0xff
+				datagram := udpio.CopyDatagram(src[:n-1])
+				runtime.Gosched()
+				if cap(datagram) != size || cap(f.Data) != size || !bytes.Equal(datagram, src[:n-1]) || !bytes.Equal(f.Data, src[:n]) || packet[0] != ^src[0] {
+					t.Error("shared live block or wrong payload length")
+					return
+				}
+				for _, b := range [][]byte{datagram, f.Data} {
+					if !bytes.Equal(b[len(b):cap(b)], zero[:cap(b)-len(b)]) {
+						t.Error("stale bytes in spare capacity")
+						return
+					}
+				}
+				transport.ReleaseBatch(conn, []transport.OutboundDatagram{{Data: packet[:size-8]}})
+				udpio.ReleaseDatagram(datagram)
+				if !bytes.Equal(f.Data, src[:n]) {
+					t.Error("outstanding STREAM changed")
+					return
+				}
+				f.Data = f.Data[:10]
+				f.ReleaseData()
+			}
+		})
+	}
+	wg.Wait()
+}

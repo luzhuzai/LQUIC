@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/luzhuzai/LQUIC/internal/congestion"
+	"github.com/luzhuzai/LQUIC/internal/packetbuf"
 	"github.com/luzhuzai/LQUIC/internal/packetprotection"
 	"github.com/luzhuzai/LQUIC/internal/recovery"
 	"github.com/luzhuzai/LQUIC/internal/streams"
@@ -1794,7 +1795,7 @@ func (c *Connection) sendOnRouteLocked(level tlsquic.EncryptionLevel, frames []w
 	if c.scheduler != nil && size <= packetCapacity {
 		packet = packetBuffers.Get().(*[packetCapacity]byte)[:len(hb)]
 	} else if c.scheduler != nil && size <= largePayload {
-		packet = largePackets.Get().(*[largePayload]byte)[:len(hb)]
+		packet = packetbuf.Get()[:len(hb)]
 	} else {
 		packet = make([]byte, len(hb), size)
 	}

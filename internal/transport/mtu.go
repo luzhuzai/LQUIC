@@ -4,6 +4,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/luzhuzai/LQUIC/internal/packetbuf"
 	"github.com/luzhuzai/LQUIC/internal/recovery"
 	"github.com/luzhuzai/LQUIC/internal/tlsquic"
 	"github.com/luzhuzai/LQUIC/internal/wire"
@@ -24,7 +25,7 @@ type mtuState struct {
 
 const (
 	standardPayload = 1452
-	largePayload    = 4096
+	largePayload    = packetbuf.Size
 )
 
 func (c *Connection) packetLimit() int {

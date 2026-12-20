@@ -37,23 +37,27 @@ var receivePages = sync.Pool{New: func() any { return new(receivePage) }}
 func (s *Stream) appendSequential(data []byte) {
 	for len(data) > 0 {
 		p := s.tail
-		if p == nil || int(p.hi) == len(p.data) {
-			if len(data) <= inlinePayload {
-				p = smallReceivePages.Get().(*receivePage)
-			} else {
-				p = receivePages.Get().(*receivePage)
-				p.data = wire.AcquireStreamBlock(len(data))
-			}
-			if s.tail == nil {
-				p.next = p
-			} else {
-				p.next, s.tail.next = s.tail.next, p
-			}
-			s.tail = p
+		if p != nil && int(p.hi) < len(p.data) {
+			n := copy(p.data[p.hi:], data)
+			p.hi += uint16(n)
+			data = data[n:]
+			continue
 		}
-		n := copy(p.data[p.hi:], data)
-		p.hi += uint16(n)
-		data = data[n:]
+		if len(data) <= inlinePayload {
+			p = smallReceivePages.Get().(*receivePage)
+			p.hi = uint16(copy(p.data, data))
+		} else {
+			p = receivePages.Get().(*receivePage)
+			b := wire.CopyStreamBlock(data)
+			p.data, p.hi = b[:cap(b)], uint16(len(b))
+		}
+		if s.tail == nil {
+			p.next = p
+		} else {
+			p.next, s.tail.next = s.tail.next, p
+		}
+		s.tail = p
+		data = data[p.hi:]
 	}
 }
 

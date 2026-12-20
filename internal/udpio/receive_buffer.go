@@ -3,6 +3,8 @@ package udpio
 import (
 	"net"
 	"sync"
+
+	"github.com/luzhuzai/LQUIC/internal/packetbuf"
 )
 
 // ReadDatagram returns one independently owned packet. The caller must
@@ -29,12 +31,11 @@ const (
 	shortDatagramSize = 256
 	pathDatagramSize  = 1536
 	datagramSize      = 2048
-	largeDatagramSize = 4096
+	largeDatagramSize = packetbuf.Size
 )
 
 var shortDatagrams = sync.Pool{New: func() any { return new([shortDatagramSize]byte) }}
 var pathDatagrams = sync.Pool{New: func() any { return new([pathDatagramSize]byte) }}
-var largeDatagrams = sync.Pool{New: func() any { return new([largeDatagramSize]byte) }}
 var datagrams = sync.Pool{New: func() any { return new([datagramSize]byte) }}
 
 func CopyDatagram(p []byte) []byte {
@@ -49,8 +50,7 @@ func CopyDatagram(p []byte) []byte {
 		b := datagrams.Get().(*[datagramSize]byte)
 		return b[:copy(b[:], p)]
 	case len(p) <= largeDatagramSize:
-		b := largeDatagrams.Get().(*[largeDatagramSize]byte)
-		return b[:copy(b[:], p)]
+		return packetbuf.Copy(p)
 	default:
 		return append([]byte(nil), p...)
 	}
@@ -65,6 +65,6 @@ func ReleaseDatagram(b []byte) {
 	case datagramSize:
 		datagrams.Put((*[datagramSize]byte)(b[:datagramSize]))
 	case largeDatagramSize:
-		largeDatagrams.Put((*[largeDatagramSize]byte)(b[:largeDatagramSize]))
+		packetbuf.Put((*[largeDatagramSize]byte)(b[:largeDatagramSize]))
 	}
 }

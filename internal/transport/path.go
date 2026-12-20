@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/luzhuzai/LQUIC/internal/packetbuf"
 	"github.com/luzhuzai/LQUIC/internal/tlsquic"
 	"github.com/luzhuzai/LQUIC/internal/wire"
 )
@@ -266,7 +267,6 @@ func (c *Connection) finishPathLocked() error {
 
 const packetCapacity = 1536
 
-var largePackets = sync.Pool{New: func() any { return new([largePayload]byte) }}
 var packetBuffers = sync.Pool{New: func() any { return new([packetCapacity]byte) }}
 
 // Concurrent UDP writes can own the previous batch while the connection
@@ -292,7 +292,7 @@ func finishBatch(s *Scheduler, c *Connection, batch []OutboundDatagram) (ConnSta
 		if cap(b) == packetCapacity {
 			packetBuffers.Put((*[packetCapacity]byte)(b[:packetCapacity]))
 		} else if cap(b) == largePayload {
-			largePackets.Put((*[largePayload]byte)(b[:largePayload]))
+			packetbuf.Put((*[largePayload]byte)(b[:largePayload]))
 		}
 	}
 	clear(batch)

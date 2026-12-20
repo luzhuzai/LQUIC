@@ -1,27 +1,37 @@
 package wire
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/luzhuzai/LQUIC/internal/packetbuf"
+)
 
 const (
 	streamBlockSize      = 1536
-	largeStreamBlockSize = 4096
+	largeStreamBlockSize = packetbuf.Size
 )
 
 var streamBlocks = sync.Pool{New: func() any { return new([streamBlockSize]byte) }}
-var largeStreamBlocks = sync.Pool{New: func() any { return new([largeStreamBlockSize]byte) }}
 
 func streamStorage(n int) ([]byte, bool) {
 	if n < 512 || n > largeStreamBlockSize {
 		return make([]byte, n), false
 	}
-	return AcquireStreamBlock(n)[:n], true
+	if n <= streamBlockSize {
+		return streamBlocks.Get().(*[streamBlockSize]byte)[:n], true
+	}
+	return packetbuf.Get()[:n], true
 }
 
 // OwnData copies application bytes before Write returns. A block moves
 // from the queue into one recovery record, and back on loss. Probes must
 // detach before making a second record. Abandoned blocks remain GC-safe.
 func (f *StreamFrame) OwnData(b []byte) {
-	f.Data, f.pooled = streamStorage(len(b))
+	if n := len(b); n >= 512 && n <= largeStreamBlockSize {
+		f.Data, f.pooled = CopyStreamBlock(b), true
+		return
+	}
+	f.Data, f.pooled = make([]byte, len(b)), false
 	copy(f.Data, b)
 }
 
@@ -60,15 +70,15 @@ func (f *StreamFrame) Detach() {
 	}
 }
 
-// AcquireStreamBlock returns one uninitialized page for ordered receive
-// data or an outstanding STREAM frame. Both directions draw from the
-// same two size classes but never share a live block. Requests larger
-// than the largest class must be split by the caller.
-func AcquireStreamBlock(n int) []byte {
-	if n <= streamBlockSize {
-		return streamBlocks.Get().(*[streamBlockSize]byte)[:]
+// CopyStreamBlock copies at most one block for ordered receive data or
+// an outstanding STREAM frame. A caller with a larger payload consumes
+// the returned length and submits the remaining bytes separately.
+func CopyStreamBlock(data []byte) []byte {
+	if len(data) <= streamBlockSize {
+		b := streamBlocks.Get().(*[streamBlockSize]byte)
+		return b[:copy(b[:], data)]
 	}
-	return largeStreamBlocks.Get().(*[largeStreamBlockSize]byte)[:]
+	return packetbuf.Copy(data[:min(len(data), largeStreamBlockSize)])
 }
 
 // ReleaseStreamBlock returns an exclusively owned block. Its length may
@@ -78,6 +88,6 @@ func ReleaseStreamBlock(p []byte) {
 	case streamBlockSize:
 		streamBlocks.Put((*[streamBlockSize]byte)(p[:streamBlockSize]))
 	case largeStreamBlockSize:
-		largeStreamBlocks.Put((*[largeStreamBlockSize]byte)(p[:largeStreamBlockSize]))
+		packetbuf.Put((*[largeStreamBlockSize]byte)(p[:largeStreamBlockSize]))
 	}
 }
