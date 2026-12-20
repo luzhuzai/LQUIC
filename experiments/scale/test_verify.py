@@ -26,10 +26,14 @@ def meta(cfg, index=0):
 
 
 def records(side="L", minutes=0, index=0, sweeps=100, mode=v.BOUNDED):
+    cpu, rss = BASE["CPU"], 120000 if side == "L" else 150000
+
     def sample(phase, verified, elapsed):
+        nonlocal cpu
+        cpu += verified * (20000 if side == "L" else 25000)
         r = dict(Phase=phase, Cycle=1, EchoMode=mode, Connections=10000, Verified=verified, Elapsed=elapsed,
                  P50=1000, P99=2000, PerSecond=verified * 1e9 / elapsed,
-                 Usage=dict(BASE, FDs=10009, Sockets=10001),
+                 Usage=dict(BASE, FDs=10009, Sockets=10001, CPU=cpu, PeakRSS=rss),
                  Delta=dict(FDs=0, Sockets=0, Goroutines=0, LiveHeap=0))
         if phase != "measure":
             r["Delta"].update(FDs=10001, Sockets=10001)
@@ -41,7 +45,7 @@ def records(side="L", minutes=0, index=0, sweeps=100, mode=v.BOUNDED):
             sample("setup", 10000, 10**9), sample("warm", 200000, 10 * 10**9),
             *[sample("measure", 10000 * sweeps * j, j * (60 * 10**9 + 1))
               for j in range(1, (minutes or 1) + 1)],
-            dict(Phase="closed", Cycle=1, EchoMode=mode, Usage=BASE.copy(), Elapsed=v.SECOND,
+            dict(Phase="closed", Cycle=1, EchoMode=mode, Usage=dict(BASE, CPU=cpu, PeakRSS=rss), Elapsed=v.SECOND,
                  Delta=dict(FDs=0, Sockets=0, Goroutines=0, LiveHeap=0)),
             dict(Phase="complete", Cycles=1)]
 
@@ -57,7 +61,7 @@ class VerifyTest(unittest.TestCase):
         self.root = Path(temp.name)
         self.env = dict(PROFILE, preflight=meta(v.settings(PROFILE, "L", preflight=True)))
 
-    def evidence(self, sweeps=100):
+    def evidence(self, sweeps=110):
         (self.root / "environment.json").write_text(json.dumps(self.env))
         rows = []
         for index, (i, side) in enumerate(v.schedule(9369, True)):
@@ -72,11 +76,37 @@ class VerifyTest(unittest.TestCase):
 
     def test_recompute_and_enforce_bootstrap(self):
         self.evidence()
-        self.assertEqual(self.check()["req/s"]["lower95"], 1)
-        self.assertEqual(self.check()["echo_mode"], v.BOUNDED)
-        self.evidence(94)
-        with self.assertRaisesRegex(ValueError, "below 0.95"):
-            self.check()
+        summary = self.check()
+        self.assertAlmostEqual(summary["req/s"]["lower95"], 1.1)
+        self.assertEqual(summary["echo_mode"], v.BOUNDED)
+        self.assertEqual(summary["cpu_unit"]["L"], 20e-6)
+        self.assertAlmostEqual(summary["cpu_unit"]["upper95"], .8)
+        self.assertEqual(summary["rss"]["upper95"], .8)
+        self.assertEqual(summary["p99"]["upper95"], 1)
+        for sweeps in (100, 99):
+            self.evidence(sweeps)
+            with self.assertRaisesRegex(ValueError, "throughput lower bound"):
+                self.check()
+
+    def test_load_limits_require_a_strict_win_on_both_metrics(self):
+        good = {"req/s": dict(lower95=1.1), "cpu_unit": dict(upper95=.9), "rss": dict(upper95=.9)}
+        for metric in ("cpu_unit", "rss"):
+            for high in (1, 1.01):
+                with self.subTest(metric=metric, high=high), self.assertRaisesRegex(ValueError, metric):
+                    v.check_target({**good, metric: dict(ratio=.8, upper95=high)})
+
+    def test_reject_invalid_resource_counters(self):
+        for index, field, value in ((3, "CPU", False), (3, "CPU", 0), (3, "PeakRSS", 110000),
+                                    (4, "CPU", 100), (4, "PeakRSS", 1)):
+            with self.subTest(index=index, field=field):
+                data = records()
+                data[index]["Usage"][field] = value
+                with self.assertRaisesRegex(ValueError, "CPU|RSS"):
+                    v.row(lines(data), self.env, 0, "L")
+        data = records()
+        data[3]["Usage"]["CPU"] = data[2]["Usage"]["CPU"]
+        with self.assertRaisesRegex(ValueError, "missing measured CPU"):
+            v.row(lines(data), self.env, 0, "L")
 
     def test_independent_profile_and_receipts(self):
         self.evidence()

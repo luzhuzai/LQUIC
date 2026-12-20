@@ -80,7 +80,6 @@ class MatrixTests(unittest.TestCase):
             self.assertEqual(score["applicable"], label in required)
             self.assertEqual(score["beats_quic_go"], label in required)
             self.assertEqual(score["lower95"], 2 if label in required else .5)
-            self.assertEqual(score["passes_5pct_margin"], label in required)
         legacy = run("audit", False)
         self.assertNotIn("passes_qualification", legacy)
         self.assertFalse(legacy["passes_upload_matrix"])
@@ -130,7 +129,9 @@ class MatrixTests(unittest.TestCase):
 
     def test_verdict_uses_raw_measurements_and_all_scenarios(self):
         report = matrix.audit(self.out, self.revision)
-        self.assertTrue(report["passes_upload_matrix"])
+        self.assertFalse(report["passes_upload_matrix"])  # Equal throughput.
+        self.assertTrue(all(r["lower95"] == 1 and not r["beats_quic_go"]
+                            for r in report["scenarios"].values()))
         self.assertEqual(report["verified_interop_uploads"], 8)
         self.assertEqual(set(report["scenarios"]), {
             f"v{version}-{path}-{cc}" for version in (1, 2)

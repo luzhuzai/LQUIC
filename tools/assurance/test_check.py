@@ -8,22 +8,18 @@ import sys
 import tempfile
 import unittest
 
+if __package__:
+    from . import check
+else:
+    import check
+
 CHECK = Path(__file__).with_name("check.py")
-SHA, PREVIOUS, PARENT = (c * 40 for c in "abc")
+SHA, PREVIOUS = (c * 40 for c in "ab")
 
 
-def sample(sha):
-    return dict(sha=sha, requests=10, completed=9, errors=1, p50_us=50, p99_us=90)
-
-
-def drill():
-    rollback = dict(start=20, end=30, candidate_requests=0, restored=sample(PREVIOUS))
-    return dict(start=10, end=20, previous=PREVIOUS, candidate=sample(SHA), rollback=rollback)
-
-
-def comparison(base):
-    return (f"Comparing {base} with {SHA}\n"
-            "Public Go API: 11 baseline packages, 12 candidate packages, 0 incompatible changes\n")
+def sample(sha, start=10, end=20):
+    return dict(sha=sha, start=start, end=end, requests=10, completed=9, errors=1,
+                p50_us=50, p99_us=90, cpu_us=1500, peak_rss_bytes=8000000)
 
 
 class EvidenceTest(unittest.TestCase):
@@ -31,16 +27,16 @@ class EvidenceTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        auth = dict(owner="test", authorization="test", objectives_met=True)
         self.records = dict(
-            review=dict(reviewer="test", scope="test", independent=True, unresolved=0, retest="passed"),
-            canary=dict(**auth, **drill(), cohort="test", eligible=20, control=sample(PREVIOUS)),
-            production=dict(**auth, start=1, end=30, candidate=sample(SHA), drill=drill()),
-            maintenance=dict(maintainer="test", security_owner="test", support_policy="test"),
-            api=dict(reviewer="test"),
+            review=dict(reviewer="PRIVATE", scope="test", independent=True, unresolved=0, retest="passed"),
+            canary=dict(owner="test", authorization="PRIVATE", objectives_met=True, cohort="test",
+                        application="github.com/goproxy/goproxy", version="v0.27.0", os="linux",
+                        client_host="a", server_host="b", previous=PREVIOUS, start=10, end=20, eligible=20,
+                        candidate=sample(SHA), control=sample(PREVIOUS),
+                        rollback=dict(start=20, end=30, candidate_requests=0, restored=sample(PREVIOUS, 20, 30))),
         )
         for name in self.records:
-            self.write(name, comparison(PARENT) + comparison(PREVIOUS) if name == "api" else name)
+            self.write(name, name)
 
     def write(self, name, report):
         data = report.encode()
@@ -48,9 +44,8 @@ class EvidenceTest(unittest.TestCase):
         self.records[name].update(sha=SHA, report_sha256=hashlib.sha256(data).hexdigest())
         (self.root / (name + ".json")).write_text(json.dumps(self.records[name]))
 
-    def verify(self, valid=False, stable=True, parent=PARENT):
-        args = [sys.executable, "-B", CHECK, self.root, "--sha", SHA, "--milestone"]
-        args += ["v1.0.0", "--api-baseline", PREVIOUS, "--parent", parent] if stable else ["v0.5.0"]
+    def verify_cli(self, valid=False):
+        args = [sys.executable, "-B", CHECK, self.root, "--sha", SHA, "--milestone", "v1.0.0"]
         run = subprocess.run(args, text=True, capture_output=True, timeout=5)
         self.assertEqual(run.returncode, 0 if valid else 1, run)
         self.assertNotIn("PRIVATE", run.stdout + run.stderr)
@@ -60,27 +55,49 @@ class EvidenceTest(unittest.TestCase):
         self.assertIn("records_consistent" if valid else "error", output)
         return output
 
-    def test_milestones(self):
-        self.verify(valid=True)
-        (self.root / "maintenance.json").unlink()
-        self.verify()
-        self.records["review"]["unresolved"] = 2
-        self.write("review", "test")
-        self.assertEqual(self.verify(valid=True, stable=False)["unresolved"], 2)
+    def test_review_and_canary(self):
+        self.assertEqual(check.verify(self.root, SHA), self.records["canary"])
+        self.assertEqual(self.verify_cli(valid=True)["unresolved"], 0)
+        self.records["review"].update(retest="not_required")
+        self.write("review", "no retest needed")
+        self.verify_cli(valid=True)
+        for wrong in ["0" * 40, "foo", PREVIOUS]:
+            with self.assertRaises(check.Invalid):
+                check.verify(self.root, wrong)
+        (self.root / "review.json").unlink()
+        self.verify_cli()
+
+    def test_unresolved_findings_block_release(self):
+        self.records["review"]["unresolved"] = 1
+        self.write("review", "PRIVATE")
+        self.assertIn("unresolved", self.verify_cli()["error"])
+
+    def test_rejects_old_milestone(self):
+        run = subprocess.run([sys.executable, "-B", CHECK, self.root, "--sha", SHA, "--milestone", "v0.5.0"],
+                             text=True, capture_output=True, timeout=5)
+        self.assertNotEqual(run.returncode, 0)
 
     def test_inconsistent_records(self):
         cases = [
             ("review", "sha", PREVIOUS), ("review", "independent", 1),
             ("review", "retest", "pending"), ("review", "unresolved", -1),
+            ("review", "unresolved", False), ("review", "scope", ""),
             ("canary", "authorization", " "), ("canary", "objectives_met", False),
             ("canary", "cohort", None), ("canary", "eligible", 19),
+            ("canary", "version", "latest"), ("canary", "application", "demo"),
+            ("canary", "os", "darwin"), ("canary", "client_host", " B "),
+            ("canary", "server_host", None), ("canary", "previous", SHA),
+            ("canary", "sha", PREVIOUS), ("canary", "candidate.sha", PREVIOUS),
             ("canary", "control.sha", SHA), ("canary", "candidate.requests", 0),
-            ("canary", "control.errors", 11), ("canary", "candidate.p50_us", 91),
-            ("canary", "rollback.start", 19), ("canary", "rollback.restored.sha", SHA),
-            ("canary", "rollback.candidate_requests", 1), ("production", "end", 1),
-            ("production", "candidate.completed", True), ("production", "drill.previous", SHA),
-            ("production", "drill.rollback.restored.requests", 0),
-            ("maintenance", "security_owner", ""), ("api", "reviewer", ""),
+            ("canary", "control.errors", 0), ("canary", "candidate.errors", 10),
+            ("canary", "control.completed", True), ("canary", "candidate.p50_us", 91),
+            ("canary", "candidate.cpu_us", False), ("canary", "control.peak_rss_bytes", 0),
+            ("canary", "candidate.start", 11), ("canary", "control.end", 20.0),
+            ("canary", "candidate.p50_us", 0),
+            ("canary", "rollback.start", 19), ("canary", "rollback.end", 2**63),
+            ("canary", "rollback.candidate_requests", 1), ("canary", "rollback.restored.sha", SHA),
+            ("canary", "rollback.restored.requests", 0), ("canary", "rollback.restored.end", 29),
+            ("canary", "rollback.restored.cpu_us", 0), ("canary", "rollback.restored.errors", 10),
         ]
         for name, path, value in cases:
             with self.subTest(name=name, path=path):
@@ -92,18 +109,16 @@ class EvidenceTest(unittest.TestCase):
                     node = node[parent]
                 node[key] = value
                 file.write_text(json.dumps(obj))
-                self.verify()
+                with self.assertRaises(check.Invalid):
+                    check.verify(self.root, SHA)
                 file.write_text(original)
 
-    def test_api_output(self):
-        for bad in [comparison(PARENT), comparison(PREVIOUS).replace(SHA, PARENT),
-                    comparison(PREVIOUS).replace("12 candidate", "10 candidate"),
-                    comparison(PREVIOUS).replace("0 incompatible", "1 incompatible"), "PRIVATE"]:
-            self.write("api", comparison(PARENT) + bad)
-            self.verify()
-        self.write("api", comparison(PREVIOUS))
-        self.verify()
-        self.verify(valid=True, parent=PREVIOUS)
+    def test_absent_monitoring_or_report(self):
+        self.write("canary", "  ")
+        self.verify_cli()
+        del self.records["canary"]["control"]["peak_rss_bytes"]
+        self.write("canary", "PRIVATE")
+        self.verify_cli()
 
     def test_untrusted_input(self):
         review = self.root / "review.json"
@@ -111,19 +126,19 @@ class EvidenceTest(unittest.TestCase):
         for content in ['{"PRIVATE":true,' + original[1:], '{"sha":"PRIVATE",' + original[1:],
                         '["PRIVATE"', "x" * 65537, "[" * 2000]:
             review.write_text(content)
-            self.verify()
+            self.verify_cli()
         review.write_text(original)
         report = self.root / "review.report"
         report.write_text("PRIVATE")
-        self.verify()
+        self.verify_cli()
         report.unlink()
         other = self.root / "PRIVATE"
         other.write_text("review")
         report.symlink_to(other)
-        self.verify()
+        self.verify_cli()
         report.unlink()
         os.mkfifo(report)
-        self.verify()
+        self.verify_cli()
 
 
 if __name__ == "__main__":

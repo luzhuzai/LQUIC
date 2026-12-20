@@ -51,4 +51,4 @@ class DispatchTest(unittest.TestCase):
                                        **{"round": i, "req/s": 540001 / 60}))
                     (root / f"{i}-rpc-{side}.csv").write_text("upper_us,count\n100,540001\n")
             (root / "trials.jsonl").write_text("\n".join(map(json.dumps, trials)))
-            self.assertEqual(audit(root), ({"timerfd diagnostic"}, set()))
+            self.assertEqual(audit(root), ({"timerfd diagnostic", "separate client and server processes required"}, set()))

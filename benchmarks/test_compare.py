@@ -1,5 +1,11 @@
+import contextlib
+import io
+import json
+import tempfile
 import unittest
+from pathlib import Path
 
+from check import audit
 from compare import intervals, number, timing_interrupted
 from curve import capacities, stable
 
@@ -45,3 +51,88 @@ class Comparison(unittest.TestCase):
         trial = row("L", 20000)
         for change in ({"completed": 10}, {"exit": 1}, {"elapsed": "59s"}, {"req/s": 19000}):
             self.assertFalse(stable({**trial, **change}, 20000))
+
+
+class ReleaseAudit(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+
+    def measure(self, rate=9000, split=True, change=None):
+        args = dict(cases=["rpc"], rounds=10, rate=rate, warm_seconds=10, seconds=60,
+                    split=split, histograms=True, samples=False, counters=False, seed=9369)
+        (self.root / "environment.json").write_text(json.dumps({"args": args}))
+        with (self.root / "trials.jsonl").open("w") as out:
+            for i in range(10):
+                for side in "LQ":
+                    value = 90 if side == "L" else 100
+                    trial = row(side, rate or (1100 if side == "L" else 1000))
+                    # For saturation the initial n is unrelated to the measured count.
+                    # Equal CPU seconds should win when more requests are completed.
+                    if not rate:
+                        trial["n"] = 10000
+                    cpu = value / 10 if rate else 10
+                    trial.update(round=i, p50=value, p99=2 * value, cpu_s=cpu,
+                                 client_cpu_s=cpu, server_cpu_s=cpu, cpu_unit=2 * cpu / trial["completed"],
+                                 client_rss=value, server_rss=value, rss=2 * value)
+                    if change and side == "L":
+                        change(trial)
+                    print(json.dumps(trial), file=out)
+                    (self.root / f"{i}-rpc-{side}.csv").write_text(
+                        f"upper_us,count\n{trial['p50']},{trial['completed']-10000}\n{trial.get('p99', 200)},10000\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            return audit(self.root)
+
+    def test_strict_improvement(self):
+        for rate in (0, 9000):
+            self.assertEqual(self.measure(rate), (set(), set()))
+        self.assertEqual(self.measure(split=False), ({"separate client and server processes required"}, set()))
+
+    def test_equal_throughput_fails(self):
+        def tie(r):
+            r.update(completed=60001, cpu_unit=20 / 60001, **{"req/s": 1000})
+        _, failed = self.measure(rate=0, change=tie)
+        self.assertIn("rpc req/s lower bound 1.000000 <= 1", failed)
+
+    def test_latency_requires_strict_upper_bound_even_if_median_wins(self):
+        def unstable(r):
+            if r["round"] < 4:
+                r.update(p50=100, p99=200)
+        _, failed = self.measure(change=unstable)
+        self.assertEqual(failed, {"rpc p50 upper bound 1.000000 >= 1", "rpc p99 upper bound 1.000000 >= 1"})
+
+    def test_endpoint_regression_cannot_hide_behind_better_total(self):
+        for endpoint in ("client", "server"):
+            def tie(r):
+                r.update({endpoint + "_cpu_s": 10, endpoint + "_rss": 100})
+                r.update(cpu_s=r["client_cpu_s"], cpu_unit=19 / r["completed"], rss=190)
+            _, failed = self.measure(change=tie)
+            self.assertEqual(failed, {f"rpc {endpoint}_{metric} upper bound 1.000000 >= 1"
+                                      for metric in ("rss", "cpu_unit")})
+
+    def test_total_is_also_a_gate(self):
+        def tie(r):
+            r.update(cpu_s=10, client_cpu_s=10, server_cpu_s=10, cpu_unit=20 / r["completed"],
+                     client_rss=100, server_rss=100, rss=200)
+        _, failed = self.measure(change=tie)
+        self.assertIn("rpc cpu_unit upper bound 1.000000 >= 1", failed)
+        self.assertIn("rpc rss upper bound 1.000000 >= 1", failed)
+
+    def test_missing_or_inconsistent_load_is_invalid(self):
+        for change in (lambda r: r.pop("server_cpu_s"), lambda r: r.pop("client_rss"),
+                       lambda r: r.update(client_cpu_s="nan"), lambda r: r.update(server_rss=-1),
+                       lambda r: r.update(cpu_s=4), lambda r: r.update(cpu_unit=.01),
+                       lambda r: r.update(rss=123), lambda r: r.update(output="cpu_s=8")):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "invalid endpoint"):
+                self.measure(change=change)
+
+    def test_missing_percentile_is_invalid(self):
+        with self.assertRaisesRegex(ValueError, "missing paired metrics"):
+            self.measure(change=lambda r: r.pop("p99"))
+
+    def test_nonfinite_timing_is_invalid(self):
+        with self.assertRaisesRegex(ValueError, "elapsed"):
+            self.measure(change=lambda r: r.update(elapsed="nan"))
+        with self.assertRaisesRegex(ValueError, "dispatch"):
+            self.measure(change=lambda r: r.update(lag_change_ns="nan"))

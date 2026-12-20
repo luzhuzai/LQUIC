@@ -37,10 +37,10 @@ python3 benchmarks/compare.py /tmp/lquic-cross --split --procs 4 --fixed-client 
 ## 持续测量
 
 ```sh
-python3 benchmarks/compare.py /tmp/lquic-capacity --cases rpc --warm-seconds 10 --seconds 60 --histograms
-python3 benchmarks/compare.py /tmp/lquic-rate --cases rpc --rate 19200 --warm-seconds 10 --seconds 60 --histograms
-python3 benchmarks/compare.py /tmp/lquic-bulk --cases up down duplex --warm-seconds 10 --seconds 60
-python3 benchmarks/compare.py /tmp/lquic-mixed --cases smallraw --rate 5000 --background-mbps 1000 --download --warm-seconds 10 --seconds 60 --histograms
+python3 benchmarks/compare.py /tmp/lquic-capacity --split --cases rpc --warm-seconds 10 --seconds 60 --histograms
+python3 benchmarks/compare.py /tmp/lquic-rate --split --cases rpc --rate 19200 --warm-seconds 10 --seconds 60 --histograms
+python3 benchmarks/compare.py /tmp/lquic-bulk --split --cases up down duplex --warm-seconds 10 --seconds 60
+python3 benchmarks/compare.py /tmp/lquic-mixed --split --cases smallraw --rate 5000 --background-mbps 1000 --download --warm-seconds 10 --seconds 60 --histograms
 python3 benchmarks/check.py /tmp/lquic-capacity /tmp/lquic-rate /tmp/lquic-bulk
 ```
 
@@ -55,7 +55,7 @@ python3 benchmarks/check.py /tmp/lquic-capacity /tmp/lquic-rate /tmp/lquic-bulk
 - `environment.json` 记录版本、模块、源码散列、机器、参数与随机种子。`trials.jsonl` 保存顺序、子进程输出、状态、CPU 和 RSS。每次运行前后在计时区间外记录系统 1、5、15 分钟平均负载，macOS 下另存电源与电量。新轮次记录开始时间、墙钟与单调时钟经过的纳秒数。二者相差超过 1 秒时保留原始数据并拒绝汇总。存在 interrupted.json 标记的历史中断目录也会被排除。每个场景独立计算逐轮 L/Q 比值，按配对轮次重采样 10,000 次。摘要延迟统一显示微秒。
 - CPU 为计量区间内整个进程用户态与内核态消耗，包括压测器。请求按每次成功请求、大流按每 GiB 归一化。RSS 为整个子进程峰值字节数，包括证书、载荷、样本容器和统计工作。默认按工人使用固定大小的直方图，不随完成数保留请求对象。仅在启用 --samples 时保存每个时间戳。
 - `--histograms` 输出按完成延迟上界计数的 CSV，单位微秒。`--samples` 每个请求保存四个小端 int64，分别为计划、开始、收到响应头、结束，相对该轮起点的单调纳秒，纯流第三项为 0。样本按工人分组，重建到达序列时按计划时间排序。长测前估算磁盘用量，每百万请求每端约 32 MB。
-- `check.py` 只检查传入目录。闭环检查吞吐下界，固定到达率检查 P50 和 P99 上界。输出 CPU 和 RSS 比值。排队回归斜率与首末四分位平均排队差均指向超过 1 ms 的增长时要求复核，这只是预警。单个目录无法证明完整容量曲线、多机资源隔离、背景大流下的 RPC 延迟或长稳验收。
+- `check.py` 只检查传入目录。v1.0.0 使用分进程配对测试。每个场景的 LQUIC/quic-go 比值使用 95% 置信区间，闭环吞吐下界必须大于 1，固定到达率的 P50 和 P99 上界必须小于 1。客户端、服务端及其合计的单位 CPU 时间和峰值 RSS 比值上界也必须逐项小于 1。持平、缺失或汇总不一致都不能过线。完整的[发布验收](../docs/release-validation.md)还会检查双机等量业务的整机 CPU 忙碌率。排队回归斜率与首末四分位平均排队差均指向超过 1 ms 的增长时要求复核，这只是预警。单个目录无法证明完整容量曲线、多机资源隔离、背景大流下的 RPC 延迟或长稳验收。
 - `--counters` 启用 LQUIC HTTP/3 客户端的等待和队列统计。单独运行 `(cd benchmarks && PROFILE=/tmp/lq-profile LOCKS=1 N=100000 go run . L)` 输出 CPU、分配、互斥和阻塞剖析。剖析轮次与主结果分开。
 - `(cd benchmarks && go run . LQ QL)` 测 v1 交叉互通。无参数运行同时检查 v1 和 v2，以及有无尾部字段。任一组合握手或首次交换失败时退出状态非零。用 `(cd benchmarks && go test -count=1 -v -run TestCrossHTTP3 .)` 单独回归双向互通。禁止回退 v1 后按 v2 汇总。
 

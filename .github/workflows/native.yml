@@ -132,7 +132,15 @@ jobs:
       - run: go mod verify
       - run: go test -mod=readonly -count=1 -v ./...
       - run: go vet -mod=readonly ./...
-      - run: python3 -B -m unittest test_compare test_dispatch test_matrix_audit
+      - run: python3 -B -m unittest discover
+      - run: python3 -B -m unittest discover -s ../tools/assurance
+      - name: Test private canary tooling with local fixtures
+        working-directory: experiments/canary
+        run: |
+          go mod verify
+          go test -mod=readonly -race -count=1 ./...
+          go vet -mod=readonly ./...
+          python3 -B -m unittest discover
 
   consumer:
     runs-on: ubuntu-latest

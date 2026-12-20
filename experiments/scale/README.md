@@ -65,9 +65,18 @@ python3 -B paired.py /tmp/scale-formal --binary /tmp/scale --formal --connection
 python3 -B verify.py paired /tmp/scale-formal --revision "$(git rev-parse HEAD)" --workers 16 --packet-workers 4
 ```
 
-Only `--formal` runs ten randomized pairs with 10 seconds of warm-up and 60 seconds of closed-loop measurement per implementation, without inter-sweep pauses. It requires a clean Linux build of the current commit. The script retains the raw JSON lines, compares LQUIC to quic-go v0.66.0 and requires a **95% paired bootstrap lower bound of at least 0.95 for the throughput ratio**. Summary latency units are microseconds. These latencies describe saturated throughput, not an equal offered request rate. This experiment alone cannot establish release eligibility.
+Only `--formal` runs ten randomized pairs with 10 seconds of warm-up and 60 seconds of closed-loop measurement per implementation, without inter-sweep pauses. It requires a clean Linux build of the current commit. The script compares LQUIC to quic-go v0.66.0 using 95% paired bootstrap intervals for the median LQUIC/quic-go ratio. A tie on any required bound fails the v1.0.0 comparison.
 
-The runner passes `--packet-workers` only to LQUIC. It preserves each process's stdout, stderr and exit status, including the first failure. The offline check above requires 10,000 connections, ten pairs in the seeded order (default 9369), matching runtime and build details, and the original heap and recovery limits for **both** libraries. It checks every LQUIC queue-drop counter and recalculates resource deltas, throughput and the bootstrap summary from the original JSON lines. A failed cleanup invalidates the comparison even if the throughput target was met.
+| Summary metric | Measurement | Required bound |
+| --- | --- | --- |
+| `req/s` | Verified echoes per second | Lower bound > 1 |
+| `cpu_unit` | CPU seconds per verified echo | Upper bound < 1 |
+| `rss` | Peak process RSS in bytes through the final measurement sample | Upper bound < 1 |
+| `p50`, `p99` | Closed-loop echo latency in microseconds at saturation | Report separately |
+
+CPU covers both endpoints and the load generator. The verifier subtracts cumulative CPU at the end of warm-up from the final measurement counter, converts nanoseconds to seconds and divides by the verified echo count. Peak RSS includes setup and warm-up. The verifier rejects decreasing counters and measurements with no CPU progress. Use the original verifier for historical artifacts that predate the CPU receipts. The [fixed-rate benchmarks](../../benchmarks/README.md) compare latency at equal request rates.
+
+The runner passes `--packet-workers` only to LQUIC. It preserves each process's stdout, stderr and exit status, including the first failure. The offline check above requires 10,000 connections, ten pairs in the seeded order (default 9369), matching runtime and build details, and the original heap and recovery limits for **both** libraries. It checks every LQUIC queue-drop counter and recalculates resource deltas, throughput and the bootstrap summary from the original JSON lines. A failed cleanup invalidates the comparison even if all three performance targets were met.
 
 Formal paired and endurance checks require `bounded-v1`. To reproduce the previous server model, run `/tmp/scale -echo-mode per-connection-v1` or add `--echo-mode per-connection-v1` to the diagnostic command below and choose a new output directory. The diagnostic verifier reads the recorded mode.
 

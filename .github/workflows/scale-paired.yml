@@ -1,6 +1,7 @@
 name: Paired 10000-connection throughput
 
 on:
+  workflow_call:
   workflow_dispatch:
     inputs:
       diagnose_retained:

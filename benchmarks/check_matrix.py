@@ -11,7 +11,7 @@ import subprocess
 import tarfile
 from pathlib import Path
 
-from check import audit
+from check import audit, validate_load
 from compare import CASES, number
 
 SCENARIOS = {("rpc", 0), ("h3", 0), ("raw", 0), ("rpc", 9000), ("h3", 480)}
@@ -48,6 +48,9 @@ def validate_trials(root, case, args):
             raise ValueError("unexpected workload, trial order or peer")
         if int(row["body"]) != size or int(row["c"]) != workers or int(row.get("rate", 0)) != rate:
             raise ValueError("wrong payload, worker count or rate")
+        if not row.get("output"):
+            raise ValueError("missing captured endpoint output")
+        validate_load(row)
         count = int(row["completed"])
         # HTTP/3 prints the initial count before the timed loop starts.
         # Only a scheduled trial has a fixed request count.

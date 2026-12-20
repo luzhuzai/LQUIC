@@ -30,6 +30,9 @@ class Matrix(unittest.TestCase):
                         row = dict(case=case, round=i, side=side, client=side, server=side, c=16, n=n if rate else 10000, completed=n,
                                    body=1024 if case == "rpc" else 65536, rate=rate, elapsed="1m0s",
                                    p50="100µs", p99="1ms", timing_interrupted=False, **{"req/s": round(n/60, 2)})
+                        row.update(cpu_s="30", client_cpu_s="30", server_cpu_s="30", cpu_unit=60/n,
+                                   client_rss="2000000", server_rss="3000000", rss=5000000,
+                                   output=f"cpu_s=30 server_cpu_s=30 client_rss=2000000 server_rss=3000000 completed={n}")
                         print(json.dumps(row), file=f)
                         (root / f"{i}-{case}-{side}.csv").write_text(f"upper_us,count\n100,{n-10000}\n1000,10000\n")
 
@@ -58,7 +61,8 @@ class Matrix(unittest.TestCase):
         path = root / "trials.jsonl"
         lines = path.read_text().splitlines()
         first = json.loads(lines[0])
-        for change in (dict(client="LQ"), dict(p99="1.1ms"), dict(c=8), {"req/s": 1}):
+        for change in (dict(client="LQ"), dict(p99="1.1ms"), dict(c=8), {"req/s": 1},
+                       dict(output=""), dict(client_rss="1000000", rss=4000000), dict(cpu_unit=0)):
             path.write_text("\n".join([json.dumps({**first, **change}), *lines[1:]]))
             with self.assertRaises(ValueError):
                 validate_matrix(self.roots, self.sha)

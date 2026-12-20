@@ -1,54 +1,59 @@
 # Release validation
 
-A candidate is identified by its full Git commit. A branch under `codex/` is a development snapshot. Only published [GitHub releases](https://github.com/luzhuzai/LQUIC/releases) identify completed milestones.
+**v1.0.0 is the next milestone after v0.4.0.** The planned v0.5.0 work is included in v1.0.0. A monitored simulation of an open-source application on two Linux machines satisfies the workload requirement. Public deployment, customer traffic and a separate production observation period are outside this milestone. Use the full Git commit to identify a candidate. Only [published releases](https://github.com/luzhuzai/LQUIC/releases) mark completed milestones.
 
-See [controller selection](controller-selection.md) for measured examples of how receive credit, delay and random loss affect bulk uploads.
+## v1.0.0 acceptance
 
-## Reproduce a candidate
-
-1. Use a clean checkout. Record the SHA, Go version, runner type, CPU budget, network topology, configured limits and peer versions. Keep credentials and raw application traffic out of the repository.
-2. Run the [native workflow](../.github/workflows/native.yml), including installation from an unrelated Go module, the browser exchange, QUIC interop, race detector, fuzz smoke tests, static analysis and dependency checks. Investigate every failure. Retain the original reports when repeating a run.
-3. Run the [comparison workflow](../.github/workflows/performance.yml) on the same revision. It compares LQUIC with quic-go v0.66.0. Each cell uses separate client and server processes, two Go processors per process, 16 concurrent workers, ten randomized pairs, 10 seconds of warm-up and 60 seconds of measurement per implementation per pair.
-4. Review [the evidence checker](../benchmarks/check.py) and raw artifacts for missing trials, interrupted clocks, starvation, achieved rates and incomplete histograms. A missing or invalid sample blocks the performance decision. A median alone cannot pass the gate.
-
-| Workload | Metric | Required 95% paired bootstrap interval for LQUIC / quic-go |
-| --- | --- | --- |
-| HTTP/3 1 KiB and 64 KiB echoes, native QUIC 64 KiB echoes | Saturated requests per second | Lower bound at least 0.95 in each case |
-| HTTP/3 1 KiB at 9,000 requests/s and 64 KiB at 480 requests/s | Scheduled start to completion, p50 and p99 | Upper bound at most 1.05 for both percentiles in both cases |
-
-Report CPU per operation and resident memory separately. At a fixed rate, a delayed dispatch contributes to latency. The diagnostic `start_p99` and `internal_p99` measure different distributions. Do not add their percentiles or remove scheduling time. Keep OS and hardware results separate.
-
-## Recheck an archived run
-
-Use the [evidence workflow](../.github/workflows/evidence.yml) with the ID of a completed comparison. Changes to the audit workflow or matrix checker on the development branch recheck the latest candidate push. The workflow requires the five artifact digests to match GitHub's records for a single attempt. For an offline check, unpack all five artifacts into separate subdirectories of one directory. Run `python3 -B benchmarks/check_matrix.py DIRECTORY --sha COMMIT --check-source` with the full tested SHA available in the clone. This recomputes the benchmark source digest from the Git archive without running the archived code. The check matches the five workloads, build metadata, peer order and payload sizes, recomputes request rates and both latency percentiles, and applies the interval checks to every scenario. Verify artifact provenance and digests separately. A passing archive covers only the performance requirements for that revision.
-
-## Additional evidence by milestone
-
-Each milestone builds on the previous one. The following checks require additional evidence beyond successful loopback comparisons.
-
-| Milestone | Evidence to retain |
+| Requirement | Evidence for the exact candidate |
 | --- | --- |
-| v0.3.0 | [Linux network experiments](../experiments/network/README.md) on two independently provisioned hosts, both QUIC versions, bidirectional interop, direct and impaired paths, congestion control settings, byte counts and verified stream receipts. Retain all 24 paired comparisons and both reports. The [controller qualification](../experiments/network/README.md#controller-qualification) requires a lower 95% bound above 1.00 against quic-go on all 14 assigned comparisons. A single-kernel namespace run exercises the tooling only. |
-| v0.4.0 | [Scale and endurance](../experiments/scale/README.md) with 10,000 distinct established connections, verified traffic on every connection, worker configuration, throughput, loss, heap and socket recovery. Keep the same bounded echo worker mode on both sides and verify reclamation within 15 seconds. Retain the full four-hour time series on the verification branch. Two one-minute sweeps do not establish long-term stability. |
-| v0.5.0 | A report from an independent reviewer identifying the reviewed commit, scope, unresolved findings and retest status, plus an authorized canary report with rollback results. |
-| v1.0.0 | A reviewed public API baseline, documented support and maintenance ownership, repeatable upgrade and rollback results, and evidence from sustained production use. Publish an API stability commitment only after these are in place. |
+| Two-host canary | Use two distinct Linux hosts and a pinned open-source application. Compare the candidate to the published v0.4.0 build in one observation window. Retain the application version, workload, source license, machine IDs and verified results. |
+| Monitoring | Measure both cohorts. Record request counts, completions, failures, P50, P99, CPU time and peak resident memory. Retain the underlying time series and predeclared service objectives. |
+| Rollback | Stop new candidate assignments, drain in-flight operations, restore the previous build and observe a new window with zero candidate requests and successful work on v0.4.0. |
+| Independent security review | Record the reviewer, scope, reviewed commit, findings and retest result. Close every finding. Review the original report independently of automated checks. |
+| Performance and machine load | Beat quic-go v0.66.0 on every required interval below. Retain the five paired comparisons, scale comparison and a separate two-host comparison of the same application. |
 
-## Check private evidence
+### Run the canary
 
-Use the [offline evidence verifier](../tools/assurance/README.md) to reconcile private review, rollout, rollback and production records with the expected candidate. Keep the source reports outside the repository. Review the unresolved findings and the actual service measurements before authorizing a release. The command checks consistency only.
+An example workload is [goproxy](https://github.com/goproxy/goproxy/tree/v0.27.0) with a read-only cache of pinned public modules. Keep the service on the authorized private network. On host A, send complete download jobs through an HTTP/3 client. A local adapter can accept requests from the Go command and forward them over HTTP/3. Verify the negotiated protocol and downloaded bytes. On host B, use separate UDP listeners with equal CPU and memory limits and identical application data. The candidate must terminate QUIC itself.
 
-## Review a canary
+1. Establish a baseline. Record the service owner, thresholds, traffic schedule, authorized scope and rollback authority. Keep unrelated processes off the test hosts.
+2. Route whole jobs or sessions deterministically before connecting. Exercise a small cohort and an increased share before restoring the baseline. Count errors, failed handshakes, retries and fallbacks in the original cohort. Keep both groups active during the measured comparison.
+3. Collect application and process metrics plus handshake failures, connection churn, socket counts, queue saturation and recovery. Use the [metrics handler](../metrics/README.md) on a private listener. Check worker queue drops on multi-worker servers.
+4. Stop on corrupt data, a security concern or a breach of the approved limits. Perform a rollback even on a successful run. Keep the rollback measurements separate from the canary window.
 
-Use the service owner's approved traffic cohort, service objectives and rollback boundaries. Record the baseline revision, deployment window, eligible requests, comparison group and who can halt the rollout. Validate that rollback restores traffic to the previous build before increasing exposure.
+### Compare performance and machine load
 
-- Compare handshake failures by stage, HTTP status and application errors, end-to-end latency, request completion, retries and connection churn against the control group.
-- Sample CPU, RSS, open sockets, queue saturation and recovery over the same time window. Register the optional [metrics handler](../metrics/README.md) on a protected diagnostics mux. Use `metrics.NewHandlerWithNativeServers` to monitor `lquic_native_worker_queue_drops_total` across a fixed set of multi-worker servers. Compare changes over the same observation window.
-- Stop on data corruption, a security concern or a breach of the agreed rollback boundaries. Keep independent review details and private traffic evidence in access-controlled storage. Include only non-sensitive references in release notes.
+Use the median of per-pair LQUIC/quic-go ratios. Randomize order within each of ten pairs. Use 10,000 paired bootstrap resamples and a two-sided 95% interval. **Ties and intervals touching or crossing 1 fail.** Never average away a failing workload or endpoint. A lower bound above 1 is required for throughput. For elapsed time, CPU and memory, the upper bound must be below 1.
 
-## Maintain the API
+| Comparison | Workload | Required intervals |
+| --- | --- | --- |
+| Saturated capacity | 1 KiB and 64 KiB HTTP/3 echoes, 64 KiB native QUIC echo | Each requests/s lower bound > 1 |
+| Scheduled latency | 1 KiB HTTP/3 at 9,000 requests/s and 64 KiB at 480 requests/s | Each P50 and P99 upper bound < 1, from scheduled start through verified completion |
+| Resources in **all five** workloads | Separate client and server processes | CPU seconds per verified request and peak RSS upper bounds < 1 for the client, server and their sums |
+| [10,000 connections](../experiments/scale/README.md) | Identical bounded echo workers, one process per implementation | Throughput lower bound > 1, CPU per verified echo and peak RSS upper bounds < 1 |
+| [Two-host application](../tools/assurance/README.md#application-comparison) | Replay the same fixed schedule on the canary hosts, outside the canary and rollback windows | Job P50 and P99, and each host's CPU busy fraction, process CPU per job and peak RSS upper bounds < 1 |
 
-Run the [compatibility check](../.github/workflows/api.yml) against both the latest supported baseline and the change's parent. From a clone containing both revisions, run `GOWORK=off go -C tools/apicheck run -mod=readonly . BASE HEAD` with the baseline tag or commit in place of `BASE`. The tool includes public methods on aliases to internal types. It covers the current Go platform and build tags. Exercise protocol behavior and downstream source builds separately.
+The five workloads use 16 workers, two Go processors per process, 10 seconds of warm-up and 60 seconds of measurement per implementation per pair. Capacity runs can finish different amounts of work, so compare CPU per successful request. Peak RSS includes startup and warm-up. The sum of two process peaks is a conservative aggregate, even when the peaks occur at different times. The two-host application comparison also measures whole-machine load at equal work. Record unrelated activity and repeat contaminated runs in full. Archive failed attempts.
 
-From a checkout with release tags, run `bash tools/apicheck/upgrade.sh v0.2.0 HEAD` with the previous supported tag and a pushed candidate. This uses a separate module and an unchanged consumer for the upgrade and rollback. It exercises verified QUIC v2 streams, DATAGRAM and HTTP/3 echoes at 1 KiB and 64 KiB. These source-level checks do not exercise a production traffic switch.
+### Verify one revision
 
-Before each release, triage open defects and security reports using [SECURITY.md](../SECURITY.md), check supported Go versions and dependency updates, and document changes in defaults, API removals, operational limits and migration steps. After release, reconcile the release branch, tag and published release with the tested commit. Retain the verified previous build for rollback. Never move an existing release tag to a new implementation.
+1. From a clean checkout, run the [native suite](../.github/workflows/native.yml) including installation, browser exchange, interop, race tests, fuzz smoke tests, static analysis and dependency checks. Keep API compatibility tests as ongoing engineering checks.
+2. Run the [performance workflow](../.github/workflows/performance.yml) on `codex/verify-v1.0.0`. It runs all five comparisons and the formal 10,000-connection comparison. Review errors, incomplete work, queue growth, clock discontinuities and raw measurements. Preserve all five `paired-{case}-{rate}-{attempt}` artifacts from one attempt separately from the scale artifact.
+3. The [archive workflow](../.github/workflows/evidence.yml) verifies the five artifacts' digests and checks the source, peer order, completion counts, histograms, throughput and intervals. Recheck the separate scale artifact with its [offline verifier](../experiments/scale/README.md). For historical release decisions use the tools at the original tag.
+4. Keep private evidence outside Git, Actions and public logs. Assemble the [review, canary and business records](../tools/assurance/README.md). Run the following from the candidate checkout with the v0.4.0 tag available. The matrix directory contains the five extracted comparison artifacts. Point the scale directory at the formal artifact containing the 20 raw scale trials. The command checks both archives and the three private reports.
+
+```sh
+sha=$(git rev-parse HEAD)
+python3 -B benchmarks/check_release.py --private "$PRIVATE_DIR" --matrix "$MATRIX_DIR" --scale "$SCALE_DIR" --sha "$sha"
+```
+
+5. Check the original reports, reviewer independence, recorded thresholds and CI provenance before accepting the candidate. Automated validation establishes record consistency only. After acceptance the maintainer sets repository variable `LQUIC_V1_ACCEPTED_SHA` to that exact commit. The [publisher](../.github/workflows/publish.yml) requires this match and successful native and performance workflows on the same commit. Keep `release/v1.0.0`, the tag, release notes and tested commit aligned. Re-evaluate any changed candidate. Never move an existing release tag.
+
+## Earlier milestones
+
+- **v0.3.0** covered [Linux network experiments](../experiments/network/README.md), QUIC v1 and v2, bidirectional interop, direct and impaired paths, verified streams and congestion control. Retain all 24 paired comparisons. The [controller qualification](../experiments/network/README.md#controller-qualification) selects 14 comparisons according to their intended paths. Each requires a lower bound above 1. See [controller selection](controller-selection.md).
+- **v0.4.0** covered 10,000 connections, packet workers, memory reclamation within 15 seconds and a continuous four-hour run. Keep the original time series and recovery checks. Short rehearsals cannot establish this duration.
+
+## Ongoing maintenance
+
+Use the [compatibility workflow](../.github/workflows/api.yml) and `bash tools/apicheck/upgrade.sh v0.4.0 HEAD` on a pushed revision to exercise downstream builds, upgrades and rollbacks. These checks complement the application drill. Follow [SECURITY.md](../SECURITY.md) for reports and include operational limits and migration notes with each release.

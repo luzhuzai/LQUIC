@@ -120,7 +120,7 @@ def run(a, revision, *, interop=False, endpoints=None):
 def summarize(rows, seed):
     _, _, left, right, ratio, lo, hi = next(intervals(rows, seed))
     result = dict(L_mbps=left, Q_mbps=right, ratio=ratio, lower95=lo, upper95=hi,
-                  passes_5pct_margin=lo >= .95, lower_bound_at_least_parity=lo >= 1)
+                  beats_quic_go=lo > 1, lower_bound_at_least_parity=lo >= 1)
     if rows[0]["cc"] == "auto":
         result.update(auto_summary(rows))
     return result
@@ -139,10 +139,8 @@ def main():
     summary = summarize(rows, a.seed)
     (a.out / "summary.json").write_text(json.dumps(summary, indent=2))
     print(summary)
-    if not summary["passes_5pct_margin"]:
-        raise SystemExit("paired throughput lower bound below 0.95")
-    if not summary["lower_bound_at_least_parity"]:
-        print("The 5% margin is met. Parity is unproven.")
+    if not summary["beats_quic_go"]:
+        raise SystemExit("paired throughput lower bound at or below 1.0")
 
 
 if __name__ == "__main__":

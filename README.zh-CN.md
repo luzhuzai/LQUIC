@@ -333,7 +333,7 @@ Go 标准库 `crypto/tls.QUICConn` 负责 TLS 1.3 握手和密钥事件。LQUIC 
 
 ## 开发
 
-此分支包含尚未发布的功能。前面的安装示例使用当前检出且已推送到 GitHub 的提交。[发布验收说明](docs/release-validation.md)列出了性能标准和各阶段所需的外部证据。
+**v0.4.0 之后直接进入 v1.0.0。** 验收覆盖开源业务系统的 Linux 双机灰度、监控、回滚、独立安全审查，以及与 quic-go 的性能和机器负载对照。允许内网模拟业务。吞吐量必须更高，同载延迟、单位 CPU 消耗、峰值常驻内存和整机 CPU 忙碌率必须更低。[发布验收](docs/release-validation.md)逐项检查配对比值的 95% 置信区间，持平也不通过。
 
 - 设置 `server.Config.PacketWorkers` 可在同一个 UDP 端口上启用多个调度器。零和一均使用默认单工作协程。多工作协程模式下，用 `srv.WorkerQueueDrops()` 观察队列溢出。详见[规模测试](experiments/scale/README.md)。
 - 参阅[拥塞控制选型与实测结果](docs/controller-selection.zh-CN.md)和 [Linux 测试配置](experiments/network/PROFILES.md)。发送端用 `QUICConfig.CongestionControl` 选择算法。默认 `newreno` 每次拥塞事件将窗口减半，`reno` 保留 70%，两者都保留最小窗口。

@@ -2,17 +2,44 @@
 import argparse
 import csv
 import json
+import math
 import sys
 from pathlib import Path
 
-from compare import intervals, number
+from compare import CASES, endpoint_metrics, intervals, number
+
+
+LOAD_METRICS = ("client_cpu_unit", "server_cpu_unit", "cpu_unit", "client_rss", "server_rss", "rss")
+
+
+def validate_load(row):
+    """Verify the summaries against the measured endpoints before pairing."""
+    try:
+        computed = endpoint_metrics(row)
+        if (float(row["cpu_s"]) != float(row["client_cpu_s"])
+                or not math.isclose(float(row["cpu_unit"]), computed["cpu_unit"], rel_tol=1e-12)
+                or row["rss"] != computed["rss"]):
+            raise ValueError("aggregate or client measurements disagree")
+        if "output" in row:
+            if not isinstance(row["output"], str):
+                raise ValueError("malformed captured output")
+            raw = dict(field.split("=", 1) for field in row["output"].split() if "=" in field)
+            units = ("n", "body", "directions") if "mbps" in row else ("completed",)
+            for field in ("cpu_s", "server_cpu_s", "client_rss", "server_rss", *units):
+                if raw[field] != str(row[field]):
+                    raise ValueError(f"{field} disagrees with captured output")
+    except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+        raise ValueError(f"invalid endpoint measurements in {row['case']} "
+                         f"round {row['round']} {row['side']}: {exc}") from exc
 
 
 def rising_lag(row, count):
     # Flag sustained dispatch drift only if both the fitted increase and
     # the last-quarter minus first-quarter mean exceed one millisecond.
-    return (float(row["lag_slope_ns_req"]) * count > 1e6
-            and float(row["lag_change_ns"]) > 1e6)
+    slope, change = float(row["lag_slope_ns_req"]), float(row["lag_change_ns"])
+    if not math.isfinite(slope) or not math.isfinite(change):
+        raise ValueError("invalid dispatch lag")
+    return slope * count > 1e6 and change > 1e6
 
 
 def audit(root):
@@ -33,20 +60,31 @@ def audit(root):
         missing.add("timerfd diagnostic")
     if args["counters"]:
         missing.add("instrumented run")
+    split = args.get("split") is True
+    if not split:
+        missing.add("separate client and server processes required")
     expected = {(name, i, side) for name in args["cases"] for i in range(args["rounds"]) for side in "LQ"}
     observed = {(r["case"], r["round"], r["side"]) for r in rows}
     if observed != expected or len(rows) != len(expected):
         raise ValueError("missing or duplicate trials")
     counts = {}
     fixed = bool(args["rate"])
+    required = set()
+    for case in args["cases"]:
+        throughput = "mbps" if CASES[case][0] == "bulk" else "req/s"
+        speed = ("p50", "p99") if fixed else (throughput,)
+        required.update((case, metric) for metric in (*speed, *LOAD_METRICS))
     for r in rows:
         case = r["case"]
         if r["exit"] or "elapsed" not in r:
             raise ValueError(f"failed trial in {case}")
-        if number(r["elapsed"]) < 60e6:
+        elapsed = number(r["elapsed"])
+        if not math.isfinite(elapsed):
+            raise ValueError("invalid elapsed time")
+        if elapsed < 60e6:
             missing.add("measurement shorter than 60 seconds")
-        if args.get("split") and not {"client_rss", "server_rss", "server_cpu_s"} <= r.keys():
-            raise ValueError("missing endpoint measurements")
+        if split:
+            validate_load(r)
         if "addresses" in r and int(r["addresses"]) != args.get("connections", 1):
             raise ValueError("unexpected connection count")
         if "min_completed" in r and int(r["min_completed"]) == 0:
@@ -77,14 +115,22 @@ def audit(root):
             raise ValueError("truncated sample data")
     if any(n < 100000 for n in counts.values()):
         missing.add("fewer than 100000 requests per implementation")
-    for case, metric, left, right, ratio, lo, hi in intervals(rows, args["seed"]):
-        if metric in ("req/s", "mbps") and not fixed:
-            if lo < .95:
-                failed.add(f"{case} {metric} lower bound {lo:.4f} < 0.95")
-        if metric in ("p50", "p99") and fixed and hi > 1.05:
-            failed.add(f"{case} {metric} upper bound {hi:.4f} > 1.05")
-        if metric in ("cpu_unit", "rss"):
-            print(f"  {case} {metric} L/Q {ratio:.3f} [{lo:.3f}, {hi:.3f}]")
+    if not split:
+        return missing, failed
+    for case, metric, _, _, ratio, lo, hi in intervals(rows, args["seed"]):
+        if (case, metric) not in required:
+            continue
+        required.remove((case, metric))
+        if not all(math.isfinite(value) and value > 0 for value in (ratio, lo, hi)):
+            raise ValueError(f"invalid interval for {case} {metric}")
+        print(f"  {case} {metric} L/Q {ratio:.6f} [{lo:.6f}, {hi:.6f}]")
+        if metric in ("req/s", "mbps"):
+            if lo <= 1:
+                failed.add(f"{case} {metric} lower bound {lo:.6f} <= 1")
+        elif hi >= 1:
+            failed.add(f"{case} {metric} upper bound {hi:.6f} >= 1")
+    if required:
+        raise ValueError(f"missing paired metrics: {sorted(required)}")
     return missing, failed
 
 
@@ -97,7 +143,7 @@ def main():
         print(root)
         try:
             missing, failed = audit(root)
-        except (OSError, ValueError, KeyError, ZeroDivisionError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, ArithmeticError) as exc:
             print("  INVALID", exc)
             ok = False
             continue

@@ -16,9 +16,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          ACCEPTED_SHA: ${{ vars.LQUIC_V1_ACCEPTED_SHA }}
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$TAG" == v0.5.0 ]]; then
+            echo "::error::The next milestone after v0.4.0 is v1.0.0."
+            exit 1
+          fi
           api="repos/$GITHUB_REPOSITORY"
           head=$(gh api "$api/git/ref/heads/release/$TAG" --jq .object.sha)
           test "$head" = "$GITHUB_SHA"
@@ -30,7 +35,15 @@ jobs:
           check_run native.yml
           # The preview is backed by same-source local measurements. Later
           # versions must also pass the complete candidate performance matrix.
-          if [[ "$TAG" != v0.0.1 ]]; then
+          if [[ "$TAG" == v1.0.0 ]]; then
+            # Keep review and machine records offline. A maintainer records
+            # the accepted commit only after reviewing the original reports.
+            if [[ "$ACCEPTED_SHA" != "$head" ]]; then
+              echo "::error::Missing v1.0.0 evidence acceptance for this commit."
+              exit 1
+            fi
+            check_run performance.yml
+          elif [[ "$TAG" != v0.0.1 ]]; then
             # CI-only fixes to the installer and publisher do not rerun
             # performance.yml. Require identical sources including benchmarks,
             # build settings, and the complete performance workflow.

@@ -91,7 +91,7 @@ def _audit(out, revision, *, qualification):
         else:
             scenarios[label] = paired.summarize(rows, meta["seed"])
     report = dict(revision=revision, verified_interop_uploads=interop_count, scenarios=scenarios,
-                  passes_upload_matrix=all(s["passes_5pct_margin"] for s in scenarios.values()))
+                  passes_upload_matrix=all(s["beats_quic_go"] for s in scenarios.values()))
     if qualification:
         report["verified_uploads"] = uploads
     return report
@@ -108,7 +108,7 @@ def qualify(out, revision):
         raise ValueError("unexpected qualification matrix")
     failed = []
     for label, score in scenarios.items():
-        score.update(applicable=label in required, beats_quic_go=score["lower95"] > 1.0)
+        score["applicable"] = label in required
         if score["applicable"] and not score["beats_quic_go"]:
             failed.append(label)
     report.update(passes_qualification=not failed, failed_applicable_scenarios=failed)
@@ -153,7 +153,7 @@ def main():
         if not summary["passes_qualification"]:
             raise SystemExit("at least one applicable paired upload lower bound is at or below 1.0")
     elif not summary["passes_upload_matrix"]:
-        raise SystemExit("at least one paired upload lower bound is below 0.95")
+        raise SystemExit("at least one paired upload lower bound is at or below 1.0")
 
 
 if __name__ == "__main__":

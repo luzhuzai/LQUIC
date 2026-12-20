@@ -1,4 +1,4 @@
-"""Check local, private release records. This cannot authorize a release."""
+"""Check private v1.0.0 security review and two-host canary records offline."""
 import argparse
 import hashlib
 import json
@@ -62,10 +62,10 @@ def record(directory, name, sha, keys):
         obj = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
         fields(obj, "sha report_sha256 " + keys)
         require(obj["sha"] == sha, "wrong candidate")
-        limit = 65536 if name == "api" else 16 * 1024 * 1024
-        report = read(directory, name + ".report", limit)
+        report = read(directory, name + ".report", 16 * 1024 * 1024)
+        require(report.strip(), "empty report")
         require(obj["report_sha256"] == hashlib.sha256(report).hexdigest(), "digest mismatch")
-        return obj, report
+        return obj
     except Invalid as exc:
         raise Invalid(name + " record: " + str(exc)) from None
     except (OSError, ValueError, RecursionError):
@@ -78,108 +78,89 @@ def window(obj):
     return end
 
 
-def sample(obj, sha):
-    fields(obj, "sha requests completed errors p50_us p99_us")
+def sample(obj, sha, observation):
+    fields(obj, "sha start end requests completed errors p50_us p99_us cpu_us peak_rss_bytes")
     require(obj["sha"] == sha, "wrong traffic revision")
+    require(count(obj, "start") == observation["start"] and count(obj, "end") == observation["end"],
+            "monitoring window mismatch")
     requests = count(obj, "requests", 1)
-    require(count(obj, "completed", 1) <= requests and count(obj, "errors") <= requests,
+    completed = count(obj, "completed", 1)
+    require(completed <= requests and requests - completed <= count(obj, "errors") < requests,
             "invalid request counts")
-    require(count(obj, "p50_us") <= count(obj, "p99_us"), "invalid latency percentiles")
+    require(count(obj, "p50_us", 1) <= count(obj, "p99_us", 1), "invalid latency percentiles")
+    count(obj, "cpu_us", 1)
+    count(obj, "peak_rss_bytes", 1)
     return requests
 
 
-def rollout(obj, sha, canary):
+def rollout(obj, sha):
+    for key in ("owner", "authorization", "cohort", "application", "version", "client_host", "server_host"):
+        reference(obj, key)
+    require(obj["objectives_met"] is True, "canary objectives not met")
+    require(obj["os"] == "linux", "expected Linux hosts")
+    require(obj["client_host"].strip().casefold() != obj["server_host"].strip().casefold(),
+            "expected distinct client and server hosts")
+    require(re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/[A-Za-z0-9._-]+)+", obj["application"]),
+            "expected an open-source project path")
+    require(obj["version"].strip().lower() not in {"latest", "main", "master"}, "expected a pinned version")
     previous = commit(obj["previous"])
     require(previous != sha, "no change of revision")
     end = window(obj)
-    requests = sample(obj["candidate"], sha)
-    if canary:
-        control = sample(obj["control"], previous)
-        require(requests + control == count(obj, "eligible"), "incomplete cohort accounting")
+    requests = sample(obj["candidate"], sha, obj)
+    control = sample(obj["control"], previous, obj)
+    require(requests + control == count(obj, "eligible"), "incomplete cohort accounting")
     rollback = obj["rollback"]
     fields(rollback, "start end restored candidate_requests")
     window(rollback)
     require(rollback["start"] >= end and count(rollback, "candidate_requests") == 0,
             "invalid rollback window or residual candidate traffic")
-    sample(rollback["restored"], previous)
+    sample(rollback["restored"], previous, rollback)
 
 
-def check_api(data, sha, baseline, parent):
-    lines = data.decode("utf-8").splitlines()
-    expected = {baseline, parent}
-    require(sha not in expected and len(lines) == 2 * len(expected), "wrong API baseline count")
-    candidate_packages = set()
-    for i in range(0, len(lines), 2):
-        match = re.fullmatch(r"Comparing ([0-9a-f]{40}) with " + sha, lines[i])
-        require(match and match[1] in expected, "unexpected API comparison")
-        expected.remove(match[1])
-        summary = re.fullmatch(r"Public Go API: [1-9][0-9]* baseline packages, "
-                               r"([1-9][0-9]*) candidate packages, 0 incompatible changes", lines[i + 1])
-        require(summary, "missing or incompatible API result")
-        candidate_packages.add(summary[1])
-    require(len(candidate_packages) == 1, "inconsistent API candidate package counts")
-
-
-def deployment_record(directory, name, sha, extra):
-    obj, _ = record(directory, name, sha, "owner authorization objectives_met start end candidate " + extra)
-    reference(obj, "owner")
-    reference(obj, "authorization")
-    require(obj["objectives_met"] is True, name + " objectives not met")
-    return obj
-
-
-def check(directory, milestone, sha, baseline, parent):
-    commit(sha)
-    if milestone == "v1.0.0":
-        commit(baseline)
-        commit(parent)
-    review, _ = record(directory, "review", sha, "reviewer independent scope unresolved retest")
+def check(directory, sha):
+    review = record(directory, "review", sha, "reviewer independent scope unresolved retest")
     reference(review, "reviewer")
     reference(review, "scope")
     require(review["independent"] is True, "independence not recorded")
     require(review["retest"] in ("passed", "not_required"), "retest incomplete")
-    findings = count(review, "unresolved")
+    require(count(review, "unresolved") == 0, "unresolved security findings")
 
-    canary = deployment_record(directory, "canary", sha, "previous control eligible rollback cohort")
-    reference(canary, "cohort")
-    rollout(canary, sha, True)
+    canary = record(directory, "canary", sha,
+                    "owner authorization objectives_met cohort application version os client_host server_host "
+                    "previous start end eligible candidate control rollback")
+    rollout(canary, sha)
+    return canary
 
-    if milestone == "v1.0.0":
-        prod = deployment_record(directory, "production", sha, "drill")
-        window(prod)
-        sample(prod["candidate"], sha)
-        fields(prod["drill"], "previous start end candidate rollback")
-        rollout(prod["drill"], sha, False)
 
-        policy, _ = record(directory, "maintenance", sha, "maintainer security_owner support_policy")
-        for key in ("maintainer", "security_owner", "support_policy"):
-            reference(policy, key)
-        api, report = record(directory, "api", sha, "reviewer")
-        reference(api, "reviewer")
-        check_api(report, sha, baseline, parent)
-    return findings
+def verify(directory, sha):
+    """Return the private canary metadata for cross-checks. Raise Invalid on failure."""
+    commit(sha)
+    try:
+        fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+        try:
+            return check(fd, sha)
+        finally:
+            os.close(fd)
+    except Invalid:
+        raise
+    except (OSError, ValueError):
+        raise Invalid("unreadable evidence") from None
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("directory")
-    p.add_argument("--milestone", choices=("v0.5.0", "v1.0.0"), required=True)
+    p.add_argument("--milestone", choices=("v1.0.0",), default="v1.0.0")
     p.add_argument("--sha", required=True)
-    p.add_argument("--api-baseline")
-    p.add_argument("--parent")
     args = p.parse_args()
     result = dict(milestone=args.milestone, human_review_required=True)
     try:
-        directory = os.open(args.directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
-        try:
-            findings = check(directory, args.milestone, args.sha, args.api_baseline, args.parent)
-        finally:
-            os.close(directory)
-    except (OSError, ValueError) as exc:
-        result["error"] = str(exc) if isinstance(exc, Invalid) else "unreadable evidence"
+        verify(args.directory, args.sha)
+    except Invalid as exc:
+        result["error"] = str(exc)
         print(json.dumps(result), file=sys.stderr)
         return 1
-    print(json.dumps(dict(result, sha=args.sha, records_consistent=True, unresolved=findings)))
+    print(json.dumps(dict(result, sha=args.sha, records_consistent=True, unresolved=0)))
     return 0
 
 

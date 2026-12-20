@@ -8,10 +8,9 @@ import random
 import re
 import sys
 from pathlib import Path
-from statistics import median
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
-from compare import intervals
+from compare import intervals, paired_interval
 
 SECOND = 10**9
 RUNTIME = ("OS", "Arch", "Go", "Procs", "vcs.modified", "vcs.revision")
@@ -85,13 +84,19 @@ def check_run(records, expected, revision, preflight=None, *, retained_failure=F
             "missing or inconsistent echo mode")
 
     base = meta["Baseline"]
+    previous = base
     n = expected["Connections"]
     require(setup["Verified"] == n and warm["Elapsed"] >= expected["Warm"], "short setup or warm-up")
     for r in records[1:-2]:
         measured = r["Phase"] == "measure"
         diff = delta(r, warm["Usage"] if measured else base)
+        usage = r["Usage"]
+        require(usage["CPU"] >= previous["CPU"] and usage["PeakRSS"] >= previous["PeakRSS"],
+                "decreasing process CPU or peak RSS")
         if measured:
+            require(usage["CPU"] > previous["CPU"], "missing measured CPU time")
             require(diff["LiveHeap"] <= expected["GrowthMiB"] << 20, "excess live heap growth")
+        previous = usage
         require(r["Connections"] == n and r["Usage"]["Sockets"] == base["Sockets"] + n + 1 and
                 type(r["Verified"]) is int and r["Verified"] >= n and r["Verified"] % n == 0,
                 "missing connections or partial sweep")
@@ -118,6 +123,8 @@ def check_run(records, expected, revision, preflight=None, *, retained_failure=F
         elapsed, verified = r["Elapsed"], r["Verified"]
     require(elapsed >= duration, "short measurement")
     recovered = delta(closed, base)
+    require(closed["Usage"]["CPU"] >= previous["CPU"] and
+            closed["Usage"]["PeakRSS"] >= previous["PeakRSS"], "decreasing process CPU or peak RSS")
     require(recovered["Sockets"] == 0 and recovered["FDs"] <= 2 and recovered["Goroutines"] <= 2,
             "resource recovery outside limits")
     limit = expected["ResidualMiB"] << 20
@@ -144,10 +151,14 @@ def row(raw, env, i, side, code=0, stderr=b""):
     records = [json.loads(line) for line in raw.splitlines()]
     r = check_run(records, settings(env, side), env["revision"], env["preflight"],
                   retained_failure=code == 1)
+    # CPU is cumulative nanoseconds for the combined client/server process.
+    warm = records[2]
+    cpu_ns = r["Usage"]["CPU"] - warm["Usage"]["CPU"]
     receipt = {"case": "scale", "side": side, "round": i, "exit": code, "echo_mode": env["echo_mode"],
                "started": records[0]["Started"], "sha256": hashlib.sha256(raw).hexdigest(),
                "req/s": r["Verified"] * SECOND / r["Elapsed"], "p50": r["P50"] / 1000,
-               "p99": r["P99"] / 1000, "rss": r["Usage"]["PeakRSS"]}
+               "p99": r["P99"] / 1000, "cpu_unit": cpu_ns / (SECOND * r["Verified"]),
+               "rss": r["Usage"]["PeakRSS"]}
     if diagnostic:
         receipt["retained_bytes"] = records[-2]["Delta"]["LiveHeap"]
         if code:
@@ -175,7 +186,9 @@ def summarize(rows, seed):
 
 
 def check_target(summary):
-    require(summary["req/s"]["lower95"] >= .95, "paired throughput lower bound below 0.95")
+    require(summary["req/s"]["lower95"] > 1, "paired throughput lower bound must exceed 1")
+    for metric in ("cpu_unit", "rss"):
+        require(summary[metric]["upper95"] < 1, f"paired {metric} upper bound must be below 1")
 
 
 def diagnostics(rows, seed):
@@ -185,16 +198,15 @@ def diagnostics(rows, seed):
     sides = {side: [r for r in rows if r["side"] == side] for side in "LQ"}
     # Match the first bootstrap metric in compare.intervals. That function
     # rightly rejects nonzero process exits, so never send it altered receipts.
-    ratios = [left["req/s"] / right["req/s"] for left, right in zip(sides["L"], sides["Q"])]
-    rng = random.Random(seed)
-    boots = sorted(median(rng.choices(ratios, k=len(ratios))) for _ in range(10000))
+    left, right, ratio, lo, hi = paired_interval([r["req/s"] for r in sides["L"]],
+                                                 [r["req/s"] for r in sides["Q"]], random.Random(seed))
     recovery = {side: dict(failed=sum(r["exit"] for r in trials),
                            retained_bytes=[r["retained_bytes"] for r in trials])
                 for side, trials in sides.items()}
-    return dict(diagnostic_only=True, release_eligible=False, pairs=len(ratios), echo_mode=mode,
+    return dict(diagnostic_only=True, release_eligible=False, pairs=len(sides["L"]), echo_mode=mode,
                 recovery=recovery, retained_limit_bytes=32 << 20,
-                median_echoes_per_second={k: median(r["req/s"] for r in rs) for k, rs in sides.items()},
-                throughput_ratio=dict(median=median(ratios), lower95=boots[249], upper95=boots[9749]))
+                median_echoes_per_second=dict(L=left, Q=right),
+                throughput_ratio=dict(median=ratio, lower95=lo, upper95=hi))
 
 
 def check_start(trial, previous, profile):

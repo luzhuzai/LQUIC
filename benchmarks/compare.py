@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
 import random
@@ -54,12 +55,57 @@ def timing_interrupted(wall_ns, monotonic_ns):
     return abs(wall_ns - monotonic_ns) > 1_000_000_000
 
 
+def paired_interval(left, right, rng):
+    """Return side medians and a 95% bootstrap interval for the median paired ratio."""
+    if not left or len(left) != len(right):
+        raise ValueError("expected equal, nonempty paired observations")
+    if any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0
+           for values in (left, right) for v in values):
+        raise ValueError("expected positive finite measurements")
+    ratios = [a / b for a, b in zip(left, right)]
+    if any(not math.isfinite(v) or v <= 0 for v in ratios):
+        raise ValueError("invalid measurement ratio")
+    boots = sorted(statistics.median(rng.choices(ratios, k=len(ratios))) for _ in range(10000))
+    return statistics.median(left), statistics.median(right), statistics.median(ratios), boots[249], boots[9749]
+
+
+def endpoint_metrics(row):
+    """Derive split-process CPU seconds per completion (or GiB) and peak RSS bytes."""
+    def count(key):
+        value = row[key]
+        if type(value) not in (str, int) or int(value) <= 0:
+            raise ValueError(f"expected a positive integer for {key}")
+        return int(value)
+
+    # A timed HTTP/3 run prints n before measurement, so use the verified count.
+    if "mbps" in row:
+        directions = count("directions")
+        if directions not in (1, 2):
+            raise ValueError("invalid bulk transfer directions")
+        units = count("n") * count("body") * directions / (1 << 30)
+    else:
+        units = count("completed")
+    metrics = {}
+    for side in ("client", "server"):
+        cpu = row[side + "_cpu_s"]
+        if type(cpu) not in (str, int, float) or not math.isfinite(float(cpu)) or float(cpu) <= 0:
+            raise ValueError(f"invalid {side} CPU seconds")
+        metrics[side + "_cpu_unit"] = float(cpu) / units
+        metrics[side + "_rss"] = count(side + "_rss")
+    for metric in ("cpu_unit", "rss"):
+        metrics[metric] = metrics["client_" + metric] + metrics["server_" + metric]
+    return metrics
+
+
 def intervals(rows, seed):
     if not rows:
         raise ValueError("no results")
     rng = random.Random(seed)
+    # Extra metrics must not change the bootstrap samples for later cases.
+    endpoint_rng = random.Random(seed)
     for case in sorted(set(r["case"] for r in rows)):
         group = [r for r in rows if r["case"] == case]
+        split = any("server_cpu_s" in r for r in group)
         pairs = {}
         for r in group:
             pair = pairs.setdefault(r["round"], {})
@@ -67,18 +113,19 @@ def intervals(rows, seed):
                 raise ValueError("suspend or wall clock discontinuity")
             if r["exit"] or r["side"] in pair or not ({"mbps", "req/s"} & r.keys()):
                 raise ValueError("duplicate or failed trial")
-            pair[r["side"]] = r
+            pair[r["side"]] = {**r, **endpoint_metrics(r)} if split else r
         if any(set(pair) != {"L", "Q"} for pair in pairs.values()):
             raise ValueError("incomplete pair")
         def values(metric, side):
             return [number(pair[side][metric]) for pair in pairs.values()]
-        for metric in ["mbps" if "mbps" in group[0] else "req/s", "p50", "p99", "alloc_B", "allocs", "cpu_unit", "rss"]:
-            if metric not in group[0]:
+        first = next(iter(pairs.values()))["L"]
+        for metric in ["mbps" if "mbps" in first else "req/s", "p50", "p99", "alloc_B", "allocs", "cpu_unit", "rss"]:
+            if metric not in first:
                 continue
-            l, q = values(metric, "L"), values(metric, "Q")
-            ratios = [a/b for a, b in zip(l, q)]
-            boots = sorted(statistics.median(rng.choices(ratios, k=len(ratios))) for _ in range(10000))
-            yield case, metric, statistics.median(l), statistics.median(q), statistics.median(ratios), boots[249], boots[9749]
+            yield case, metric, *paired_interval(values(metric, "L"), values(metric, "Q"), rng)
+        if split:
+            for metric in ("client_cpu_unit", "server_cpu_unit", "client_rss", "server_rss"):
+                yield case, metric, *paired_interval(values(metric, "L"), values(metric, "Q"), endpoint_rng)
 
 
 def summarize(rows, seed):

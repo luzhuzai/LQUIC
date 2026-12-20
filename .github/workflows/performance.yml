@@ -2,9 +2,6 @@ name: Compare release candidate with quic-go
 on:
   push:
     branches: ['codex/verify-v*']
-    paths-ignore:
-      - '.github/workflows/native.yml'
-      - '.github/workflows/publish.yml'
   workflow_dispatch:
 
 concurrency:
@@ -15,6 +12,10 @@ permissions:
   contents: read
 
 jobs:
+  scale:
+    if: github.ref_name == 'codex/verify-v1.0.0'
+    uses: ./.github/workflows/scale-paired.yml
+
   paired:
     name: ${{ matrix.case }} @ ${{ matrix.rate }}
     runs-on: ubuntu-24.04
@@ -47,6 +48,7 @@ jobs:
             --rounds 10 --warm-seconds 10 --seconds 60 --histograms | tee "$RUNNER_TEMP/report.txt"
           echo "::notice::$(grep -E 'req/s|p50|p99' "$RUNNER_TEMP/report.txt" | tail -n 3 | tr '\n' ' ')"
           python3 -B benchmarks/check.py "$RUNNER_TEMP/results" 2>&1 | tee "$RUNNER_TEMP/check.txt" | tee -a "$RUNNER_TEMP/report.txt" || {
+            cat "$RUNNER_TEMP/report.txt" >> "$GITHUB_STEP_SUMMARY"
             echo "::error::$(tail -n 5 "$RUNNER_TEMP/check.txt" | tr '\n' ' ')"
             exit 1
           }

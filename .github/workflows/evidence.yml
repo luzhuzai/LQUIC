@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/evidence.yml'
       - 'benchmarks/check_matrix.py'
+      - 'benchmarks/check.py'
+      - 'benchmarks/compare.py'
   workflow_dispatch:
     inputs:
       run:
@@ -42,7 +44,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts" > "$RUNNER_TEMP/artifacts.json"
           attempt=$(jq -er '.run_attempt' "$RUNNER_TEMP/run.json")
           jq -er --arg suffix "-$attempt" '
-            [.artifacts[] | select(.name | endswith($suffix))] |
+            [.artifacts[] | select(.name | endswith($suffix) and test("^paired-(rpc|raw|h3)-"))] |
             if length == 5 then .[] | [.id,.name,.digest] | @tsv else error("expected five artifacts from the same attempt") end
           ' "$RUNNER_TEMP/artifacts.json" > "$RUNNER_TEMP/index"
           while IFS=$'\t' read -r id name digest; do
@@ -74,7 +76,7 @@ jobs:
               continue
             }
             python3 -B benchmarks/check.py "$dir" >> "$RUNNER_TEMP/stats" || true
-            grep -E 'req/s|p50|p99|INCOMPLETE|INVALID|BELOW TARGET|checks passed' "$RUNNER_TEMP/stats" > "$RUNNER_TEMP/summary"
+            grep -E 'req/s|p50|p99|cpu_unit|rss|INCOMPLETE|INVALID|BELOW TARGET|checks passed' "$RUNNER_TEMP/stats" > "$RUNNER_TEMP/summary"
             PYTHONPATH=benchmarks python3 -B "$RUNNER_TEMP/delays.py" "$dir/trials.jsonl" >> "$RUNNER_TEMP/summary"
             cat "$RUNNER_TEMP/summary" >> "$GITHUB_STEP_SUMMARY"
             echo "::notice::$(tr '\n' ' ' < "$RUNNER_TEMP/summary")"
