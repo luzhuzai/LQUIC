@@ -11,14 +11,10 @@ var streamBlocks = sync.Pool{New: func() any { return new([streamBlockSize]byte)
 var largeStreamBlocks = sync.Pool{New: func() any { return new([largeStreamBlockSize]byte) }}
 
 func streamStorage(n int) ([]byte, bool) {
-	switch {
-	case n < 512 || n > largeStreamBlockSize:
+	if n < 512 || n > largeStreamBlockSize {
 		return make([]byte, n), false
-	case n <= streamBlockSize:
-		return streamBlocks.Get().(*[streamBlockSize]byte)[:n], true
-	default:
-		return largeStreamBlocks.Get().(*[largeStreamBlockSize]byte)[:n], true
 	}
+	return AcquireStreamBlock(n)[:n], true
 }
 
 // OwnData copies application bytes before Write returns. A block moves
@@ -52,12 +48,7 @@ func (f *StreamFrame) ReleaseData() {
 	if !f.pooled {
 		return
 	}
-	switch cap(f.Data) {
-	case streamBlockSize:
-		streamBlocks.Put((*[streamBlockSize]byte)(f.Data[:streamBlockSize]))
-	case largeStreamBlockSize:
-		largeStreamBlocks.Put((*[largeStreamBlockSize]byte)(f.Data[:largeStreamBlockSize]))
-	}
+	ReleaseStreamBlock(f.Data)
 	f.pooled = false
 	f.Data = nil
 }
@@ -66,5 +57,27 @@ func (f *StreamFrame) Detach() {
 	if f.pooled {
 		f.Data = append([]byte(nil), f.Data...)
 		f.pooled = false
+	}
+}
+
+// AcquireStreamBlock returns one uninitialized page for ordered receive
+// data or an outstanding STREAM frame. Both directions draw from the
+// same two size classes but never share a live block. Requests larger
+// than the largest class must be split by the caller.
+func AcquireStreamBlock(n int) []byte {
+	if n <= streamBlockSize {
+		return streamBlocks.Get().(*[streamBlockSize]byte)[:]
+	}
+	return largeStreamBlocks.Get().(*[largeStreamBlockSize]byte)[:]
+}
+
+// ReleaseStreamBlock returns an exclusively owned block. Its length may
+// have changed, but the caller must preserve the base and capacity.
+func ReleaseStreamBlock(p []byte) {
+	switch cap(p) {
+	case streamBlockSize:
+		streamBlocks.Put((*[streamBlockSize]byte)(p[:streamBlockSize]))
+	case largeStreamBlockSize:
+		largeStreamBlocks.Put((*[largeStreamBlockSize]byte)(p[:largeStreamBlockSize]))
 	}
 }

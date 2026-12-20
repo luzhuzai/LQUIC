@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/luzhuzai/LQUIC/internal/congestion"
+	"github.com/luzhuzai/LQUIC/internal/protocol"
 )
 
 var (
@@ -31,10 +32,7 @@ const (
 )
 
 // Range is an inclusive packet-number interval.
-type Range struct {
-	Smallest uint64
-	Largest  uint64
-}
+type Range = protocol.PacketRange
 
 // SentPacket records the recovery-relevant state for a sent QUIC packet.
 // Frames is opaque to this package and is returned when the packet is lost.
@@ -353,10 +351,15 @@ func (c *Controller) AppendAcknowledged(scratch []SentPacket, space Space, range
 	if !d.hasSent || largest > d.largestSent {
 		return nil, nil, fmt.Errorf("%w: largest acknowledged %d, largest sent %d", ErrAckForUnsentPacket, largest, d.largestSent)
 	}
-	for _, ackRange := range valid {
-		i := sort.Search(len(d.sentRanges), func(i int) bool { return d.sentRanges[i].Largest >= ackRange.Largest })
-		if i == len(d.sentRanges) || ackRange.Smallest < d.sentRanges[i].Smallest {
-			return nil, nil, fmt.Errorf("%w: ACK range [%d,%d] includes an unsent packet", ErrAckForUnsentPacket, ackRange.Smallest, ackRange.Largest)
+	// Validated ACK ranges are in descending order. When the sender
+	// skipped no numbers, containment of both extremes proves membership
+	// for every intervening range, even across many receiver-side holes.
+	if len(d.sentRanges) != 1 || valid[len(valid)-1].Smallest < d.sentRanges[0].Smallest || largest > d.sentRanges[0].Largest {
+		for _, ackRange := range valid {
+			i := sort.Search(len(d.sentRanges), func(i int) bool { return d.sentRanges[i].Largest >= ackRange.Largest })
+			if i == len(d.sentRanges) || ackRange.Smallest < d.sentRanges[i].Smallest {
+				return nil, nil, fmt.Errorf("%w: ACK range [%d,%d] includes an unsent packet", ErrAckForUnsentPacket, ackRange.Smallest, ackRange.Largest)
+			}
 		}
 	}
 	advances := !d.hasAcked || largest > d.largestAcked
@@ -387,6 +390,9 @@ func (c *Controller) AppendAcknowledged(scratch []SentPacket, space Space, range
 	// immediately before the untouched suffix so a cumulative ACK never
 	// copies the rest of a large flight.
 	end, ri := 0, len(valid)-1
+	if len(d.sent) > 0 && d.sent[0].Number >= valid[0].Smallest {
+		ri = 0 // all older ACK ranges precede the outstanding flight
+	}
 	var holes []SentPacket
 	for end < len(d.sent) && d.sent[end].Number <= largest {
 		p := d.sent[end]

@@ -407,20 +407,20 @@ func (p *peerControlState) writeTrailers(stream *transport.Stream, h http.Header
 	return p.writeFields(stream, fields)
 }
 
-var smallRequestBuffers = sync.Pool{New: func() any { return new([requestPrefix + maxInlineBody]byte) }}
+var smallBodyBuffers = sync.Pool{New: func() any { return new([dataFramePrefix + maxInlineBody]byte) }}
 
 // Reserve a byte for DATA and at most four bytes for its length.
 // Frame each read immediately, including short reads from a streaming body.
-const requestPrefix = 5
+const dataFramePrefix = 5
 
-var requestBuffers = sync.Pool{New: func() any { return new([requestPrefix + (16 << 10)]byte) }}
+var requestBuffers = sync.Pool{New: func() any { return new([dataFramePrefix + (16 << 10)]byte) }}
 
-func requestDataFrame(storage []byte, n int) []byte {
-	start := requestPrefix - 1 - wire.VarIntLen(uint64(n))
+func prependDataFrame(storage []byte, n int) []byte {
+	start := dataFramePrefix - 1 - wire.VarIntLen(uint64(n))
 	header := storage[start:start]
 	header, _ = wire.AppendVarInt(header, frameData)
 	_, _ = wire.AppendVarInt(header, uint64(n))
-	return storage[start : requestPrefix+n]
+	return storage[start : dataFramePrefix+n]
 }
 
 // Snapshot only the fields used by the asynchronous uploader. Trailer
@@ -483,15 +483,15 @@ func (p *peerControlState) sendBody(stream *transport.Stream, req requestUpload)
 	if req.Body != nil && req.Body != http.NoBody {
 		var storage []byte
 		if req.ContentLength > 0 && req.ContentLength <= maxInlineBody {
-			b := smallRequestBuffers.Get().(*[requestPrefix + maxInlineBody]byte)
-			defer smallRequestBuffers.Put(b)
+			b := smallBodyBuffers.Get().(*[dataFramePrefix + maxInlineBody]byte)
+			defer smallBodyBuffers.Put(b)
 			storage = b[:]
 		} else {
-			b := requestBuffers.Get().(*[requestPrefix + (16 << 10)]byte)
+			b := requestBuffers.Get().(*[dataFramePrefix + (16 << 10)]byte)
 			defer requestBuffers.Put(b)
 			storage = b[:]
 		}
-		buf := storage[requestPrefix:]
+		buf := storage[dataFramePrefix:]
 		var total int64
 		for noProgress := 0; ; {
 			n, err := req.Body.Read(buf)
@@ -504,7 +504,7 @@ func (p *peerControlState) sendBody(stream *transport.Stream, req requestUpload)
 					return http.ErrContentLength
 				}
 				total += int64(n)
-				if e := writeAllHTTP3(stream, requestDataFrame(storage, n)); e != nil {
+				if e := writeAllHTTP3(stream, prependDataFrame(storage, n)); e != nil {
 					return e
 				}
 			} else if err == nil {

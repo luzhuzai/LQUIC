@@ -8,7 +8,7 @@ import (
 )
 
 func TestSequentialArrivalAndReadBoundaries(t *testing.T) {
-	const page = receivePageSize
+	const page = 4096
 	want := make([]byte, 17*page+17)
 	for i := range want {
 		want[i] = byte(i*31 + i/500)
@@ -18,7 +18,7 @@ func TestSequentialArrivalAndReadBoundaries(t *testing.T) {
 	s, _ := m.Open(0, true, false)
 	var got []byte
 	for off := 0; off < len(want); {
-		end := min(len(want), off+4095)
+		end := min(len(want), off+3*page+1)
 		part := bytes.Clone(want[off:end])
 		if err := s.Receive(uint64(off), part, end == len(want)); err != nil {
 			t.Fatal(err)
@@ -45,7 +45,7 @@ func TestSequentialArrivalAndReadBoundaries(t *testing.T) {
 }
 
 func TestSequentialTransitionAfterPartialRead(t *testing.T) {
-	const page = receivePageSize
+	const page = 4096
 	const size = page * 5
 	want := make([]byte, size)
 	for i := range want {
@@ -140,5 +140,27 @@ func TestWaitBroadcastOnTerminalReads(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSequentialMixedBlockSizes(t *testing.T) {
+	const size = inlinePayload + 4096 + 20
+	m := NewManager(Config{ReceiveMaxData: size, ReceiveMaxStreamData: size})
+	s, err := m.Open(0, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := bytes.Repeat([]byte("x"), size)
+	for i, part := range []struct{ off, end int }{{0, inlinePayload}, {inlinePayload, inlinePayload + 4096}, {inlinePayload + 4096, size}} {
+		if err := s.Receive(uint64(part.off), want[part.off:part.end], part.end == size); err != nil {
+			t.Fatal(err)
+		}
+		if got, expect := len(s.tail.data), [...]int{inlinePayload, 4096, inlinePayload}[i]; got != expect {
+			t.Fatalf("block %d: got %d bytes, want %d", i, got, expect)
+		}
+	}
+	got, err := io.ReadAll(s)
+	if err != nil || !bytes.Equal(got, want) || s.tail != nil || m.BufferedBytes() != 0 {
+		t.Fatal("mixed blocks corrupted payload or retained credit", err)
 	}
 }

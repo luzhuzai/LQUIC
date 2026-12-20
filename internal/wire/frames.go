@@ -542,15 +542,42 @@ func boolBit(v bool, b uint64) uint64 {
 // ParseFrames parses frames until src is consumed. Stream data with no Length
 // field consumes the remainder of src. Unknown extension frames are rejected.
 func ParseFrames(src []byte) ([]Frame, error) {
-	return parseFrames(src, nil, false)
+	return parseFrames(src, nil, false, nil)
 }
 
 // ParseFrameViews borrows STREAM payloads until the next packet. The
 // transport must finish reassembly before returning its input buffer.
 func ParseFrameViews(src []byte, scratch []Frame) ([]Frame, error) {
-	return parseFrames(src, scratch[:0], true)
+	return parseFrames(src, scratch[:0], true, nil)
 }
-func parseFrames(src []byte, frames []Frame, borrow bool) ([]Frame, error) {
+
+// FrameDecoder borrows packet bytes and reuses its first STREAM and ACK
+// descriptors across packets. These two descriptors are returned as
+// *StreamFrame and *AckFrame. Additional frames retain their usual value
+// representation. All views are valid only until Release.
+type FrameDecoder struct {
+	frames [8]Frame
+	stream StreamFrame
+	ack    AckFrame
+	ranges [4]AckRange
+	counts ECNCounts
+}
+
+func (d *FrameDecoder) Parse(src []byte) ([]Frame, error) {
+	return parseFrames(src, d.frames[:0], true, d)
+}
+
+// Release drops references to input bytes and any large ACK range lists.
+// Call after each Parse, even on error, before reusing this decoder.
+func (d *FrameDecoder) Release() {
+	clear(d.frames[:])
+	d.stream.Data = nil
+	d.ack.Ranges = nil
+	d.ack.ECN = nil
+}
+
+func parseFrames(src []byte, frames []Frame, borrow bool, d *FrameDecoder) ([]Frame, error) {
+	var haveStream, haveAck bool
 	for off := 0; off < len(src); {
 		start := off
 		typ, typeLen, typeErr := ParseVarInt(src[off:])
@@ -576,7 +603,13 @@ func parseFrames(src []byte, frames []Frame, borrow bool) ([]Frame, error) {
 		case typ == 7:
 			f, off, err = parseNewToken(src, off)
 		case typ == 2 || typ == 3:
-			f, off, err = parseAck(src, start, off, typ)
+			if d != nil && !haveAck {
+				d.ack, off, err = parseAck(src, off, typ, d.ranges[:], &d.counts)
+				f = &d.ack
+				haveAck = true
+			} else {
+				f, off, err = parseAck(src, off, typ, nil, nil)
+			}
 		case typ == 4:
 			v, e := parseMany(src, &off, 3)
 			err = e
@@ -616,7 +649,13 @@ func parseFrames(src []byte, frames []Frame, borrow bool) ([]Frame, error) {
 				}
 			}
 		case typ >= 8 && typ <= 0xf:
-			f, off, err = parseStream(src, off, typ, borrow)
+			if d != nil && !haveStream {
+				d.stream, off, err = parseStream(src, off, typ, true)
+				f = &d.stream
+				haveStream = true
+			} else {
+				f, off, err = parseStream(src, off, typ, borrow)
+			}
 		case typ >= 0x10 && typ <= 0x17:
 			f, off, err = parseFlow(src, off, typ)
 		case typ == 0x18:
@@ -647,7 +686,7 @@ func parseFrames(src []byte, frames []Frame, borrow bool) ([]Frame, error) {
 		case typ == 0x30 || typ == 0x31:
 			f, off, err = parseDatagram(src, off, typ)
 		case typ == 0x3e || typ == 0x3f:
-			f, off, err = parsePathAck(src, start, off, typ)
+			f, off, err = parsePathAck(src, off, typ)
 		case typ == 0x3e75:
 			f, off, err = parsePathTwoValues(src, off, typ)
 		case typ == 0x3e76 || typ == 0x3e77:
@@ -672,7 +711,7 @@ func parseFrames(src []byte, frames []Frame, borrow bool) ([]Frame, error) {
 	return frames, nil
 }
 
-func parsePathAck(src []byte, start, off int, typ uint64) (Frame, int, error) {
+func parsePathAck(src []byte, off int, typ uint64) (Frame, int, error) {
 	pathID, err := parseVar(src, &off)
 	if err != nil {
 		return nil, off, err
@@ -680,13 +719,9 @@ func parsePathAck(src []byte, start, off int, typ uint64) (Frame, int, error) {
 	if pathID > 0xffffffff {
 		return nil, off, ErrValueRange
 	}
-	ack, end, err := parseAck(src, start, off, typ-0x3c)
+	a, end, err := parseAck(src, off, typ-0x3c, nil, nil)
 	if err != nil {
 		return nil, end, err
-	}
-	a, ok := ack.(AckFrame)
-	if !ok {
-		return nil, end, ErrMalformed
 	}
 	return PathAckFrame{PathID: pathID, LargestAcked: a.LargestAcked, Delay: a.Delay, Ranges: a.Ranges, ECN: a.ECN}, end, nil
 }
@@ -801,92 +836,106 @@ func parseNewToken(src []byte, off int) (Frame, int, error) {
 
 func parseMany(src []byte, off *int, n int) ([]uint64, error) {
 	v := make([]uint64, n)
-	for i := range v {
-		x, e := parseVar(src, off)
-		if e != nil {
-			return nil, e
-		}
-		v[i] = x
+	if err := parseValues(src, off, v); err != nil {
+		return nil, err
 	}
 	return v, nil
 }
-func parseAck(src []byte, start, off int, typ uint64) (Frame, int, error) {
-	v, e := parseMany(src, &off, 4)
-	if e != nil {
-		return nil, off, e
+
+func parseValues(src []byte, off *int, values []uint64) error {
+	for i := range values {
+		v, err := parseVar(src, off)
+		if err != nil {
+			return err
+		}
+		values[i] = v
+	}
+	return nil
+}
+
+func parseAck(src []byte, off int, typ uint64, scratch []AckRange, counts *ECNCounts) (AckFrame, int, error) {
+	var v [4]uint64
+	if err := parseValues(src, &off, v[:]); err != nil {
+		return AckFrame{}, off, err
 	}
 	count, err := checkedInt(v[2])
 	if err != nil {
-		return nil, off, err
+		return AckFrame{}, off, err
 	}
 	// Each additional range consumes at least two single-byte integers.
 	if count > (len(src)-off)/2 {
-		return nil, off, ErrTruncated
+		return AckFrame{}, off, ErrTruncated
 	}
 	if v[3] > v[0] {
-		return nil, off, fmt.Errorf("%w: ACK first range exceeds largest acknowledged", ErrMalformed)
+		return AckFrame{}, off, fmt.Errorf("%w: ACK first range exceeds largest acknowledged", ErrMalformed)
 	}
-	ranges := make([]AckRange, 1, count+1)
+	if count+1 > cap(scratch) {
+		scratch = make([]AckRange, count+1)
+	}
+	ranges := scratch[: count+1 : count+1]
 	ranges[0] = AckRange{Smallest: v[0] - v[3], Largest: v[0]}
 	prev := ranges[0].Smallest
 	for i := 0; i < count; i++ {
 		gap, e := parseVar(src, &off)
 		if e != nil {
-			return nil, off, e
+			return AckFrame{}, off, e
 		}
 		rlen, e := parseVar(src, &off)
 		if e != nil {
-			return nil, off, e
+			return AckFrame{}, off, e
 		}
 		if gap > prev || prev-gap < 2 {
-			return nil, off, fmt.Errorf("%w: invalid ACK gap", ErrMalformed)
+			return AckFrame{}, off, fmt.Errorf("%w: invalid ACK gap", ErrMalformed)
 		}
 		largest := prev - gap - 2
 		if rlen > largest {
-			return nil, off, fmt.Errorf("%w: ACK range underflow", ErrMalformed)
+			return AckFrame{}, off, fmt.Errorf("%w: ACK range underflow", ErrMalformed)
 		}
-		ranges = append(ranges, AckRange{Smallest: largest - rlen, Largest: largest})
+		ranges[i+1] = AckRange{Smallest: largest - rlen, Largest: largest}
 		prev = largest - rlen
 	}
 	af := AckFrame{LargestAcked: v[0], Delay: v[1], Ranges: ranges}
 	if typ == 3 {
-		e1, e := parseMany(src, &off, 3)
-		if e != nil {
-			return nil, off, e
+		var v [3]uint64
+		if err := parseValues(src, &off, v[:]); err != nil {
+			return AckFrame{}, off, err
 		}
-		af.ECN = &ECNCounts{e1[0], e1[1], e1[2]}
+		if counts == nil {
+			counts = new(ECNCounts)
+		}
+		*counts = ECNCounts{v[0], v[1], v[2]}
+		af.ECN = counts
 	}
-	_ = start
 	return af, off, nil
 }
-func parseStream(src []byte, off int, typ uint64, borrow bool) (Frame, int, error) {
+func parseStream(src []byte, off int, typ uint64, borrow bool) (StreamFrame, int, error) {
 	sid, e := parseVar(src, &off)
 	if e != nil {
-		return nil, off, e
+		return StreamFrame{}, off, e
 	}
 	f := StreamFrame{StreamID: sid, Fin: typ&1 != 0, Length: typ&2 != 0}
 	if typ&4 != 0 {
 		f.Offset, e = parseVar(src, &off)
 		if e != nil {
-			return nil, off, e
+			return StreamFrame{}, off, e
 		}
 	}
 	n := len(src) - off
 	if f.Length {
 		l, e := parseVar(src, &off)
 		if e != nil {
-			return nil, off, e
+			return StreamFrame{}, off, e
 		}
 		n, e = checkedInt(l)
 		if e != nil {
-			return nil, off, e
+			return StreamFrame{}, off, e
 		}
 		if n > len(src)-off {
-			return nil, off, ErrTruncated
+			return StreamFrame{}, off, ErrTruncated
 		}
 	}
 	if f.Offset > MaxVarInt || uint64(n) > MaxVarInt-f.Offset {
-		return nil, off, ErrValueRange
+		return StreamFrame{}, off, ErrValueRange
 	}
 	if borrow {
 		f.Data = src[off : off+n : off+n]

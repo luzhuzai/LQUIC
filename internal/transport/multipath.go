@@ -824,7 +824,7 @@ func (c *Connection) canScheduleLocked(n int) bool {
 }
 func ackElicits(f wire.Frame) bool {
 	switch f.(type) {
-	case wire.PaddingFrame, wire.PathAckFrame, wire.AckFrame, wire.ConnectionCloseFrame:
+	case wire.PaddingFrame, wire.PathAckFrame, wire.AckFrame, *wire.AckFrame, wire.ConnectionCloseFrame:
 		return false
 	default:
 		return true

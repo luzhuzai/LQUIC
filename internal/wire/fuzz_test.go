@@ -125,7 +125,7 @@ func FuzzFrames(f *testing.F) {
 }
 
 func TestEncoderBoundaries(t *testing.T) {
-	ack := AckFrame{LargestAcked: 3, Ranges: []AckRange{{3, 3}, {^uint64(0), ^uint64(0)}}}
+	ack := AckFrame{LargestAcked: 3, Ranges: []AckRange{{Smallest: 3, Largest: 3}, {Smallest: ^uint64(0), Largest: ^uint64(0)}}}
 	if _, err := ack.AppendTo(nil); err == nil {
 		t.Fatal("ACK range overflow")
 	}

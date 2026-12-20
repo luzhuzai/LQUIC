@@ -1,8 +1,10 @@
 package streams
 
-import "sync"
+import (
+	"sync"
 
-const receivePageSize = 1512 // 1536-byte allocation including allocator metadata
+	"github.com/luzhuzai/LQUIC/internal/wire"
+)
 
 // Sequential arrivals need neither an offset index nor a presence bitmap.
 // A circular list uses a single tail pointer per stream. The head is
@@ -10,8 +12,25 @@ const receivePageSize = 1512 // 1536-byte allocation including allocator metadat
 type receivePage struct {
 	next   *receivePage
 	lo, hi uint16
-	data   [receivePageSize]byte
+	inline bool
+	data   []byte
 }
+
+// Keep a single allocation for ordinary path sizes. Jumbo pages reuse
+// the recovery pool, so bidirectional bursts share the same spare capacity.
+const inlinePayload = 1488
+
+type smallReceivePage struct {
+	receivePage
+	storage [inlinePayload]byte
+}
+
+var smallReceivePages = sync.Pool{New: func() any {
+	page := new(smallReceivePage)
+	page.inline = true
+	page.data = page.storage[:]
+	return &page.receivePage
+}}
 
 var receivePages = sync.Pool{New: func() any { return new(receivePage) }}
 
@@ -19,7 +38,12 @@ func (s *Stream) appendSequential(data []byte) {
 	for len(data) > 0 {
 		p := s.tail
 		if p == nil || int(p.hi) == len(p.data) {
-			p = receivePages.Get().(*receivePage)
+			if len(data) <= inlinePayload {
+				p = smallReceivePages.Get().(*receivePage)
+			} else {
+				p = receivePages.Get().(*receivePage)
+				p.data = wire.AcquireStreamBlock(len(data))
+			}
 			if s.tail == nil {
 				p.next = p
 			} else {
@@ -41,6 +65,12 @@ func (s *Stream) dropHead() {
 		s.tail.next = head.next
 	}
 	head.next, head.lo, head.hi = nil, 0, 0
+	if head.inline {
+		smallReceivePages.Put(head)
+		return
+	}
+	wire.ReleaseStreamBlock(head.data)
+	head.data = nil
 	receivePages.Put(head)
 }
 

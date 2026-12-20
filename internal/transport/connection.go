@@ -151,7 +151,7 @@ type Connection struct {
 	opened                                        [2][]byte
 	trialHeader                                   [48]byte
 	txHeader                                      [1 + wire.MaxConnectionIDLen]byte
-	decoded                                       [8]wire.Frame
+	decoded                                       wire.FrameDecoder
 	spareBatch                                    []OutboundDatagram
 	stats                                         ConnectionStats
 	authenticatedParams                           bool
@@ -798,8 +798,8 @@ func (c *Connection) receivePacketLocked(h wire.Header, pnOff int, p []byte) err
 	if c.cfg.Role == Client && h.Type == wire.PacketInitial && len(h.Token) > 0 {
 		return ErrDiscardPacket
 	}
-	frames, err := wire.ParseFrameViews(payload, c.decoded[:0])
-	defer clear(c.decoded[:])
+	frames, err := c.decoded.Parse(payload)
+	defer c.decoded.Release()
 	if err != nil {
 		if c.state == StateClosing {
 			return nil
@@ -887,8 +887,11 @@ func (c *Connection) receivePacketLocked(h wire.Header, pnOff int, p []byte) err
 	}
 	ackEliciting, streamEnd := false, false
 	for _, f := range frames {
-		if data, ok := f.(wire.StreamFrame); ok && data.Fin {
-			streamEnd = true
+		switch data := f.(type) {
+		case *wire.StreamFrame:
+			streamEnd = streamEnd || data.Fin
+		case wire.StreamFrame:
+			streamEnd = streamEnd || data.Fin
 		}
 		if ackElicits(f) {
 			ackEliciting = true
@@ -914,12 +917,57 @@ func (c *Connection) receivePacketLocked(h wire.Header, pnOff int, p []byte) err
 	return c.finishPathLocked()
 }
 
+func (c *Connection) handleStreamFrameLocked(level tlsquic.EncryptionLevel, x wire.StreamFrame) error {
+	if level != tlsquic.LevelEarly && level != tlsquic.LevelApplication {
+		return errors.New("transport: STREAM is forbidden at Initial/Handshake")
+	}
+	if c.retiredStreams.contains(x.StreamID) {
+		if final, closed := c.retiredStreams.finalSize(x.StreamID); closed {
+			return c.validateClosedStreamFrameLocked(x.StreamID, final, x.Offset, uint64(len(x.Data)), x.Fin)
+		}
+		return nil
+	}
+	st, err := c.getOrOpenPeerReceiveStreamLocked(x.StreamID)
+	if err != nil {
+		return err
+	}
+	if level == tlsquic.LevelEarly {
+		st.MarkEarlyData()
+	}
+	var receivedAt time.Time
+	if c.cfg.StreamTrace != nil {
+		receivedAt = time.Now()
+	}
+	if err := st.Receive(x.Offset, x.Data, x.Fin); err != nil {
+		if errors.Is(err, streams.ErrStreamReset) {
+			return nil
+		}
+		return err
+	}
+	if c.cfg.StreamTrace != nil {
+		c.cfg.StreamTrace(StreamEvent{Kind: StreamReceived, Conn: c, StreamID: x.StreamID, At: receivedAt, LockWait: c.receiveLockWait})
+		c.receiveLockWait = 0 // charge once per UDP input
+	}
+	// Receiving bytes does not return credit until the application
+	// consumes them. A canceled read discards incoming bytes immediately.
+	if st.ReadEnded() {
+		c.extendReceiveCreditLocked(st)
+		c.maybeReapStreamLocked(x.StreamID, st)
+	}
+	if level == tlsquic.LevelEarly {
+		c.acceptedEarly = true
+	}
+	return nil
+}
+
 func (c *Connection) handleFrameLocked(level tlsquic.EncryptionLevel, space int, f wire.Frame) error {
 	switch x := f.(type) {
 	case wire.PaddingFrame:
 		return nil
 	case wire.PingFrame:
 		return nil
+	case *wire.AckFrame:
+		return c.handleAckLocked(level, space, *x, nil)
 	case wire.AckFrame:
 		return c.handleAckLocked(level, space, x, nil)
 	case wire.PathAckFrame, wire.PathNewConnectionIDFrame, wire.PathRetireConnectionIDFrame, wire.PathAbandonFrame, wire.PathStatusFrame, wire.MaxPathIDFrame, wire.PathsBlockedFrame, wire.PathCIDsBlockedFrame:
@@ -936,47 +984,10 @@ func (c *Connection) handleFrameLocked(level tlsquic.EncryptionLevel, space int,
 			return c.tls.HandleCrypto(level, b)
 		}
 		return nil
+	case *wire.StreamFrame:
+		return c.handleStreamFrameLocked(level, *x)
 	case wire.StreamFrame:
-		if level != tlsquic.LevelEarly && level != tlsquic.LevelApplication {
-			return errors.New("transport: STREAM is forbidden at Initial/Handshake")
-		}
-		if c.retiredStreams.contains(x.StreamID) {
-			if final, closed := c.retiredStreams.finalSize(x.StreamID); closed {
-				return c.validateClosedStreamFrameLocked(x.StreamID, final, x.Offset, uint64(len(x.Data)), x.Fin)
-			}
-			return nil
-		}
-		st, err := c.getOrOpenPeerReceiveStreamLocked(x.StreamID)
-		if err != nil {
-			return err
-		}
-		if level == tlsquic.LevelEarly {
-			st.MarkEarlyData()
-		}
-		var receivedAt time.Time
-		if c.cfg.StreamTrace != nil {
-			receivedAt = time.Now()
-		}
-		if err := st.Receive(x.Offset, x.Data, x.Fin); err != nil {
-			if errors.Is(err, streams.ErrStreamReset) {
-				return nil
-			}
-			return err
-		}
-		if c.cfg.StreamTrace != nil {
-			c.cfg.StreamTrace(StreamEvent{Kind: StreamReceived, Conn: c, StreamID: x.StreamID, At: receivedAt, LockWait: c.receiveLockWait})
-			c.receiveLockWait = 0 // charge once per UDP input
-		}
-		// Receiving bytes does not return credit until the application
-		// consumes them. A canceled read discards incoming bytes immediately.
-		if st.ReadEnded() {
-			c.extendReceiveCreditLocked(st)
-			c.maybeReapStreamLocked(x.StreamID, st)
-		}
-		if level == tlsquic.LevelEarly {
-			c.acceptedEarly = true
-		}
-		return nil
+		return c.handleStreamFrameLocked(level, x)
 	case wire.NewTokenFrame:
 		if c.cfg.Role != Client || level != tlsquic.LevelApplication {
 			return errors.New("transport: invalid NEW_TOKEN sender or encryption level")
@@ -2716,16 +2727,6 @@ func (c *Connection) handleAckLocked(level tlsquic.EncryptionLevel, space int, x
 	if len(x.Ranges) == 0 || x.LargestAcked >= ps.next {
 		return errors.New("transport: ACK acknowledges an unsent packet number")
 	}
-	var local [4]recovery.Range
-	rs := local[:0]
-	if len(x.Ranges) > cap(rs) {
-		rs = make([]recovery.Range, len(x.Ranges))
-	} else {
-		rs = rs[:len(x.Ranges)]
-	}
-	for i, r := range x.Ranges {
-		rs[i] = recovery.Range{Smallest: r.Smallest, Largest: r.Largest}
-	}
 	if (*largest) < 0 || int64(x.LargestAcked) > (*largest) {
 		(*largest) = int64(x.LargestAcked)
 	}
@@ -2749,7 +2750,7 @@ func (c *Connection) handleAckLocked(level tlsquic.EncryptionLevel, space int, x
 	if x.ECN != nil {
 		ecn = &recovery.ECNCounts{ECT0: x.ECN.ECT0, ECT1: x.ECN.ECT1, CE: x.ECN.CE}
 	}
-	acked, lost, recErr := cc.AppendAcknowledged(c.ackScratch, recovery.Space(space), rs, ackDelay, ecn, time.Now())
+	acked, lost, recErr := cc.AppendAcknowledged(c.ackScratch, recovery.Space(space), x.Ranges, ackDelay, ecn, time.Now())
 	if recErr != nil {
 		return recErr
 	}
@@ -2778,6 +2779,10 @@ func (c *Connection) handleAckLocked(level tlsquic.EncryptionLevel, space int, x
 	}
 	if cap(acked) <= 128 {
 		c.ackScratch = acked[:0]
+	} else {
+		// A large ACK outgrew scratch after filling its original backing
+		// array. Clearing only the new slice would pin the first frames.
+		clear(c.ackScratch[:cap(c.ackScratch)])
 	}
 	defer clear(acked)
 	if space == 2 && r == nil && c.cfg.DiscoverMTU {

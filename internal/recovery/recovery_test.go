@@ -11,6 +11,28 @@ import (
 
 var epoch = time.Unix(1_700_000_000, 0)
 
+func TestAckAcrossContiguousSentHistory(t *testing.T) {
+	c := New(1200, 0)
+	for pn := uint64(10); pn <= 21; pn++ {
+		send(t, c, Application, pn, epoch, NotECT)
+	}
+	now := epoch.Add(time.Millisecond)
+	bad := []Range{{Smallest: 20, Largest: 21}, {Smallest: 15, Largest: 17}, {Smallest: 9, Largest: 11}}
+	if _, _, err := c.OnAckReceived(Application, bad, 0, now); !errors.Is(err, ErrAckForUnsentPacket) || c.BytesInFlight() != 12*1200 {
+		t.Fatalf("lowest range must be checked before delivery: %v, flight %d", err, c.BytesInFlight())
+	}
+	ack(t, c, Application, 10, 18, now, nil)
+	for i, ranges := range [][]Range{{{Smallest: 19, Largest: 20}, {Smallest: 15, Largest: 17}, {Smallest: 10, Largest: 11}}, {{Smallest: 10, Largest: 11}, {Smallest: 15, Largest: 17}, {Smallest: 19, Largest: 21}}} {
+		delivered, lost, err := c.OnAckReceived(Application, ranges, 0, now)
+		if err != nil || len(lost) != 0 || len(delivered) != 2-i || delivered[len(delivered)-1].Number != uint64(20+i) {
+			t.Fatalf("ack %v: delivered %v, lost %v, err %v", ranges, delivered, lost, err)
+		}
+	}
+	if c.BytesInFlight() != 0 {
+		t.Fatal(c.BytesInFlight())
+	}
+}
+
 func controller(t *testing.T, name string) *Controller {
 	t.Helper()
 	c := New(1200, 25*time.Millisecond)
@@ -48,7 +70,7 @@ func send(t *testing.T, c *Controller, s Space, pn uint64, at time.Time, mark EC
 
 func ack(t *testing.T, c *Controller, s Space, lo, hi uint64, at time.Time, ecn *ECNCounts) []SentPacket {
 	t.Helper()
-	_, lost, err := c.OnAckReceivedWithECN(s, []Range{{lo, hi}}, 0, ecn, at)
+	_, lost, err := c.OnAckReceivedWithECN(s, []Range{{Smallest: lo, Largest: hi}}, 0, ecn, at)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +108,7 @@ func TestRejectUnsentAckWithoutMutation(t *testing.T) {
 	c := New(1200, 0)
 	send(t, c, Initial, 0, epoch, NotECT)
 	send(t, c, Initial, 2, epoch, NotECT)
-	for _, rs := range [][]Range{{{0, 2}}, {{3, 3}}, {{0, 0}, {1, 1}}} {
+	for _, rs := range [][]Range{{{Smallest: 0, Largest: 2}}, {{Smallest: 3, Largest: 3}}, {{Smallest: 0, Largest: 0}, {Smallest: 1, Largest: 1}}} {
 		_, _, err := c.OnAckReceived(Initial, rs, 0, epoch.Add(time.Second))
 		if !errors.Is(err, ErrAckForUnsentPacket) && !errors.Is(err, ErrInvalidAck) {
 			t.Fatal(err)

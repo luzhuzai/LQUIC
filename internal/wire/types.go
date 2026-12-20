@@ -1,5 +1,7 @@
 package wire
 
+import "github.com/luzhuzai/LQUIC/internal/protocol"
+
 // Version is the 32-bit QUIC version on the wire.
 type Version uint32
 
@@ -50,7 +52,7 @@ type Header struct {
 }
 
 // AckRange is inclusive at both ends.
-type AckRange struct{ Smallest, Largest uint64 }
+type AckRange = protocol.PacketRange
 
 // ECNCounts carries the three ACK_ECN counters.
 type ECNCounts struct{ ECT0, ECT1, CE uint64 }

@@ -22,9 +22,9 @@ func TestAlarmAgainstFlightScan(t *testing.T) {
 			if next[s] > 0 {
 				high := rng.Uint64N(next[s])
 				low := high - rng.Uint64N(high+1)
-				ranges := []Range{{low, high}}
+				ranges := []Range{{Smallest: low, Largest: high}}
 				if low > 2 && step%2 == 0 {
-					ranges = append(ranges, Range{0, low - 2})
+					ranges = append(ranges, Range{Smallest: 0, Largest: low - 2})
 				}
 				if _, _, err := c.OnAckReceived(s, ranges, 0, now); err != nil {
 					t.Fatal(err)
@@ -100,7 +100,7 @@ func TestProbeLossKeepsWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, lost, err := c.OnAckReceived(Application, []Range{{1, 3}}, 0, now.Add(time.Millisecond))
+	_, lost, err := c.OnAckReceived(Application, []Range{{Smallest: 1, Largest: 3}}, 0, now.Add(time.Millisecond))
 	if err != nil || len(lost) != 1 || !lost[0].MTUProbe || c.BytesInFlight() != 0 || c.Congestion.Window < 12000 {
 		t.Fatal(lost, c.Congestion, err)
 	}

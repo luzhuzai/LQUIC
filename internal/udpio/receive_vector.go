@@ -20,13 +20,13 @@ import (
 // up to this limit. Reserve room for full-sized UDP datagrams, including
 // non-QUIC traffic. No receive storage stays on a socket sleeping in poll.
 const (
-	readBatch = 8
+	readBatch = 16
 	maxUDP    = 65535
 )
 
 // Reserve one shared batch in zero-initialized static memory. Short
 // datagrams touch just the first pages of each slot, without having to
-// allocate and zero a half-megabyte heap object when the socket starts.
+// allocate and zero a full batch on the heap when the socket starts.
 type receiveSlot [maxUDP + 1]byte
 
 var batchStorage [readBatch]receiveSlot

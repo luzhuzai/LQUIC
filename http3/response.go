@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -217,6 +218,55 @@ func (w *responseWriter) FlushError() error {
 func (w *responseWriter) Flush() { _ = w.FlushError() }
 
 func (w *responseWriter) Write(data []byte) (int, error) {
+	return w.write(data, nil)
+}
+
+var responseBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
+
+// ReadFrom lets io.Copy and http.ServeContent read directly behind room for
+// a DATA header. Each successful read is submitted immediately as one stream
+// write, even if the source pauses or fails before supplying another chunk.
+func (w *responseWriter) ReadFrom(r io.Reader) (int64, error) {
+	var storage []byte
+	if lr, ok := r.(*io.LimitedReader); ok && lr.N <= maxInlineBody {
+		b := smallBodyBuffers.Get().(*[dataFramePrefix + maxInlineBody]byte)
+		defer smallBodyBuffers.Put(b)
+		storage = b[:]
+	} else {
+		b := responseBuffers.Get().(*[32 << 10]byte)
+		defer responseBuffers.Put(b)
+		storage = b[:]
+	}
+	buf := storage[dataFramePrefix:]
+	var total int64
+	for empty := 0; ; {
+		n, err := r.Read(buf)
+		if n < 0 || n > len(buf) {
+			return total, errors.New("http3: invalid response body read count")
+		}
+		if n > 0 {
+			empty = 0
+			written, e := w.write(buf[:n], storage)
+			total += int64(written)
+			if e != nil {
+				return total, e
+			}
+		} else if err == nil {
+			empty++
+			if empty >= 100 {
+				return total, io.ErrNoProgress
+			}
+		}
+		if err == io.EOF {
+			return total, nil
+		}
+		if err != nil {
+			return total, err
+		}
+	}
+}
+
+func (w *responseWriter) write(data, storage []byte) (int, error) {
 	if err := w.writeDeadline.err(w.err); err != nil {
 		return 0, err
 	}
@@ -244,7 +294,11 @@ func (w *responseWriter) Write(data []byte) (int, error) {
 	if len(data) == 0 {
 		return 0, nil
 	}
-	w.err = writeFrame(w.stream, frameData, data)
+	if storage != nil {
+		w.err = writeAllHTTP3(w.stream, prependDataFrame(storage, len(data)))
+	} else {
+		w.err = writeFrame(w.stream, frameData, data)
+	}
 	if w.err != nil {
 		return 0, w.writeDeadline.err(w.err)
 	}
