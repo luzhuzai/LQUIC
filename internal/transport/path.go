@@ -245,6 +245,7 @@ func (c *Connection) finishPathLocked() error {
 	}
 	old := c.paths.active
 	c.mtu = mtuState{}
+	c.bulk = nil
 	c.paths.active, c.paths.candidate = v.path, nil
 	if old.Remote.Addr() != v.path.Remote.Addr() || old.Local.Addr() != v.path.Local.Addr() {
 		for _, ev := range c.recovery.ResetPath(time.Now()) {

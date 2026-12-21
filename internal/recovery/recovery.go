@@ -37,18 +37,18 @@ type Range = protocol.PacketRange
 // SentPacket records the recovery-relevant state for a sent QUIC packet.
 // Frames is opaque to this package and is returned when the packet is lost.
 type SentPacket struct {
+	SentAt          time.Time
+	Frames          []any
+	Number          uint64
+	historyID       uint64
+	Bytes           int
+	ECN             ECNMark
 	Early           bool // 0-RTT shares its packet number space with 1-RTT.
 	MTUProbe        bool
 	AppLimited      bool
-	Number          uint64
-	SentAt          time.Time
-	Bytes           int
 	AckEliciting    bool
 	InFlight        bool
 	Retransmittable bool
-	Frames          []any
-	ECN             ECNMark
-	historyID       uint64
 }
 
 type LossEvent struct {
@@ -282,15 +282,7 @@ func (c *Controller) OnPacketSent(space Space, p SentPacket) error {
 	// number in a range and provide its RTT sample (RFC 9002 §5.1).
 	if p.InFlight {
 		if len(d.sent) == cap(d.sent) {
-			if len(d.sent)*2 < cap(d.storage) {
-				n := copy(d.storage[:cap(d.storage)], d.sent)
-				clear(d.storage[n:cap(d.storage)])
-				d.sent = d.storage[:n]
-			} else {
-				d.storage = make([]SentPacket, len(d.sent), max(16, 2*len(d.sent)))
-				copy(d.storage, d.sent)
-				d.sent = d.storage
-			}
+			d.makeRoom()
 		}
 		d.sent = append(d.sent, p)
 		if p.AckEliciting && p.SentAt.After(d.latest) {
@@ -698,6 +690,23 @@ func (c *Controller) LossTime(space Space) time.Time {
 		return time.Time{}
 	}
 	return d.earliestLoss.Add(c.lossDelay())
+}
+
+// Keep a contiguous ACK prefix without retaining a second flight of
+// headroom. Reclaim a consumed quarter before growing by half. A prefix
+// slide copies at most three live entries per newly available slot.
+func (d *detector) makeRoom() {
+	n, capacity := len(d.sent), cap(d.storage)
+	if capacity > 0 && n <= capacity*3/4 {
+		copy(d.storage[:n], d.sent)
+		// consume already cleared the dead prefix. Only duplicate live
+		// records at the old tail can still pin retransmission data.
+		clear(d.storage[max(n, capacity-n):capacity])
+	} else {
+		d.storage = make([]SentPacket, n, max(16, n+n/2))
+		copy(d.storage, d.sent)
+	}
+	d.sent = d.storage[:n]
 }
 
 func (d *detector) consume(n int, kept []SentPacket) {

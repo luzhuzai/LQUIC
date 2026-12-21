@@ -116,6 +116,14 @@ func prepareMessage(block []byte, size int) (*frameBuffer, []byte) {
 	return store, store.data[len(b):store.n]
 }
 
+// appendData completes a HEADERS-only buffer. The caller has reserved
+// capacity for the declared response length and both frame prefixes.
+func (b *frameBuffer) appendData(data []byte) {
+	p, _ := wire.AppendVarInt(b.data[:b.n], frameData)
+	p, _ = wire.AppendVarInt(p, uint64(len(data)))
+	b.n = len(append(p, data...))
+}
+
 // Stream the implicit HEADERS and first DATA frame together without
 // waiting for a subsequent Write or the handler to return.
 func writeResponseStart(w io.Writer, block, data []byte) error {

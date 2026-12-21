@@ -7,18 +7,36 @@ import (
 )
 
 const (
+	// Keep the two common full STREAM lengths in separate size classes.
+	// Each block is independently recyclable after ACK, even when a gap
+	// keeps a neighboring packet outstanding.
+	minimumPathBlockSize = 1152
+	ethernetBlockSize    = 1408
 	streamBlockSize      = 1536
 	largeStreamBlockSize = packetbuf.Size
 )
 
+var minimumPathBlocks = sync.Pool{New: func() any { return new([minimumPathBlockSize]byte) }}
+var ethernetBlocks = sync.Pool{New: func() any { return new([ethernetBlockSize]byte) }}
 var streamBlocks = sync.Pool{New: func() any { return new([streamBlockSize]byte) }}
+
+func smallStreamBlock(n int) []byte {
+	switch {
+	case n <= minimumPathBlockSize:
+		return minimumPathBlocks.Get().(*[minimumPathBlockSize]byte)[:n]
+	case n <= ethernetBlockSize:
+		return ethernetBlocks.Get().(*[ethernetBlockSize]byte)[:n]
+	default:
+		return streamBlocks.Get().(*[streamBlockSize]byte)[:n]
+	}
+}
 
 func streamStorage(n int) ([]byte, bool) {
 	if n < 512 || n > largeStreamBlockSize {
 		return make([]byte, n), false
 	}
 	if n <= streamBlockSize {
-		return streamBlocks.Get().(*[streamBlockSize]byte)[:n], true
+		return smallStreamBlock(n), true
 	}
 	return packetbuf.Get()[:n], true
 }
@@ -75,8 +93,9 @@ func (f *StreamFrame) Detach() {
 // the returned length and submits the remaining bytes separately.
 func CopyStreamBlock(data []byte) []byte {
 	if len(data) <= streamBlockSize {
-		b := streamBlocks.Get().(*[streamBlockSize]byte)
-		return b[:copy(b[:], data)]
+		b := smallStreamBlock(len(data))
+		copy(b, data)
+		return b
 	}
 	return packetbuf.Copy(data[:min(len(data), largeStreamBlockSize)])
 }
@@ -85,6 +104,10 @@ func CopyStreamBlock(data []byte) []byte {
 // have changed, but the caller must preserve the base and capacity.
 func ReleaseStreamBlock(p []byte) {
 	switch cap(p) {
+	case minimumPathBlockSize:
+		minimumPathBlocks.Put((*[minimumPathBlockSize]byte)(p[:minimumPathBlockSize]))
+	case ethernetBlockSize:
+		ethernetBlocks.Put((*[ethernetBlockSize]byte)(p[:ethernetBlockSize]))
 	case streamBlockSize:
 		streamBlocks.Put((*[streamBlockSize]byte)(p[:streamBlockSize]))
 	case largeStreamBlockSize:

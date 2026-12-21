@@ -103,7 +103,7 @@ func (c *Connection) notePacketLocked(frames []wire.Frame, inFlight bool) {
 	p.MaxOutputBatch = max(p.MaxOutputBatch, len(c.out))
 	if !inFlight && len(frames) == 1 {
 		switch frames[0].(type) {
-		case wire.AckFrame, wire.PathAckFrame:
+		case wire.AckFrame, *wire.AckFrame, wire.PathAckFrame:
 			p.ACKOnly++
 		}
 	}

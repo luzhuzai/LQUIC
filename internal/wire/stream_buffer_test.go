@@ -48,3 +48,46 @@ func TestLargeStreamDataOwnership(t *testing.T) {
 		t.Fatal("detached probe overwritten")
 	}
 }
+
+func TestStreamBlockTransitions(t *testing.T) {
+	var f StreamFrame
+	source := bytes.Repeat([]byte("abc"), 1400)
+	for _, tc := range []struct{ n, capacity int }{
+		{511, 511}, {512, 1152}, {1145, 1152}, {1152, 1152},
+		{1153, 1408}, {1397, 1408}, {1408, 1408}, {1409, 1536},
+		{1536, 1536}, {1537, 4096}, {4096, 4096}, {4097, 4097},
+	} {
+		var probe StreamFrame
+		probe.OwnData(source[:tc.n])
+		if cap(probe.Data) != tc.capacity || !bytes.Equal(probe.Data, source[:tc.n]) {
+			t.Fatal("copy", tc, cap(probe.Data))
+		}
+		if len(f.Data) == 0 {
+			f.OwnData(source[:tc.n])
+		} else {
+			f.ExtendOwned(source[len(f.Data):tc.n])
+		}
+		if cap(f.Data) != tc.capacity || !bytes.Equal(f.Data, source[:tc.n]) {
+			t.Fatal("grow", tc, cap(f.Data))
+		}
+		probe.Data = probe.Data[:1]
+		probe.ReleaseData()
+	}
+}
+
+func TestStreamBlockDetachedAfterTruncation(t *testing.T) {
+	for _, n := range []int{1145, 1397, 1450} {
+		var f StreamFrame
+		body := bytes.Repeat([]byte{42}, n)
+		f.OwnData(body)
+		probe := f
+		probe.Detach()
+		f.Data = f.Data[:0]
+		f.ReleaseData()
+		f.OwnData(make([]byte, n))
+		if !bytes.Equal(probe.Data, body) {
+			t.Fatal("aliased probe", n)
+		}
+		f.ReleaseData()
+	}
+}

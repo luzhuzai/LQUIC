@@ -75,9 +75,22 @@ func (s *pnSpace) scheduleAck(now time.Time, immediate bool, delay time.Duration
 	s.ackPending = true
 }
 
-func (c *Connection) ackFrameLocked(space int) wire.AckFrame {
-	return c.buildAckLocked(space, &c.spaces[space])
+// Compose at most one ACK under the connection lock. The encoder and
+// feedback accounting consume this view before the next composition.
+// Recovery never retains ACKs, even when they accompany a STREAM.
+func (c *Connection) ackFrameLocked(space int) *wire.AckFrame {
+	c.txAck = c.buildAckLocked(space, &c.spaces[space])
+	return &c.txAck
 }
+
+func outgoingAck(frame wire.Frame) (wire.AckFrame, bool) {
+	if ack, ok := frame.(*wire.AckFrame); ok {
+		return *ack, true
+	}
+	ack, ok := frame.(wire.AckFrame)
+	return ack, ok
+}
+
 func (c *Connection) buildAckLocked(space int, s *pnSpace) wire.AckFrame {
 	f := wire.AckFrame{LargestAcked: s.ranges[0].Largest, Ranges: s.ranges}
 	if c.mp == nil && space == int(recovery.Application) && s.feedback != nil {
@@ -86,8 +99,8 @@ func (c *Connection) buildAckLocked(space int, s *pnSpace) wire.AckFrame {
 	if space == int(recovery.Application) {
 		f.Delay = uint64(max(0, time.Since(s.largestAt).Microseconds())) >> c.cfg.TransportParameters.AckDelayExponent
 	}
-	if e := s.ecn; e != (wire.ECNCounts{}) {
-		f.ECN = &e
+	if s.ecn != (wire.ECNCounts{}) {
+		f.ECN = &s.ecn
 	}
 	return f
 }

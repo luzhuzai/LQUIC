@@ -85,6 +85,9 @@ func (c *Connection) composeLocked(index, ordered int, frames []wire.Frame) ([]w
 }
 
 func (c *Connection) flushPendingLocked() error {
+	if c.holdBulkLocked() {
+		return nil
+	}
 	// Advance the head in O(1), compact once per batch. Splits may
 	// reallocate pending, so keep the new backing array in that case.
 	base := c.pending

@@ -165,7 +165,13 @@ func (w *responseWriter) writeHeader(status int, first []byte, finishing bool) {
 			return
 		}
 	}
-	if (!finishing && len(first) == 0) || len(first) > maxInlineBody || status != http.StatusOK ||
+	// A short fixed-size GET can also start with an explicit WriteHeader.
+	// Only hold the encoded headers if the peer has finished its request.
+	// An active upload can depend on seeing the response before it continues.
+	holdHeaders := !finishing && len(first) == 0 && status == http.StatusOK &&
+		w.expected > 0 && w.expected <= maxInlineBody && direct && w.expect == nil &&
+		!w.push && w.req.Method == http.MethodGet && transport.ReadEnded(w.stream)
+	if (!finishing && len(first) == 0 && !holdHeaders) || len(first) > maxInlineBody || status != http.StatusOK ||
 		w.req.Method == http.MethodHead || w.req.Method == http.MethodConnect ||
 		(w.expected >= 0 && int64(len(first)) > w.expected) {
 		w.err = w.peer.writeMarkedResponse(w.stream, h, status, w.neverIndex)
@@ -179,7 +185,9 @@ func (w *responseWriter) writeHeader(status int, first []byte, finishing bool) {
 	// Content-Length alone does not preclude a late TrailerPrefix
 	// field. Wait for the handler to return before committing FIN.
 	complete := int64(len(first)) == w.expected || finishing && w.expected < 0
-	if direct && complete && w.expect == nil && !w.push && len(block)+len(first) <= maxInlineMessage {
+	if holdHeaders && len(block)+int(w.expected) <= maxInlineMessage {
+		w.pending, _ = prepareMessage(block, 0)
+	} else if direct && complete && w.expect == nil && !w.push && len(block)+len(first) <= maxInlineMessage {
 		var payload []byte
 		w.pending, payload = prepareMessage(block, len(first))
 		copy(payload, first)
@@ -228,7 +236,8 @@ var responseBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
 // write, even if the source pauses or fails before supplying another chunk.
 func (w *responseWriter) ReadFrom(r io.Reader) (int64, error) {
 	var storage []byte
-	if lr, ok := r.(*io.LimitedReader); ok && lr.N <= maxInlineBody {
+	lr, _ := r.(*io.LimitedReader)
+	if lr != nil && lr.N <= maxInlineBody {
 		b := smallBodyBuffers.Get().(*[dataFramePrefix + maxInlineBody]byte)
 		defer smallBodyBuffers.Put(b)
 		storage = b[:]
@@ -250,6 +259,14 @@ func (w *responseWriter) ReadFrom(r io.Reader) (int64, error) {
 			total += int64(written)
 			if e != nil {
 				return total, e
+			}
+			// A complete fixed-length write may still be buffered. The
+			// source can pause before reporting EOF, so deliver the body
+			// before pulling again. An exhausted CopyN limit cannot block.
+			if w.pending != nil && err == nil && (lr == nil || lr.N > 0) {
+				if e := w.flushPending(false); e != nil {
+					return total, e
+				}
 			}
 		} else if err == nil {
 			empty++
@@ -294,7 +311,15 @@ func (w *responseWriter) write(data, storage []byte) (int, error) {
 	if len(data) == 0 {
 		return 0, nil
 	}
-	if storage != nil {
+	if b := w.pending; b != nil {
+		// Only an explicit HEADERS-only buffer can have remaining length.
+		// A partial write starts streaming immediately. A complete body
+		// waits for Flush, a push promise, trailers or the handler return.
+		b.appendData(data)
+		if int64(len(data)) < w.expected {
+			w.err = w.flushPending(false)
+		}
+	} else if storage != nil {
 		w.err = writeAllHTTP3(w.stream, prependDataFrame(storage, len(data)))
 	} else {
 		w.err = writeFrame(w.stream, frameData, data)

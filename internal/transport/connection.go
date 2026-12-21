@@ -145,6 +145,8 @@ type Connection struct {
 	queuedAt                                      time.Time
 	order                                         []queuedFrame
 	ackScratch                                    []recovery.SentPacket
+	txAck                                         wire.AckFrame
+	bulk                                          *bulkWindow
 	mtu                                           mtuState
 	more                                          bool
 	reclaimed                                     [2]uint64
@@ -215,6 +217,7 @@ type Connection struct {
 	cachedPeerTP   *TransportParameters
 
 	handshakeConfirmed        bool
+	tlsInput                  bool
 	earlyDiscardAt            time.Time
 	handshakeDeadline         time.Time
 	lastPacketReceived        time.Time
@@ -630,8 +633,9 @@ func (c *Connection) handleInputLocked(datagram []byte, path Path, ecn uint8, ba
 		// A coalesced Initial followed by 0-RTT must let TLS process the
 		// ClientHello and install the early read secret before opening the
 		// following packet. Pump after each packet while retaining one final
-		// flush for the whole UDP datagram.
-		if c.state < StateClosing {
+		// flush for the whole UDP datagram. After confirmation only new
+		// contiguous CRYPTO input can have queued more TLS events.
+		if c.state < StateClosing && (!c.handshakeConfirmed || c.tlsInput) {
 			if err := c.pumpTLSLocked(); err != nil {
 				protocolErr := fmt.Errorf("transport: TLS processing after packet type=%d: %w", h.Type, err)
 				c.initiateTransportCloseLocked(errorCode(err), 0, protocolErr.Error())
@@ -714,6 +718,9 @@ func (c *Connection) OnTimer(now time.Time) error {
 	if selected, at := c.recovery.LossAlarm(); !c.primaryAbandonedLocked() && !at.IsZero() && !now.Before(at) {
 		space := int(selected)
 		lost, probe := c.recovery.OnLossDetectionTimeout(recovery.Space(space), now)
+		if c.bulk != nil && (probe || len(lost) > 0) {
+			*c.bulk = bulkWindow{}
+		}
 		if space == 2 && c.cfg.DiscoverMTU {
 			for _, p := range lost {
 				c.mtuResult(p, false)
@@ -982,6 +989,7 @@ func (c *Connection) handleFrameLocked(level tlsquic.EncryptionLevel, space int,
 			return err
 		}
 		if len(b) > 0 {
+			c.tlsInput = true
 			return c.tls.HandleCrypto(level, b)
 		}
 		return nil
@@ -1218,6 +1226,7 @@ func (c *Connection) pumpTLSLocked() error {
 		e := c.tls.NextEvent()
 		switch e.Kind {
 		case tlsquic.NoEvent:
+			c.tlsInput = false
 			return nil
 		case tlsquic.ReadKeys:
 			if e.Err != nil {
@@ -1828,7 +1837,8 @@ func (c *Connection) sendOnRouteLocked(level tlsquic.EncryptionLevel, frames []w
 		// Only the tail of a drained queue can be application limited. A
 		// partially utilized packet batch near cwnd still needs ACK growth.
 		consumed := len(frames)
-		if _, ok := frames[0].(wire.AckFrame); ok {
+		switch frames[0].(type) {
+		case wire.AckFrame, *wire.AckFrame:
 			consumed--
 		}
 		cc.SetAppLimited(len(c.pending) <= consumed && cc.BytesInFlight()+size < cc.Congestion.Window/2)
@@ -1851,7 +1861,7 @@ func (c *Connection) sendOnRouteLocked(level tlsquic.EncryptionLevel, frames []w
 			if ack, ok := frame.(wire.PathAckFrame); ok && c.keyUpdate.responsePath == ack.PathID {
 				c.keyUpdate.noteAckPacketSent(ack.Ranges)
 			}
-			if ack, ok := frame.(wire.AckFrame); ok && c.keyUpdate.responsePath == 0 {
+			if ack, ok := outgoingAck(frame); ok && c.keyUpdate.responsePath == 0 {
 				c.keyUpdate.noteAckPacketSent(ack.Ranges)
 				if c.mp == nil && len(ack.Ranges) > 1 {
 					ps.sentFeedback(pn, ack.LargestAcked)
@@ -2429,6 +2439,9 @@ func (c *Connection) updateCreditLocked(st *streams.Stream, reading bool) bool {
 	return before != len(c.pending)
 }
 
+// ReadEnded checks for a terminal read without allocating a ReadDone channel.
+func ReadEnded(s *Stream) bool { return s.inner.ReadEnded() }
+
 // ReadDone signals EOF, cancellation, reset, or connection shutdown.
 func (s *Stream) ReadDone() <-chan struct{} { return s.inner.ReadDone() }
 
@@ -2758,11 +2771,15 @@ func (c *Connection) handleAckLocked(level tlsquic.EncryptionLevel, space int, x
 	if x.ECN != nil {
 		ecn = &recovery.ECNCounts{ECT0: x.ECN.ECT0, ECT1: x.ECN.ECT1, CE: x.ECN.CE}
 	}
-	acked, lost, recErr := cc.AppendAcknowledged(c.ackScratch, recovery.Space(space), x.Ranges, ackDelay, ecn, time.Now())
+	now, before := time.Now(), cc.BytesInFlight()
+	acked, lost, recErr := cc.AppendAcknowledged(c.ackScratch, recovery.Space(space), x.Ranges, ackDelay, ecn, now)
 	if recErr != nil {
 		return recErr
 	}
 	if c.mp == nil && space == int(recovery.Application) {
+		if c.bulk != nil || before >= bulkFloor/2 {
+			c.observeBulk(now, before, len(lost) != 0)
+		}
 		if feedback := c.spaces[space].feedback; feedback != nil {
 			feedback.confirm(x.Ranges)
 		}
