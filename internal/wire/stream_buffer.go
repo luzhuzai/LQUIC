@@ -114,3 +114,20 @@ func ReleaseStreamBlock(p []byte) {
 		packetbuf.Put((*[largeStreamBlockSize]byte)(p[:largeStreamBlockSize]))
 	}
 }
+
+// StreamBlockRoom returns the capacity of a pooled send block for a
+// payload. Keep payload sizing and the allocator's size classes together.
+func StreamBlockRoom(n int) int {
+	switch {
+	case n < 512, n > largeStreamBlockSize:
+		return n
+	case n <= minimumPathBlockSize:
+		return minimumPathBlockSize
+	case n <= ethernetBlockSize:
+		return ethernetBlockSize
+	case n <= streamBlockSize:
+		return streamBlockSize
+	default:
+		return largeStreamBlockSize
+	}
+}

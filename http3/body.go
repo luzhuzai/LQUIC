@@ -359,7 +359,7 @@ func (b *messageBody) Read(dst []byte) (n int, err error) {
 	if uint64(len(dst)) > b.remaining {
 		dst = dst[:b.remaining]
 	}
-	n, err = b.stream.Read(dst)
+	n, err = transport.ReadData(b.stream, dst)
 	b.remaining -= uint64(n)
 	b.read += int64(n)
 	if err == io.EOF {
@@ -411,9 +411,12 @@ var smallBodyBuffers = sync.Pool{New: func() any { return new([dataFramePrefix +
 
 // Reserve a byte for DATA and at most four bytes for its length.
 // Frame each read immediately, including short reads from a streaming body.
-const dataFramePrefix = 5
+const (
+	dataFramePrefix = 5
+	uploadChunk     = 16 << 10
+)
 
-var requestBuffers = sync.Pool{New: func() any { return new([dataFramePrefix + (16 << 10)]byte) }}
+var requestBuffers = sync.Pool{New: func() any { return new([dataFramePrefix + uploadChunk]byte) }}
 
 func prependDataFrame(storage []byte, n int) []byte {
 	start := dataFramePrefix - 1 - wire.VarIntLen(uint64(n))
@@ -437,6 +440,31 @@ type requestUpload struct {
 // Read. Fall back to streaming if the wrapper representation ever changes.
 var memoryBodyWrapper = reflect.TypeOf(io.NopCloser((*bytes.Reader)(nil)))
 
+func memoryReader(body io.ReadCloser, size int64) io.WriterTo {
+	if body == nil {
+		return nil
+	}
+	v := reflect.ValueOf(body)
+	if v.Type() != memoryBodyWrapper || v.Kind() != reflect.Struct || v.NumField() != 1 || !v.Field(0).CanInterface() {
+		return nil
+	}
+	switch r := v.Field(0).Interface().(type) {
+	case *bytes.Buffer:
+		if r != nil && int64(r.Len()) == size {
+			return r
+		}
+	case *bytes.Reader:
+		if r != nil && int64(r.Len()) == size {
+			return r
+		}
+	case *strings.Reader:
+		if r != nil && int64(r.Len()) == size {
+			return r
+		}
+	}
+	return nil
+}
+
 func canInlineRequest(req *http.Request, block []byte) bool {
 	if req.Method == http.MethodConnect || len(req.Trailer) != 0 || len(block) > maxInlineMessage {
 		return false
@@ -452,19 +480,7 @@ func canInlineRequest(req *http.Request, block []byte) bool {
 	if req.ContentLength <= 0 || req.ContentLength > maxInlineBody || len(block)+int(req.ContentLength) > maxInlineMessage {
 		return false
 	}
-	v := reflect.ValueOf(req.Body)
-	if v.Type() != memoryBodyWrapper || v.Kind() != reflect.Struct || v.NumField() != 1 || !v.Field(0).CanInterface() {
-		return false
-	}
-	switch r := v.Field(0).Interface().(type) {
-	case *bytes.Buffer:
-		return r != nil && r.Len() == int(req.ContentLength)
-	case *bytes.Reader:
-		return r != nil && r.Len() == int(req.ContentLength)
-	case *strings.Reader:
-		return r != nil && r.Len() == int(req.ContentLength)
-	}
-	return false
+	return memoryReader(req.Body, req.ContentLength) != nil
 }
 
 func prepareRequest(block []byte, req requestUpload) (*frameBuffer, error) {
@@ -479,15 +495,92 @@ func prepareRequest(block []byte, req requestUpload) (*frameBuffer, error) {
 	return store, nil
 }
 
-func (p *peerControlState) sendBody(stream *transport.Stream, req requestUpload) error {
-	if req.Body != nil && req.Body != http.NoBody {
+// An exact-length byte source can stream one DATA frame directly to the
+// QUIC writer. strings.Reader.WriteTo would convert the entire string into
+// a byte slice. Custom bodies must keep incremental length and EOF checks.
+func (req requestUpload) byteSource() io.WriterTo {
+	if req.ContentLength <= maxInlineBody || uint64(req.ContentLength) > wire.MaxVarInt {
+		return nil
+	}
+	switch r := memoryReader(req.Body, req.ContentLength).(type) {
+	case *bytes.Buffer, *bytes.Reader:
+		return r
+	}
+	return nil
+}
+
+// Coalesce the DATA prefix with HEADERS before the first upload write.
+// prepareMessage reserves enough space for both frame headers, even for
+// an eight-byte DATA length. Release scratch space before writing the body.
+func (req requestUpload) writeHead(stream *transport.Stream, block []byte) (io.WriterTo, error) {
+	if len(block) <= maxInlineMessage {
+		if src := req.byteSource(); src != nil {
+			b, _ := prepareMessage(block, 0)
+			buf, _ := wire.AppendVarInt(b.data[:b.n], frameData)
+			buf, _ = wire.AppendVarInt(buf, uint64(req.ContentLength))
+			_, err := stream.Write(buf)
+			inlineFrames.Put(b)
+			return src, err
+		}
+	}
+	return nil, writeFrame(stream, frameHeaders, block)
+}
+
+// Match the streaming uploader's write quantum so a large in-memory body
+// can release the stream lock between admissions. Submit FIN with the last
+// slice when no trailers need to follow.
+type uploadSink struct {
+	stream    *transport.Stream
+	remaining int64
+	fin       bool
+}
+
+func (u *uploadSink) Write(p []byte) (int, error) {
+	if int64(len(p)) > u.remaining {
+		return 0, http.ErrContentLength
+	}
+	total := 0
+	for len(p) != 0 {
+		part := p[:min(len(p), uploadChunk)]
+		if u.fin && int64(len(part)) == u.remaining {
+			n, err := u.stream.WriteFinal(part)
+			u.remaining -= int64(n)
+			return total + n, err
+		}
+		n, err := u.stream.Write(part)
+		total += n
+		u.remaining -= int64(n)
+		if err != nil {
+			return total, err
+		}
+		if n != len(part) {
+			return total, io.ErrShortWrite
+		}
+		p = p[n:]
+	}
+	return total, nil
+}
+
+func (p *peerControlState) sendBody(stream *transport.Stream, req requestUpload, src io.WriterTo) error {
+	if src != nil {
+		sink := uploadSink{stream: stream, remaining: req.ContentLength, fin: len(req.Trailer) == 0}
+		if _, err := src.WriteTo(&sink); err != nil {
+			return err
+		}
+		if sink.remaining != 0 {
+			return http.ErrContentLength
+		}
+		if sink.fin {
+			return nil
+		}
+	} else if req.Body != nil && req.Body != http.NoBody {
 		var storage []byte
 		if req.ContentLength > 0 && req.ContentLength <= maxInlineBody {
 			b := smallBodyBuffers.Get().(*[dataFramePrefix + maxInlineBody]byte)
 			defer smallBodyBuffers.Put(b)
 			storage = b[:]
 		} else {
-			b := requestBuffers.Get().(*[dataFramePrefix + (16 << 10)]byte)
+			b := requestBuffers.Get().(*[dataFramePrefix + uploadChunk]byte)
 			defer requestBuffers.Put(b)
 			storage = b[:]
 		}

@@ -104,3 +104,61 @@ func TestReceiveVectorIsolatesPeersAndDatagrams(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectedVectorOwnsOnlyReturnedPackets(t *testing.T) {
+	v := connectedVector()
+	defer releaseVector(v)
+	if v.owned == nil || len(v.data) != readBatch {
+		t.Fatal("missing shared connected storage")
+	}
+	other := connectedVector()
+	defer releaseVector(other)
+	if other == v || other.owned != nil || &other.data[0] == &v.data[0] {
+		t.Fatal("busy reader did not get separate storage")
+	}
+	s := &Socket{remote: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 4433}}
+	var held []receivedPacket
+	sizes := []int{0, shortDatagramSize, shortDatagramSize + 1, 1200, pathDatagramSize, pathDatagramSize + 1, datagramSize, datagramSize + 1, largeDatagramSize, largeDatagramSize + 1, maxUDP}
+	for i, n := range sizes {
+		// Simulate the kernel filling the same slot while earlier
+		// datagrams are still queued for the connection.
+		h := &v.headers[0]
+		b := &v.owned.iov[0]
+		old := v.owned.head[0]
+		if h.Iov != &b[0] || h.Iovlen != 2 || h.Name != nil ||
+			b[0].Base != &old[0] || b[0].Len != pathDatagramSize ||
+			b[1].Base != &v.data[0][pathDatagramSize] || b[1].Len != maxUDP-pathDatagramSize {
+			t.Fatal("incorrect receive vector layout")
+		}
+		data := bytes.Repeat([]byte{byte(i + 1)}, n)
+		copied := copy(old[:], data)
+		copy(v.data[0][pathDatagramSize:], data[copied:])
+		h.SetControllen(0)
+		h.Flags = 0
+		setVectorLength(&h.dataLen, n)
+		held = s.appendVectorPacket(held, v, 0)
+		if len(held) != i+1 {
+			t.Fatal("unexpected split")
+		}
+		direct := n > shortDatagramSize && n <= pathDatagramSize
+		if (old != v.owned.head[0]) != direct || (n > 0 && &held[i].data[0] == &old[0]) != direct {
+			t.Fatalf("unexpected buffer transfer for length %d", n)
+		}
+		clear(v.owned.head[0][:])
+		clear(v.data[0][:])
+	}
+	for i, p := range held {
+		if p.err != nil || p.addr != s.remote || !bytes.Equal(p.data, bytes.Repeat([]byte{byte(i + 1)}, sizes[i])) {
+			t.Fatalf("packet %d changed after slot reuse", i)
+		}
+		if sizes[i] > datagramSize && sizes[i] <= largeDatagramSize {
+			if cap(p.data) != largeDatagramSize || !bytes.Equal(p.data[sizes[i]:largeDatagramSize], make([]byte, largeDatagramSize-sizes[i])) {
+				t.Fatalf("shared large block %d contains stale bytes", i)
+			}
+		}
+		ReleaseDatagram(p.data)
+	}
+}
+
+// Linux reports a 32-bit mmsghdr length, Darwin uses size_t.
+func setVectorLength[T uint32 | uint64](dst *T, n int) { *dst = T(n) }

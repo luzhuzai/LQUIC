@@ -37,6 +37,7 @@ type receiveVector struct {
 	addr    [readBatch]unix.RawSockaddrInet4
 	control [readBatch][128]byte
 	data    []receiveSlot
+	owned   *receiveHeads
 }
 
 func newReceiveVector(count int) *receiveVector {
@@ -58,6 +59,47 @@ func vectorFor(storage []receiveSlot) *receiveVector {
 	return v
 }
 
+// A connected IPv4 socket has a single peer. Its Linux recvmmsg vector
+// can omit the per-message source address and put the normal MTU directly
+// in independently recyclable blocks. A second iovec receives the suffix
+// of an oversized datagram or GRO aggregate without truncation.
+type receiveHeads struct {
+	head [readBatch]*[pathDatagramSize]byte
+	iov  [readBatch][2]unix.Iovec
+}
+
+func (h *receiveHeads) replace(i int) {
+	h.head[i] = pathDatagrams.Get().(*[pathDatagramSize]byte)
+	h.iov[i][0].Base = &h.head[i][0]
+}
+
+// One process-wide vector. Idle connections retain no private packets,
+// and ordinary receives never touch the backing pages for the suffix.
+var connectedStorage [readBatch]receiveSlot
+var connectedSpare atomic.Pointer[receiveVector]
+var connectedInit sync.Once
+
+func connectedVector() *receiveVector {
+	connectedInit.Do(func() {
+		h := new(receiveHeads)
+		v := &receiveVector{data: connectedStorage[:], owned: h}
+		for i := range v.data {
+			h.replace(i)
+			h.iov[i][0].SetLen(pathDatagramSize)
+			h.iov[i][1].Base = &v.data[i][pathDatagramSize]
+			h.iov[i][1].SetLen(maxUDP - pathDatagramSize)
+			v.headers[i].Iov = &h.iov[i][0]
+			v.headers[i].Iovlen = 2
+			v.headers[i].Control = &v.control[i][0]
+		}
+		connectedSpare.Store(v)
+	})
+	if v := connectedSpare.Swap(nil); v != nil {
+		return v
+	}
+	return acquireVector()
+}
+
 // Share a full batch across collections. A concurrent reader can still
 // make progress with a single full-size datagram while it is in use.
 var receiveVectors = sync.Pool{New: func() any { return newReceiveVector(1) }}
@@ -73,7 +115,9 @@ func acquireVector() *receiveVector {
 }
 
 func releaseVector(v *receiveVector) {
-	if len(v.data) == readBatch {
+	if v.owned != nil {
+		connectedSpare.Store(v)
+	} else if len(v.data) == readBatch {
 		spareVector.Store(v)
 	} else {
 		receiveVectors.Put(v)
@@ -95,14 +139,24 @@ type receiver struct {
 	batch      *receiveVector
 	pos, count int
 	errno      syscall.Errno
+	connected  bool
 }
 
 func (r *receiver) recv(fd uintptr) bool {
-	v := acquireVector()
+	var v *receiveVector
+	if r.connected {
+		v = connectedVector()
+	} else {
+		v = acquireVector()
+	}
+	nameLen := uint32(unix.SizeofSockaddrInet4)
+	if v.owned != nil {
+		nameLen = 0
+	}
 	for {
 		for i := range v.data {
 			h := &v.headers[i]
-			h.Namelen = unix.SizeofSockaddrInet4
+			h.Namelen = nameLen
 			h.SetControllen(len(v.control[i]))
 			h.Flags, h.dataLen = 0, 0
 		}
@@ -133,6 +187,7 @@ func (s *Socket) setupReceiver() {
 	if s.raw != nil {
 		s.rx.ready = s.rx.inline[:0]
 		s.rx.raw = s.raw
+		s.rx.connected = runtime.GOOS == "linux" && s.remote != nil
 		s.rx.read = s.rx.recv
 	}
 }
@@ -188,24 +243,58 @@ func (s *Socket) readVectorDatagram() ([]byte, *net.UDPAddr, uint8, bool, error)
 }
 
 func (s *Socket) appendVectorPacket(ready []receivedPacket, v *receiveVector, i int) []receivedPacket {
-	h, a := v.headers[i], v.addr[i]
+	h := &v.headers[i]
 	if h.Flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || uint64(h.Controllen) > uint64(len(v.control[i])) || h.dataLen > maxUDP {
 		return append(ready, receivedPacket{err: io.ErrShortBuffer})
 	}
-	if a.Family != unix.AF_INET || h.Namelen != unix.SizeofSockaddrInet4 {
-		return append(ready, receivedPacket{err: syscall.EINVAL})
-	}
-	ap := netip.AddrPortFrom(netip.AddrFrom4(a.Addr), binary.BigEndian.Uint16((*[2]byte)(unsafe.Pointer(&a.Port))[:]))
-	if s.lastRemote == nil || s.lastRemote.AddrPort() != ap {
-		s.lastRemote = net.UDPAddrFromAddrPort(ap)
-	}
 	mark, seg := parseControl(v.control[i][:h.Controllen])
+	addr := s.remote
+	data := v.data[i][:h.dataLen]
+	if heads := v.owned; heads != nil {
+		first := len(data)
+		if seg > 0 {
+			first = min(first, seg)
+		}
+		head := heads.head[i][:]
+		var packet []byte
+		if first > pathDatagramSize {
+			packet = copyOversizedDatagram(head, data[pathDatagramSize:first])
+		} else {
+			// The first segment can leave with the head. Restore only
+			// the bytes from later segments that landed in this iovec.
+			if first < len(data) {
+				split := min(len(data), pathDatagramSize)
+				copy(data[first:split], head[first:split])
+				clear(head[first:])
+			}
+			packet = head[:first]
+			if first <= shortDatagramSize {
+				packet = CopyDatagram(packet)
+			} else {
+				heads.replace(i)
+			}
+		}
+		ready = append(ready, receivedPacket{data: packet, addr: addr, mark: mark})
+		if first == len(data) {
+			return ready
+		}
+		data = data[first:]
+	} else {
+		a := &v.addr[i]
+		if a.Family != unix.AF_INET || h.Namelen != unix.SizeofSockaddrInet4 {
+			return append(ready, receivedPacket{err: syscall.EINVAL})
+		}
+		ap := netip.AddrPortFrom(netip.AddrFrom4(a.Addr), binary.BigEndian.Uint16((*[2]byte)(unsafe.Pointer(&a.Port))[:]))
+		if s.lastRemote == nil || s.lastRemote.AddrPort() != ap {
+			s.lastRemote = net.UDPAddrFromAddrPort(ap)
+		}
+		addr = s.lastRemote
+	}
 	// Each vector entry may itself be a GRO aggregate. Copy straight
 	// into individually owned buffers, preserving a shorter final segment.
-	data := v.data[i][:h.dataLen]
 	for seg > 0 && len(data) > seg {
-		ready = append(ready, receivedPacket{data: CopyDatagram(data[:seg]), addr: s.lastRemote, mark: mark})
+		ready = append(ready, receivedPacket{data: CopyDatagram(data[:seg]), addr: addr, mark: mark})
 		data = data[seg:]
 	}
-	return append(ready, receivedPacket{data: CopyDatagram(data), addr: s.lastRemote, mark: mark})
+	return append(ready, receivedPacket{data: CopyDatagram(data), addr: addr, mark: mark})
 }

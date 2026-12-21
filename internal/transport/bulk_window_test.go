@@ -77,7 +77,7 @@ func TestBulkWindowExemptions(t *testing.T) {
 	c.bulk.target = bulkFloor
 	q := queuedFrame{level: tlsquic.LevelApplication, frame: &flightStream{StreamFrame: wire.StreamFrame{Data: make([]byte, 1300)}}}
 	c.pending = []queuedFrame{q, q}
-	if !c.holdBulkLocked() {
+	if !c.holdBulkLocked() || !c.bulk.confirmed {
 		t.Fatal("missing bulk hold")
 	}
 	c.streamPriorities = map[uint64]StreamPriority{3: {Urgency: 0}}
@@ -85,7 +85,8 @@ func TestBulkWindowExemptions(t *testing.T) {
 		t.Fatal("idle priority stream disabled bulk scheduling")
 	}
 	c.streamPriorities[0] = StreamPriority{Urgency: 1}
-	if c.holdBulkLocked() {
+	c.bulk.confirmed = false
+	if c.holdBulkLocked() || c.bulk.confirmed {
 		t.Fatal("active priority stream held")
 	}
 	c.streamPriorities = nil
@@ -138,4 +139,60 @@ func TestBulkWindowAllowsFeedbackWhileHeld(t *testing.T) {
 			t.Fatal("data did not resume", err, len(c.pending))
 		}
 	})
+}
+
+func TestBulkWindowSingleRefillHint(t *testing.T) {
+	now := time.Unix(77, 0)
+	const base = time.Millisecond
+	var w bulkWindow
+	for i := 0; i < 5; i++ {
+		w.observe(now, 100000, 4*time.Millisecond, base)
+		now = now.Add(time.Millisecond)
+	}
+	if w.target < bulkFloor || !w.hold(w.target) {
+		t.Fatal(w)
+	}
+	w.confirmed = true // a non-exempt batch hit this limit
+	active := w
+	w.drain(now)
+	w.drain(now.Add(20 * time.Millisecond))
+	if w.hint != active.target+bulkTurn || w.target != 0 || w.waiting || w.hold(2*bulkFloor) {
+		t.Fatal("drained flow still held or hint missing", w)
+	}
+	for _, tc := range []struct{ gap, rtt time.Duration }{{250 * time.Millisecond, base}, {time.Millisecond, 3 * time.Millisecond}} {
+		test := w
+		test.observe(now.Add(tc.gap), 100000, tc.rtt, tc.rtt)
+		if test.target != 0 || test.inherited || test.hint != 0 {
+			t.Fatal("ineligible path reused hint", test)
+		}
+	}
+	idle := active
+	idle.drain(now.Add(22 * time.Millisecond))
+	if idle != (bulkWindow{}) {
+		t.Fatal("stale estimate", idle)
+	}
+	now = now.Add(150 * time.Millisecond)
+	w.observe(now, 100000, base, base)
+	if w.target != active.target+bulkTurn || !w.inherited || !w.hold(w.target) {
+		t.Fatal(w)
+	}
+	used := w
+	used.drain(now)
+	if used != (bulkWindow{}) {
+		t.Fatal("inherited hint refreshed without new measurement", used)
+	}
+	w.observe(now.Add(2*time.Millisecond), 100000, base, base)
+	if w.target != 0 || w.waiting || w.inherited {
+		t.Fatal("clean interval did not clear hint", w)
+	}
+}
+
+func TestBulkHintInvalidatedOnLoss(t *testing.T) {
+	st, _ := queuedStream(t, 1<<20)
+	c := st.conn
+	c.bulk = &bulkWindow{hint: bulkFloor, revisitUntil: time.Now().Add(time.Second)}
+	c.observeBulk(time.Now(), bulkFloor, true)
+	if *c.bulk != (bulkWindow{}) {
+		t.Fatal("loss left a refill hint")
+	}
 }

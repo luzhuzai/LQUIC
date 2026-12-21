@@ -222,3 +222,61 @@ func TestLargeStreamFallback(t *testing.T) {
 		t.Fatal("split corrupted stream")
 	}
 }
+
+func TestManagedPayloadFitsOriginalBlock(t *testing.T) {
+	st, _ := queuedStream(t, 1<<20)
+	c := st.conn
+	c.handshakeConfirmed = true
+	c.cfg.PeerConnID = make([]byte, 8)
+	for limit := 1200; limit <= standardPayload; limit++ {
+		c.cfg.MaxDatagramSize = limit
+		for _, id := range []uint64{0, 64, 16384, 1 << 30} {
+			n := c.streamPayload(id)
+			base := limit - 1 - wire.MaxConnectionIDLen - 4 - 16 - 1 - 8 - 4 - wire.VarIntLen(id)
+			b := wire.CopyStreamBlock(make([]byte, base))
+			if n < base || n > cap(b) || n+1+len(c.cfg.PeerConnID)+4+16+1+8+2+wire.VarIntLen(id) > limit {
+				t.Fatalf("limit %d stream %d payload %d baseline %d block %d", limit, id, n, base, cap(b))
+			}
+			wire.ReleaseStreamBlock(b)
+		}
+	}
+	for limit, want := range map[int]int{1200: 1152, standardPayload: 1408} {
+		c.cfg.MaxDatagramSize = limit
+		if got := c.streamPayload(0); got != want {
+			t.Fatalf("limit %d payload %d want %d", limit, got, want)
+		}
+	}
+}
+
+func TestManagedPayloadRechecksCIDAndCredit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		st, _ := queuedStream(t, 1<<20)
+		c := st.conn
+		c.cfg.MaxDatagramSize, c.handshakeConfirmed = standardPayload, true
+		c.cfg.PeerConnID = make([]byte, 8)
+		c.writes.UpdatePayload(c.streamPayloadBase())
+		want := bytes.Repeat([]byte{17, 31}, 704)
+		if n, err := st.WriteFinal(want); err != nil || n != len(want) {
+			t.Fatal(n, err)
+		}
+		cc := &c.recovery.Congestion
+		cc.BytesInFlight = cc.Window
+		if err := c.flushLocked(); err != nil || len(c.pending) != 1 || len(c.out) != 0 || c.perf.CongestionBlocked != 1 {
+			t.Fatal(err, len(c.pending), len(c.out), c.perf.CongestionBlocked)
+		}
+		c.cfg.PeerConnID = make([]byte, wire.MaxConnectionIDLen)
+		c.fitStreamLocked(0)
+		if len(c.pending) != 2 {
+			t.Fatal("expected split after destination CID changed")
+		}
+		a, b := mustStream(c.pending[0].frame), mustStream(c.pending[1].frame)
+		if a.Fin || !b.Fin || a.Offset != 0 || b.Offset != uint64(len(a.Data)) ||
+			!bytes.Equal(a.Data, want[:len(a.Data)]) || !bytes.Equal(b.Data, want[len(a.Data):]) {
+			t.Fatal("incorrect data, offset or FIN")
+		}
+		cc.BytesInFlight = 0
+		if err := c.flushLocked(); err != nil || len(c.pending) != 0 || len(c.out) == 0 {
+			t.Fatal(err, len(c.pending), len(c.out))
+		}
+	})
+}

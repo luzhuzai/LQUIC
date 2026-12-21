@@ -1658,6 +1658,12 @@ func (c *Connection) sendOnRouteLocked(level tlsquic.EncryptionLevel, frames []w
 		}
 		frames = []wire.Frame{wire.PingFrame{}}
 	}
+	return c.writeRouteLocked(level, frames, pad1200, path, probe, r)
+}
+
+// writeRouteLocked requires a live frame list. Callers either validated the
+// individual probe above or assembled a checked prefix under the same lock.
+func (c *Connection) writeRouteLocked(level tlsquic.EncryptionLevel, frames []wire.Frame, pad1200 bool, path Path, probe bool, r *mpRoute) error {
 	if level == tlsquic.LevelEarly && c.cfg.Role != Client {
 		return errors.New("transport: only clients can send 0-RTT packets")
 	}
@@ -1795,7 +1801,7 @@ func (c *Connection) sendOnRouteLocked(level tlsquic.EncryptionLevel, frames []w
 	if !probe && inFlight && !cc.CanSend(size) {
 		return errCongestionBlocked
 	}
-	if !probe && ackEliciting && !cc.PacingReady(time.Now()) {
+	if !probe && ackEliciting && !cc.NextSendTime().IsZero() && !cc.PacingReady(time.Now()) {
 		if t := cc.NextSendTime(); c.pacingDue.IsZero() || t.Before(c.pacingDue) {
 			c.pacingDue = t
 		}
@@ -1843,12 +1849,13 @@ func (c *Connection) sendOnRouteLocked(level tlsquic.EncryptionLevel, frames []w
 		}
 		cc.SetAppLimited(len(c.pending) <= consumed && cc.BytesInFlight()+size < cc.Congestion.Window/2)
 	}
-	if err := cc.OnPacketSent(recovery.Space(space), recovery.SentPacket{Early: level == tlsquic.LevelEarly, MTUProbe: c.mtu.sending, ECN: mark, Number: pn, SentAt: time.Now(), Bytes: len(packet), AckEliciting: ackEliciting, InFlight: inFlight, Retransmittable: len(retrans) > 0, Frames: retrans}); err != nil {
+	sentAt := time.Now()
+	if err := cc.OnPacketSent(recovery.Space(space), recovery.SentPacket{Early: level == tlsquic.LevelEarly, MTUProbe: c.mtu.sending, ECN: mark, Number: pn, SentAt: sentAt, Bytes: len(packet), AckEliciting: ackEliciting, InFlight: inFlight, Retransmittable: len(retrans) > 0, Frames: retrans}); err != nil {
 		return err
 	}
 	ps.next++
 	if ackEliciting && c.firstSendAfterReceive.IsZero() {
-		c.firstSendAfterReceive = time.Now()
+		c.firstSendAfterReceive = sentAt
 	}
 	if level == tlsquic.LevelApplication {
 		if r == nil {
@@ -2214,7 +2221,7 @@ func (c *Connection) sendStreamLocked(streamID uint64, data []byte, fin bool, wa
 		return 0, streams.ErrStreamClosed
 	}
 	requestedLen := len(data)
-	// Reserve the longest legal DCID and packet number for migration.
+	// Admission estimates one packet. Revalidate on the actual send path.
 	if size := c.streamPayload(streamID); len(data) > size {
 		data = data[:size]
 	}
@@ -2362,7 +2369,22 @@ func (s *Stream) Priority() StreamPriority {
 // permits early data.
 func (s *Stream) WasEarlyData() bool { return s.inner.WasEarlyData() }
 
-func (s *Stream) Read(p []byte) (int, error) {
+func (s *Stream) Read(p []byte) (int, error) { return s.read(p, nil) }
+
+// ReadData borrows a large DATA destination only when the reader blocks.
+// Keep the general Read path separate so tiny frame headers stay on-stack.
+func ReadData(s *Stream, p []byte) (int, error) {
+	if len(p) < streams.MinReadOffer {
+		return s.Read(p)
+	}
+	n, err := s.read(p, p)
+	if err != nil {
+		s.inner.WithdrawRead(p)
+	}
+	return n, err
+}
+
+func (s *Stream) read(p, offered []byte) (int, error) {
 	for {
 		connWindow, streamWindow := s.conn.cfg.TransportParameters.InitialMaxData, s.conn.localStreamReceiveLimit(s.ID())
 		if s.conn.cfg.AutoTuneReceiveWindow {
@@ -2395,7 +2417,7 @@ func (s *Stream) Read(p []byte) (int, error) {
 		if s.conn.perf != nil {
 			start = time.Now()
 		}
-		ready, at := s.inner.ReadWait()
+		ready, at := s.inner.WaitInto(offered)
 		select {
 		case _, open := <-ready:
 			if !open && s.inner.ReadEnded() && s.conn.State() >= StateClosing {

@@ -46,13 +46,26 @@ func CopyDatagram(p []byte) []byte {
 	case len(p) <= pathDatagramSize:
 		b := pathDatagrams.Get().(*[pathDatagramSize]byte)
 		return b[:copy(b[:], p)]
-	case len(p) <= datagramSize:
-		b := datagrams.Get().(*[datagramSize]byte)
-		return b[:copy(b[:], p)]
-	case len(p) <= largeDatagramSize:
-		return packetbuf.Copy(p)
 	default:
-		return append([]byte(nil), p...)
+		return copyOversizedDatagram(p, nil)
+	}
+}
+
+// copyOversizedDatagram joins an MTU-sized head and its optional spill
+// directly in the destination. No intermediate buffer is needed.
+func copyOversizedDatagram(head, spill []byte) []byte {
+	n := len(head) + len(spill)
+	switch {
+	case n <= datagramSize:
+		b := datagrams.Get().(*[datagramSize]byte)
+		return append(b[:copy(b[:], head)], spill...)
+	case n <= largeDatagramSize:
+		return append(packetbuf.Copy(head), spill...)
+	default:
+		b := make([]byte, n)
+		copy(b, head)
+		copy(b[len(head):], spill)
+		return b
 	}
 }
 

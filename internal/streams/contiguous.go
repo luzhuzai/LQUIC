@@ -10,10 +10,11 @@ import (
 // A circular list uses a single tail pointer per stream. The head is
 // tail.next. Both ends are protected by the stream lock.
 type receivePage struct {
-	next   *receivePage
-	lo, hi uint16
-	inline bool
-	data   []byte
+	next     *receivePage
+	lo, hi   uint16
+	inline   bool
+	borrowed bool
+	data     []byte
 }
 
 // Keep a single allocation for ordinary path sizes. Jumbo pages reuse
@@ -73,7 +74,10 @@ func (s *Stream) dropHead() {
 		smallReceivePages.Put(head)
 		return
 	}
-	wire.ReleaseStreamBlock(head.data)
+	if !head.borrowed {
+		wire.ReleaseStreamBlock(head.data)
+	}
+	head.borrowed = false
 	head.data = nil
 	receivePages.Put(head)
 }
@@ -82,7 +86,10 @@ func (s *Stream) readSequential(dst []byte) int {
 	total := 0
 	for s.tail != nil && total < len(dst) {
 		p := s.tail.next
-		n := copy(dst[total:], p.data[p.lo:p.hi])
+		n := int(p.hi - p.lo)
+		if !p.borrowed || p.lo != 0 || n > len(dst)-total || &p.data[0] != &dst[total] {
+			n = copy(dst[total:], p.data[p.lo:p.hi])
+		}
 		total += n
 		p.lo += uint16(n)
 		if p.lo == p.hi {
@@ -96,12 +103,43 @@ func (s *Stream) readSequential(dst []byte) int {
 // the normal sparse index. Release pages as we go. This does not change
 // the stream's offsets or the connection's reserved receive credit.
 func (s *Stream) indexSequential() {
-	s.buffer = smallReassemblies.Get().(reassembly)
+	if s.buffer == nil {
+		s.buffer = smallReassemblies.Get().(reassembly)
+	}
 	off := s.readOffset
 	for s.tail != nil {
 		p := s.tail.next
 		s.buffer.put(off, p.data[p.lo:p.hi])
 		off += uint64(p.hi - p.lo)
 		s.dropHead()
+	}
+}
+
+// WithdrawRead preserves any received bytes on a deadline or connection
+// error. The ordinary success path consumes the whole borrowed page in
+// readSequential because its capacity never exceeds the original read.
+func (s *Stream) WithdrawRead(dst []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tail == nil || len(dst) == 0 {
+		return
+	}
+	p := s.tail.next
+	if !p.borrowed || &p.data[0] != &dst[0] {
+		return
+	}
+	unread := p.data[p.lo:p.hi]
+	s.dropHead()
+	if len(unread) == 0 {
+		return
+	}
+	// The queue beyond this page is already owned. Copy just the
+	// borrowed prefix, then splice any following pages back in.
+	tail := s.tail
+	s.tail = nil
+	s.appendSequential(unread)
+	if tail != nil {
+		tail.next, s.tail.next = s.tail.next, tail.next
+		s.tail = tail
 	}
 }

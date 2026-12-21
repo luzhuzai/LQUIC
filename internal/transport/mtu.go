@@ -77,11 +77,28 @@ func (c *Connection) bulkPending() bool {
 	return false
 }
 func (c *Connection) streamPayload(id uint64) int {
-	// STREAM data can be retransmitted with a longer CID, offset or PN.
+	// The current route is checked again on retransmission and PTO.
 	return c.streamPayloadBase() - wire.VarIntLen(id)
 }
 func (c *Connection) streamPayloadBase() int {
-	return c.packetLimit() - 1 - 20 - 4 - 16 - 1 - 8 - 4
+	limit := c.packetLimit()
+	reserved := limit - 1 - wire.MaxConnectionIDLen - 4 - 16 - 1 - 8 - 4
+	if limit > standardPayload || c.mp != nil || c.paths.candidate != nil ||
+		!c.handshakeConfirmed || c.state != StateEstablished || c.scheduler == nil {
+		return reserved
+	}
+	// The stable short header fixes the DCID, and the STREAM length here
+	// fits in two bytes. Keep the widest PN and offset. Spend header
+	// savings only up to the current block class, even for a one-byte ID.
+	// fitStreamLocked can still split queued data on migration or loss.
+	route := limit - 1 - len(c.cfg.PeerConnID) - 4 - 16 - 1 - 8 - 2
+	room := wire.StreamBlockRoom(reserved - 1)
+	// The queue publishes one base for all IDs. At a size-class
+	// boundary a wider ID may still use the next smaller block.
+	if wire.StreamBlockRoom(reserved-8) != room {
+		return reserved
+	}
+	return min(route, room+1)
 }
 func (c *Connection) probeMTULocked() error {
 	m := &c.mtu
@@ -184,7 +201,7 @@ func (c *Connection) PacketTooLarge(path Path, size int) bool {
 	return true
 }
 
-// Split only after path fallback. The tail retains the original FIN.
+// Recheck after a path fallback or CID change. Only the tail retains FIN.
 func (c *Connection) fitStreamLocked(i int) {
 	f, ok := outgoingStream(c.pending[i].frame)
 	if !ok || c.pending[i].level != tlsquic.LevelApplication {

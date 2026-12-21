@@ -143,6 +143,16 @@ func (c *Connection) flushPendingLocked() error {
 			if c.keysWrite[q.level] == nil {
 				return nil
 			}
+			// Avoid composing a packet that cannot possibly fit. This is a
+			// lower bound only. The exact size check still runs on send.
+			if c.mp == nil && c.addressValidated && c.handshakeConfirmed && q.level == tlsquic.LevelApplication {
+				if f, ok := q.frame.(*flightStream); ok && len(f.Data) > 0 && !c.recovery.CanSend(len(f.Data)) {
+					if c.perf != nil {
+						c.perf.CongestionBlocked++
+					}
+					return nil
+				}
+			}
 			pad := q.level == tlsquic.LevelInitial && (c.cfg.Role == Client || q.frame.FrameType() != 0x1c)
 			var group [12]wire.Frame
 			frames, k, ack := c.composeLocked(index, ordered, group[:0])
@@ -157,7 +167,14 @@ func (c *Connection) flushPendingLocked() error {
 					}
 				}
 			}
-			err := c.sendFramesLocked(q.level, frames, pad)
+			var err error
+			if c.mp == nil && q.level == tlsquic.LevelApplication && c.state == StateEstablished {
+				// The head and every extra frame have already passed the
+				// liveness check. No unlock or route selection in between.
+				err = c.writeRouteLocked(q.level, frames, pad, c.paths.active, false, nil)
+			} else {
+				err = c.sendFramesLocked(q.level, frames, pad)
+			}
 			if err != nil {
 				if c.cfg.StreamTrace != nil && errors.Is(err, errPacingBlocked) {
 					c.tracePacingBlocked(frames)

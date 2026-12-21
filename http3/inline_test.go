@@ -354,3 +354,63 @@ func BenchmarkInlineRequest(b *testing.B) {
 		inlineFrames.Put(frame)
 	}
 }
+
+func TestByteSource(t *testing.T) {
+	const size = maxInlineBody + 1
+	data := make([]byte, size)
+	for _, tc := range []struct {
+		name string
+		src  io.Reader
+		size int64
+		want bool
+	}{
+		{"reader", bytes.NewReader(data), size, true},
+		{"buffer", bytes.NewBuffer(data), size, true},
+		{"string", strings.NewReader(string(data)), size, false},
+		{"small", bytes.NewReader(data[:maxInlineBody]), maxInlineBody, false},
+		{"unknown", bytes.NewReader(data), -1, false},
+		{"short", bytes.NewReader(data), size + 1, false},
+		{"long", bytes.NewReader(append(data, 0)), size, false},
+		{"custom", struct{ *bytes.Reader }{bytes.NewReader(data)}, size, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upload := requestUpload{Body: io.NopCloser(tc.src), ContentLength: tc.size}
+			if got := upload.byteSource() != nil; got != tc.want {
+				t.Fatalf("selected direct DATA = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestByteSourceUpload(t *testing.T) {
+	data := bytes.Repeat([]byte("body"), 16<<10)
+	tr, base := testHTTP3(t, func(w http.ResponseWriter, r *http.Request) {
+		got, err := io.ReadAll(r.Body)
+		if err != nil || !bytes.Equal(got, data) || r.Trailer.Get("X-End") != r.Header.Get("X-Want-End") {
+			t.Errorf("upload=%d bytes, err=%v, trailer=%v", len(got), err, r.Trailer)
+		}
+	}, func(s *Server) { s.QUICConfig = &lquic.QUICConfig{InitialMaxStreamDataBidiRemote: 2048} })
+	for i, body := range []io.Reader{bytes.NewBuffer(data), bytes.NewReader(data)} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		req, err := http.NewRequestWithContext(ctx, "POST", base, body)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		if i == 0 {
+			req.Header.Set("X-Want-End", "ok")
+			req.Trailer = http.Header{"X-End": {"ok"}}
+		}
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		_, err = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}

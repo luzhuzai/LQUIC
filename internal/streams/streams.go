@@ -252,7 +252,9 @@ func (s *Stream) Receive(offset uint64, data []byte, fin bool) error {
 	// Exact in-order arrivals need no overlap check or reassembly work
 	// before charging flow control. Check all other frames up front so
 	// peer errors still precede conflicts and local buffer limits.
-	ordered := s.buffer == nil && s.resetCode == nil && offset == s.readOffset+s.receivedUnique
+	// A drained index doesn't force later arrivals down the sparse path.
+	unindexed := len(s.buffer) == 0
+	ordered := unindexed && s.resetCode == nil && offset == s.readOffset+s.receivedUnique
 	if !ordered {
 		if err := s.manager.receiver.CheckData(s.id, end, fin); err != nil {
 			return err
@@ -264,7 +266,7 @@ func (s *Stream) Receive(offset uint64, data []byte, fin bool) error {
 		data = data[drop:]
 	}
 	added := uint64(len(data))
-	sequential := s.buffer == nil && offset == s.readOffset+s.receivedUnique
+	sequential := unindexed && offset == s.readOffset+s.receivedUnique
 	if added != 0 && !sequential {
 		if s.tail != nil {
 			s.indexSequential()
@@ -347,7 +349,7 @@ func (s *Stream) signalReadable() {
 		return
 	}
 	b := s.buffer[s.readOffset/blockSize]
-	if s.tail != nil || b != nil && b.has(int(s.readOffset%blockSize)) {
+	if s.tail != nil && s.receivedUnique != 0 || b != nil && b.has(int(s.readOffset%blockSize)) {
 		select {
 		case s.readable <- struct{}{}:
 		default:
@@ -382,10 +384,15 @@ func (s *Stream) ReadWithCredit(p []byte, connWindow, streamWindow uint64) (int,
 		}
 	}
 	var n int
-	if s.buffer != nil {
+	if len(s.buffer) != 0 {
 		n = s.buffer.read(s.readOffset, p)
 	} else {
 		n = s.readSequential(p)
+		// Keep an empty index through the next receive batch. If another
+		// gap opens before this read, indexSequential can reuse it.
+		if n != 0 && s.buffer != nil && !s.hasFinalSize {
+			s.buffer = nil
+		}
 	}
 	if n == 0 {
 		if s.hasFinalSize && s.readOffset == s.finalSize {

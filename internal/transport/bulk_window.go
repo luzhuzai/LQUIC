@@ -15,6 +15,10 @@ type bulkWindow struct {
 	low                         time.Duration
 	delivered, previous, target int
 	queued, waiting             bool
+	// Only a hold backed by fresh delay measurements can seed a hint.
+	revisitUntil         time.Time
+	hint                 int
+	confirmed, inherited bool
 }
 
 const (
@@ -28,9 +32,15 @@ func (c *Connection) observeBulk(now time.Time, before int, lost bool) {
 	cc := c.recovery
 	after := cc.BytesInFlight()
 	w := c.bulk
-	if after < bulkFloor/2 || lost {
-		if w != nil && (!w.last.IsZero() || w.target != 0) {
+	if lost || c.paths.candidate != nil {
+		if w != nil {
 			*w = bulkWindow{}
+		}
+		return
+	}
+	if after < bulkFloor/2 {
+		if w != nil {
+			w.drain(now)
 		}
 		return
 	}
@@ -49,10 +59,29 @@ func (c *Connection) observeBulk(now time.Time, before int, lost bool) {
 	w.observe(now, before-after, rtt.Latest, rtt.Min)
 }
 
+// A short burst can drain before a new delay estimate is available.
+// Carry a single refill hint across that gap, never the waiting state.
+func (w *bulkWindow) drain(now time.Time) {
+	if w.last.IsZero() && w.target == 0 {
+		return
+	}
+	next := bulkWindow{}
+	if w.confirmed && w.target >= bulkFloor && w.target < math.MaxInt-bulkTurn &&
+		now.Sub(w.last) <= 20*time.Millisecond {
+		next.hint = w.target + bulkTurn
+		next.revisitUntil = now.Add(250 * time.Millisecond)
+	}
+	*w = next
+}
+
 func (w *bulkWindow) observe(now time.Time, delivered int, sample, base time.Duration) {
 	interval := max(2*time.Millisecond, base)
 	if w.last.IsZero() || now.Sub(w.last) > max(20*time.Millisecond, 4*interval) {
-		*w = bulkWindow{start: now, last: now, low: sample}
+		next := bulkWindow{start: now, last: now, low: sample}
+		if w.hint != 0 && now.Before(w.revisitUntil) && base <= 2*time.Millisecond {
+			next.target, next.inherited = w.hint, true
+		}
+		*w = next
 		return
 	}
 	w.last = now
@@ -69,7 +98,10 @@ func (w *bulkWindow) observe(now time.Time, delivered int, sample, base time.Dur
 	estimate := int(min(float64(math.MaxInt/2), float64(w.delivered)*(2*float64(base)+float64(time.Millisecond))/float64(elapsed)))
 	queued := w.low > base+max(time.Millisecond, base/2)
 	if queued && w.queued {
+		w.inherited = false
 		w.target = max(bulkFloor, max(w.previous, estimate)+2*bulkTurn)
+	} else if !queued && w.inherited {
+		w.target, w.inherited, w.waiting = 0, false, false
 	} else if !queued && w.target != 0 && w.target <= math.MaxInt-bulkTurn {
 		// Let a clean path probe again, without releasing a whole cwnd.
 		w.target += bulkTurn
@@ -114,5 +146,7 @@ func (c *Connection) holdBulkLocked() bool {
 			previous = f
 		}
 	}
+	// Exempt batches cannot justify a limit in a future burst.
+	c.bulk.confirmed = !c.bulk.inherited
 	return true
 }

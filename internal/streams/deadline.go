@@ -53,8 +53,33 @@ func (s *Stream) SetDeadlines(read, write *time.Time) {
 
 // ReadWait snapshots the notification channel and its deadline atomically.
 func (s *Stream) ReadWait() (<-chan struct{}, time.Time) {
+	return s.WaitInto(nil)
+}
+
+// MinReadOffer is one jumbo receive page. Keep small reads on the normal path.
+const MinReadOffer = 4096
+
+// WaitInto lets one blocked reader offer its destination as the next
+// sequential page. A nonempty borrowed page is always the head. Normal
+// credit, deadline and overlap rules apply until the reader consumes it.
+// On error, the caller must withdraw the buffer before returning to its owner.
+func (s *Stream) WaitInto(dst []byte) (<-chan struct{}, time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(dst) >= MinReadOffer && s.tail == nil && s.buffer == nil && !s.readEnded.Load() {
+		// A prior arrival may have been consumed before waiting. Nothing
+		// is readable under this lock, so any remaining wake is stale.
+		if s.readable != nil {
+			select {
+			case <-s.readable:
+			default:
+			}
+		}
+		p := receivePages.Get().(*receivePage)
+		limit := min(len(dst), int(^uint16(0)))
+		p.data, p.next, p.borrowed = dst[:limit:limit], p, true
+		s.tail = p
+	}
 	if s.deadlines == nil {
 		return s.readableLocked(), time.Time{}
 	}

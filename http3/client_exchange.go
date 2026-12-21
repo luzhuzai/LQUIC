@@ -3,6 +3,7 @@ package http3
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptrace"
 	"sync"
@@ -97,14 +98,14 @@ func (x *clientExchange) waitForContinue(allow <-chan bool, wait, timeout time.D
 	}
 }
 
-func (x *clientExchange) upload(allow <-chan bool, wait, timeout time.Duration, inline []byte) {
+func (x *clientExchange) upload(allow <-chan bool, wait, timeout time.Duration, inline []byte, src io.WriterTo) {
 	if (allow != nil && !x.waitForContinue(allow, wait, timeout)) || x.ctx.Err() != nil {
 		x.closeBody()
 		x.completeHalf()
 		return
 	}
 	if inline == nil {
-		x.finishUpload(x.peer.sendBody(x.stream, x.uploadBody), timeout)
+		x.finishUpload(x.peer.sendBody(x.stream, x.uploadBody, src), timeout)
 		return
 	}
 	b, err := prepareRequest(inline, x.uploadBody)
@@ -233,11 +234,12 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		received100 = func() { allow <- true }
 	}
 	if inline != nil || !hasBody && len(req.Trailer) == 0 {
-		x.upload(nil, 0, t.ResponseHeaderTimeout, inline)
+		x.upload(nil, 0, t.ResponseHeaderTimeout, inline, nil)
 	} else if async {
 		// Send headers before any potentially blocking read of the body.
 		go func() {
-			if e := writeFrame(stream, frameHeaders, headers); e != nil {
+			src, e := x.uploadBody.writeHead(stream, headers)
+			if e != nil {
 				x.cancel(e)
 				_ = stream.CancelRead(errRequestCanceled)
 				_ = stream.CancelWrite(errRequestCanceled)
@@ -245,10 +247,10 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 				x.completeHalf()
 				return
 			}
-			x.upload(nil, 0, t.ResponseHeaderTimeout, nil)
+			x.upload(nil, 0, t.ResponseHeaderTimeout, nil, src)
 		}()
 	} else {
-		go x.upload(allow, wait, t.ResponseHeaderTimeout, nil)
+		go x.upload(allow, wait, t.ResponseHeaderTimeout, nil, nil)
 	}
 	resp, err := peer.readResponse(stream, req, received100)
 	if allow != nil {
