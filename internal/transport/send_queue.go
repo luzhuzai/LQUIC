@@ -22,7 +22,7 @@ func (c *Connection) enableWritesLocked() {
 		}
 	}
 	c.writes.SetPending(len(c.pending))
-	c.writes.Start(maxPending, c.streamPayloadBase(), c.perf != nil, func() { s.wakeJob(&c.job) }, onQueue)
+	c.writes.StartWithBudget(maxPending, c.streamPayloadBase(), c.perf != nil, func() { s.wakeJob(&c.job) }, onQueue)
 }
 
 // After a window reduction, cap write-ahead at two flights. One

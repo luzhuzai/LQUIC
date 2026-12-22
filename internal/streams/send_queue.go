@@ -52,13 +52,19 @@ type SendQueue struct {
 
 // Start and Stop are serialized by the connection engine. wake may take
 // the scheduler lock but must never take the connection lock.
-func (q *SendQueue) Start(limit int, payload PayloadBudget, timing bool, wake func(), onQueue func(uint64, int, time.Duration)) {
+func (q *SendQueue) Start(limit, payload int, timing bool, wake func(), onQueue func(uint64, int, time.Duration)) {
+	q.StartWithBudget(limit, NewPayloadBudget(payload, 0), timing, wake, onQueue)
+}
+
+// StartWithBudget enables route-aware packet sizing for managed streams.
+// Start remains available to consumers using a fixed payload limit.
+func (q *SendQueue) StartWithBudget(limit int, payload PayloadBudget, timing bool, wake func(), onQueue func(uint64, int, time.Duration)) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.limit.Store(int32(limit))
 	q.timing, q.wake, q.onQueue = timing, wake, onQueue
 	q.tracing.Store(onQueue != nil)
-	q.UpdatePayload(payload)
+	q.UpdateBudget(payload)
 }
 
 func (q *SendQueue) Stop() {
@@ -68,7 +74,13 @@ func (q *SendQueue) Stop() {
 	q.mu.Unlock()
 }
 
-func (q *SendQueue) UpdatePayload(payload PayloadBudget) {
+// UpdatePayload switches to a fixed payload limit without route expansion.
+func (q *SendQueue) UpdatePayload(payload int) {
+	q.UpdateBudget(NewPayloadBudget(payload, 0))
+}
+
+// UpdateBudget atomically replaces both limits for the next reservation.
+func (q *SendQueue) UpdateBudget(payload PayloadBudget) {
 	if q.payload.Load() != uint32(payload) {
 		q.payload.Store(uint32(payload))
 	}

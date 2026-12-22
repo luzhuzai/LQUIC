@@ -254,7 +254,7 @@ func TestManagedPayloadRechecksCIDAndCredit(t *testing.T) {
 		c := st.conn
 		c.cfg.MaxDatagramSize, c.handshakeConfirmed = standardPayload, true
 		c.cfg.PeerConnID = make([]byte, 8)
-		c.writes.UpdatePayload(c.streamPayloadBase())
+		c.writes.UpdateBudget(c.streamPayloadBase())
 		want := bytes.Repeat([]byte{17, 31}, 704)
 		if n, err := st.WriteFinal(want); err != nil || n != len(want) {
 			t.Fatal(n, err)

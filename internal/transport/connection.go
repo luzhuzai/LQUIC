@@ -1536,7 +1536,7 @@ func (c *Connection) flushLocked() error {
 	c.pacingDue = time.Time{}
 	if c.writes.Enabled() {
 		c.drainWritesLocked()
-		c.writes.UpdatePayload(c.streamPayloadBase())
+		c.writes.UpdateBudget(c.streamPayloadBase())
 		c.writes.UpdateLimit(c.writeAheadLimit())
 		defer func() { c.writes.SetPending(len(c.pending)) }()
 	}

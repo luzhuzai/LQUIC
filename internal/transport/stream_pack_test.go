@@ -38,7 +38,7 @@ func TestManagedQueueFillsBlockBeforeSplitting(t *testing.T) {
 	c.handshakeConfirmed = true
 	c.cfg.PeerConnID = make([]byte, 8)
 	c.cfg.MaxDatagramSize = standardPayload
-	c.writes.UpdatePayload(c.streamPayloadBase())
+	c.writes.UpdateBudget(c.streamPayloadBase())
 	inner, err := c.streamManager.Open(16384, true, true)
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +67,7 @@ func TestTailStreamLengthAndACKBudget(t *testing.T) {
 		c.handshakeConfirmed = true
 		c.cfg.PeerConnID = make([]byte, 8)
 		c.cfg.MaxDatagramSize = standardPayload
-		c.writes.UpdatePayload(c.streamPayloadBase())
+		c.writes.UpdateBudget(c.streamPayloadBase())
 		ps := &c.spaces[2]
 		// 1452 - 26 (short header and tag) - 1410 (one STREAM
 		// without a length) leaves precisely 16 bytes for this ACK.

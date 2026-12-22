@@ -19,7 +19,7 @@ func TestFlightMTUProbeThenLoss(t *testing.T) {
 		c := st.conn
 		c.handshakeConfirmed, c.cfg.DiscoverMTU = true, true
 		c.mtu.confirmed = largePayload
-		c.writes.UpdatePayload(c.streamPayloadBase())
+		c.writes.UpdateBudget(c.streamPayloadBase())
 		want := bytes.Repeat([]byte{0x45, 0x23, 0xff}, 1300)
 		if n, err := st.WriteFinal(want); err != nil || n != len(want) {
 			t.Fatal(n, err)
