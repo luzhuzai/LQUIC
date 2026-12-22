@@ -8,45 +8,49 @@ import (
 	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
-// Only length-delimited frames at the same encryption level may share a
-// packet. Leave path validation, key transitions and closing to their own
-// send paths. A missing length consumes the entire rest of a packet.
-func packedLength(frame wire.Frame) int {
+// Return the delimited size and the saving when this is the last frame.
+// Never spend a STREAM length field twice. As another frame is appended,
+// the previous tail again needs its delimiter.
+func packedLength(frame wire.Frame) (size, tailSaving int) {
 	if f, ok := outgoingStream(frame); ok {
 		if !f.Length {
-			return -1
+			return -1, 0
 		}
-		n := 1 + wire.VarIntLen(f.StreamID) + wire.VarIntLen(uint64(len(f.Data))) + len(f.Data)
+		length := wire.VarIntLen(uint64(len(f.Data)))
+		n := 1 + wire.VarIntLen(f.StreamID) + length + len(f.Data)
 		if f.Offset != 0 {
 			n += wire.VarIntLen(f.Offset)
 		}
-		return n
+		if len(f.Data) == 0 {
+			length = 0
+		}
+		return n, length
 	}
 	switch f := frame.(type) {
 	case wire.MaxStreamsFrame:
-		return 1 + wire.VarIntLen(f.Maximum)
+		return 1 + wire.VarIntLen(f.Maximum), 0
 	case wire.MaxDataFrame:
-		return 1 + wire.VarIntLen(f.Maximum)
+		return 1 + wire.VarIntLen(f.Maximum), 0
 	case wire.MaxStreamDataFrame:
-		return 1 + wire.VarIntLen(f.StreamID) + wire.VarIntLen(f.Maximum)
+		return 1 + wire.VarIntLen(f.StreamID) + wire.VarIntLen(f.Maximum), 0
 	}
-	return -1
+	return -1, 0
 }
 
 func (c *Connection) composeLocked(index, ordered int, frames []wire.Frame) ([]wire.Frame, int, bool) {
 	q := c.pending[index]
 	frames = append(frames, q.frame)
-	n := packedLength(q.frame)
+	n, saving := packedLength(q.frame)
 	if n < 0 || c.mp != nil || c.paths.candidate != nil || c.state != StateEstablished || q.level != tlsquic.LevelApplication || !c.handshakeConfirmed {
 		return frames, 1, false
 	}
 	ps := &c.spaces[2]
 	left := c.packetLimit() - 1 - len(c.cfg.PeerConnID) - packetNumberLen(ps.next, c.largestAcked[2]) - 16 - n
 	ack := false
-	if ps.ackPending && left >= 5 {
+	if ps.ackPending && left+saving >= 5 {
 		a := c.ackFrameLocked(2)
 		var b [64]byte
-		if encoded, err := a.AppendTo(b[:0]); err == nil && len(encoded) <= left {
+		if encoded, err := a.AppendTo(b[:0]); err == nil && len(encoded) <= left+saving {
 			frames[0] = a
 			frames = append(frames, q.frame)
 			left -= len(encoded)
@@ -62,8 +66,8 @@ func (c *Connection) composeLocked(index, ordered int, frames []wire.Frame) ([]w
 		if next.level != q.level {
 			break
 		}
-		size := packedLength(next.frame)
-		if size < 0 || size > left {
+		size, saving := packedLength(next.frame)
+		if size < 0 || size-saving > left {
 			break
 		}
 		if sf, ok := outgoingStream(next.frame); ok && len(c.streamPriorities) > 0 && count >= ordered {
@@ -107,7 +111,7 @@ func (c *Connection) flushPendingLocked() error {
 	// two batches in one scheduler turn on ordinary paths. Keep the
 	// short turn for sparse writes and the 150 us fairness deadline.
 	packets, budget := 16, 24<<10
-	if len(c.pending) > packets && c.packetLimit() <= standardPayload && c.bulkPending() {
+	if len(c.pending) > packets && c.packetLimit() <= ethernetPayload && c.bulkPending() {
 		packets, budget = 32, 48<<10
 	}
 	sent, bytes, ordered := 0, 0, 0

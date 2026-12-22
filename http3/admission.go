@@ -14,12 +14,26 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
-// A header deadline must also interrupt a QPACK wait. The caller stops it
-// before dispatch and again on return. Only the admitting goroutine touches
-// timer, and a fired callback always completes before stop returns false.
+// A header deadline also interrupts QPACK waits. Only the admitting
+// goroutine holds this handle. It may stop the same deadline both before
+// dispatch and on return, after another request has borrowed the alarm.
 type headerTimer struct {
-	timer *time.Timer
-	done  sync.WaitGroup
+	alarm   *headerAlarm
+	expired bool
+}
+
+type headerAlarm struct {
+	timer  *time.Timer
+	stream *transport.Stream
+	done   sync.WaitGroup
+}
+
+var headerAlarms = sync.Pool{New: func() any { return new(headerAlarm) }}
+
+func (a *headerAlarm) fire() {
+	defer a.done.Done()
+	_ = a.stream.CancelWrite(errRequestIncomplete)
+	_ = a.stream.CancelRead(errRequestIncomplete)
 }
 
 func (s *Server) headerDeadline(st *transport.Stream) *headerTimer {
@@ -27,27 +41,35 @@ func (s *Server) headerDeadline(st *transport.Stream) *headerTimer {
 	if d < 0 {
 		return nil
 	}
-	t := new(headerTimer)
-	t.done.Add(1)
-	t.timer = time.AfterFunc(d, func() {
-		defer t.done.Done()
-		_ = st.CancelWrite(errRequestIncomplete)
-		_ = st.CancelRead(errRequestIncomplete)
-	})
-	return t
+	a := headerAlarms.Get().(*headerAlarm)
+	a.stream = st
+	a.done.Add(1)
+	if a.timer == nil {
+		a.timer = time.AfterFunc(d, a.fire)
+	} else {
+		a.timer.Reset(d)
+	}
+	return &headerTimer{alarm: a}
 }
 
 func (t *headerTimer) stop() bool {
-	if t == nil || t.timer == nil {
+	if t == nil {
 		return true
 	}
-	if t.timer.Stop() {
-		t.timer = nil
-		t.done.Done()
-		return true
+	if a := t.alarm; a != nil {
+		t.alarm = nil
+		if a.timer.Stop() {
+			a.done.Done()
+		} else {
+			// AfterFunc has committed to the callback. Both stream
+			// cancellations must finish before another request can reuse it.
+			a.done.Wait()
+			t.expired = true
+		}
+		a.stream = nil
+		headerAlarms.Put(a)
 	}
-	t.done.Wait()
-	return false
+	return !t.expired
 }
 
 func (s *Server) validate() error {

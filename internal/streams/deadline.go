@@ -66,15 +66,20 @@ const MinReadOffer = 4096
 func (s *Stream) WaitInto(dst []byte) (<-chan struct{}, time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(dst) >= MinReadOffer && s.tail == nil && s.buffer == nil && !s.readEnded.Load() {
-		// A prior arrival may have been consumed before waiting. Nothing
-		// is readable under this lock, so any remaining wake is stale.
-		if s.readable != nil {
-			select {
-			case <-s.readable:
-			default:
-			}
+	return s.waitIntoLocked(dst, false)
+}
+
+func (s *Stream) waitIntoLocked(dst []byte, wouldBlock bool) (<-chan struct{}, time.Time) {
+	offer := len(dst) >= MinReadOffer && s.tail == nil && s.buffer == nil && !s.readEnded.Load()
+	// A prior partial read can leave a wake buffered. It is safe to
+	// discard only when we know there is no readable byte under this lock.
+	if (wouldBlock || offer) && s.readable != nil {
+		select {
+		case <-s.readable:
+		default:
 		}
+	}
+	if offer {
 		p := receivePages.Get().(*receivePage)
 		limit := min(len(dst), int(^uint16(0)))
 		p.data, p.next, p.borrowed = dst[:limit:limit], p, true

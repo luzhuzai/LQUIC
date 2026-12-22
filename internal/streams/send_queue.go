@@ -9,6 +9,27 @@ import (
 	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
+// PayloadBudget publishes conservative and route-specific sizes in one
+// atomic word. Both sizes exclude the stream ID. A zero route disables
+// packing beyond the conservative size, e.g. while validating a path.
+type PayloadBudget uint32
+
+func NewPayloadBudget(base, route int) PayloadBudget {
+	return PayloadBudget(base) | PayloadBudget(route)<<16
+}
+
+// ForStream takes the block-class limit after accounting for the real ID.
+// Wider stream IDs can spend the same spare block bytes as shorter IDs
+// when the short-header route has room for both.
+func (p PayloadBudget) ForStream(id uint64) int {
+	width := wire.VarIntLen(id)
+	n := int(uint16(p)) - width
+	if route := int(p >> 16); route > 0 {
+		return min(route-width, wire.StreamBlockRoom(n))
+	}
+	return n
+}
+
 // SendQueue joins many producers to one connection engine. Writers own the
 // stream lock while reserving credit and copying. Only an empty -> nonempty
 // transition takes the ready-list lock. No writer calls into the connection
@@ -23,15 +44,15 @@ type SendQueue struct {
 
 	tracing     atomic.Bool
 	waiting     atomic.Bool
-	payload     atomic.Int32 // zero until 1-RTT keys and the engine are available
-	occupied    atomic.Int32 // reserved, buffered and pending frames
+	payload     atomic.Uint32 // zero until 1-RTT keys and the engine are available
+	occupied    atomic.Int32  // reserved, buffered and pending frames
 	limit       atomic.Int32
 	transferred int // engine only, already counted towards occupied
 }
 
 // Start and Stop are serialized by the connection engine. wake may take
 // the scheduler lock but must never take the connection lock.
-func (q *SendQueue) Start(limit, payload int, timing bool, wake func(), onQueue func(uint64, int, time.Duration)) {
+func (q *SendQueue) Start(limit int, payload PayloadBudget, timing bool, wake func(), onQueue func(uint64, int, time.Duration)) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.limit.Store(int32(limit))
@@ -47,9 +68,9 @@ func (q *SendQueue) Stop() {
 	q.mu.Unlock()
 }
 
-func (q *SendQueue) UpdatePayload(payload int) {
-	if q.payload.Load() != int32(payload) {
-		q.payload.Store(int32(payload))
+func (q *SendQueue) UpdatePayload(payload PayloadBudget) {
+	if q.payload.Load() != uint32(payload) {
+		q.payload.Store(uint32(payload))
 	}
 }
 func (q *SendQueue) Enabled() bool { return q.payload.Load() > 0 }
@@ -111,7 +132,7 @@ var ErrSendQueueFull = errors.New("QUIC stream send queue is full")
 func (s *Stream) BufferWrite(q *SendQueue, p []byte, fin bool, waited time.Duration) (n int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	size := int(q.payload.Load()) - wire.VarIntLen(s.id)
+	size := PayloadBudget(q.payload.Load()).ForStream(s.id)
 	if size <= 0 {
 		return 0, ErrStreamClosed
 	}

@@ -384,7 +384,7 @@ func (p *peerControlState) advancePushLocked(id uint64, entry *promisedPush) {
 }
 
 func (w *responseWriter) Push(target string, opts *http.PushOptions) error {
-	if w.push || isTunnel(w.req, w.status) {
+	if w.push || isTunnel(w.req.connect, w.status) {
 		return http.ErrNotSupported
 	}
 	u, err := url.Parse(target)

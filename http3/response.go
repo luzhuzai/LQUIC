@@ -2,9 +2,11 @@ package http3
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,13 +18,34 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
+// A handler may replace fields on its request. Keep the original values
+// used for response framing and push without duplicating an entire Request.
+// Only CONNECT needs the original context and headers for capsule checks.
+type responseRequest struct {
+	Method, Host, RemoteAddr string
+	URL                      *url.URL
+	TLS                      *tls.ConnectionState
+	connect                  *http.Request
+}
+
+func (w *responseWriter) handlerRequest(req *http.Request, ctx context.Context) *http.Request {
+	w.req = responseRequest{Method: req.Method, Host: req.Host, RemoteAddr: req.RemoteAddr, URL: req.URL, TLS: req.TLS}
+	if req.Method == http.MethodConnect {
+		w.req.connect = req
+		return req.WithContext(ctx)
+	}
+	// The decoded request has not yet been published to the handler.
+	*req = *req.WithContext(ctx)
+	return req
+}
+
 // responseWriter snapshots headers at commit time. A complete short write
 // can wait for finish to include FIN. Flush and streaming writes stay live.
 type responseWriter struct {
 	neverIndex        neverIndexSet
 	peer              *peerControlState
 	stream            *transport.Stream
-	req               *http.Request
+	req               responseRequest
 	header            http.Header
 	trailers          http.Header
 	pending           *frameBuffer
@@ -136,17 +159,17 @@ func (w *responseWriter) writeHeader(status int, first []byte, finishing bool) {
 		return
 	}
 	h := w.header
-	direct := trailersAllowed(status) && !isTunnel(w.req, status) && canEncodeDirectly(h)
+	direct := trailersAllowed(status) && !isTunnel(w.req.connect, status) && canEncodeDirectly(h)
 	if !direct {
 		h = responseSnapshot(h)
 	}
-	if w.err = checkCapsuleHeaders(w.req, h, status); w.err != nil {
+	if w.err = checkCapsuleHeaders(w.req.connect, h, status); w.err != nil {
 		return
 	}
-	if status < 200 || status == http.StatusNoContent || isTunnel(w.req, status) {
+	if status < 200 || status == http.StatusNoContent || isTunnel(w.req.connect, status) {
 		h.Del("Content-Length")
 	}
-	if !trailersAllowed(status) || isTunnel(w.req, status) {
+	if !trailersAllowed(status) || isTunnel(w.req.connect, status) {
 		stripTrailers(h)
 	}
 	if status >= 200 {
@@ -299,7 +322,7 @@ func (w *responseWriter) write(data, storage []byte) (int, error) {
 	if err := w.writeDeadline.err(w.err); err != nil {
 		return 0, err
 	}
-	if !bodyAllowed(w.status) && !isTunnel(w.req, w.status) {
+	if !bodyAllowed(w.status) && !isTunnel(w.req.connect, w.status) {
 		return 0, http.ErrBodyNotAllowed
 	}
 	if w.req.Method == http.MethodHead {
@@ -341,7 +364,7 @@ func (w *responseWriter) finish() error {
 	if w.req.Method != http.MethodHead && bodyAllowed(w.status) && w.expected >= 0 && w.expected != w.written {
 		return io.ErrUnexpectedEOF
 	}
-	if isTunnel(w.req, w.status) || !trailersAllowed(w.status) {
+	if isTunnel(w.req.connect, w.status) || !trailersAllowed(w.status) {
 		return w.stream.Close()
 	}
 	for name, values := range w.header {
@@ -378,8 +401,12 @@ func (s *Server) runHandler(stream *transport.Stream, req *http.Request, peer *p
 	defer req.Body.Close()
 	stop := stream.AfterAbort(cancel)
 	defer stop()
-	w := &responseWriter{peer: peer, stream: stream, req: req, header: make(http.Header), push: push}
+	w := &responseWriter{peer: peer, stream: stream, header: make(http.Header), push: push}
 	if body, ok := req.Body.(*messageBody); ok {
+		// Decide before the handler can race Read with Close. An unread
+		// body, trailers, reset or an outstanding length still require
+		// normal cancellation even if the peer has stopped sending.
+		body.headersFinal = !body.tunnel && body.expected <= 0 && transport.ReadEOF(stream)
 		body.deadline = &w.readDeadline
 		body.onFinish = func(uint64) { w.readDeadline.stop() }
 	}
@@ -406,8 +433,9 @@ func (s *Server) runHandler(stream *transport.Stream, req *http.Request, peer *p
 	if req.Method == http.MethodConnect {
 		handler = s.ConnectHandler
 	}
+	req = w.handlerRequest(req, ctx)
 	if w.prepareContinue(req) {
-		handler.ServeHTTP(w, req.WithContext(ctx))
+		handler.ServeHTTP(w, req)
 		transport.TraceHandlerDone(stream)
 	}
 	if err := w.finish(); err != nil {

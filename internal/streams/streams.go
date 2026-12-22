@@ -8,6 +8,7 @@ import (
 	"math"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/luzhuzai/LQUIC/internal/flowcontrol"
 	"github.com/luzhuzai/LQUIC/internal/wire"
@@ -376,6 +377,20 @@ func (s *Stream) Read(p []byte) (int, error) {
 // ReadWithCredit reports whether the transport needs to advance limits
 // or reap a completed stream, without taking the connection lock per byte.
 func (s *Stream) ReadWithCredit(p []byte, connWindow, streamWindow uint64) (int, error, bool) {
+	return ReadOrWait(s, p, nil, connWindow, streamWindow, nil)
+}
+
+// ReadWaitState is valid only when ReadOrWait returns ErrWouldBlock.
+type ReadWaitState struct {
+	Ready    <-chan struct{}
+	Deadline time.Time
+}
+
+// ReadOrWait consumes a contiguous prefix or installs the destination and
+// wake channel before releasing the stream lock. Keeping offered separate
+// from p lets ordinary small reads use stack storage. If offered is non-nil
+// it must be p, and the caller must withdraw it on any error while waiting.
+func ReadOrWait(s *Stream, p, offered []byte, connWindow, streamWindow uint64, wait *ReadWaitState) (int, error, bool) {
 	if len(p) == 0 {
 		return 0, nil, false
 	}
@@ -406,6 +421,9 @@ func (s *Stream) ReadWithCredit(p []byte, connWindow, streamWindow uint64) (int,
 	if n == 0 {
 		if s.hasFinalSize && s.readOffset == s.finalSize {
 			return 0, io.EOF, false
+		}
+		if wait != nil {
+			wait.Ready, wait.Deadline = s.waitIntoLocked(offered, true)
 		}
 		return 0, ErrWouldBlock, false
 	}
@@ -567,6 +585,22 @@ func checkedAdd(a, b uint64) (uint64, bool) {
 // ReadEnded lets the transport check for terminal reads without allocating
 // a notification channel or acquiring the stream lock for every frame.
 func (s *Stream) ReadEnded() bool { return s.readEnded.Load() }
+
+// ReadEOF reports a consumed FIN, excluding resets and shutdown. A
+// one-time check should not create a channel just to inspect its state.
+func (s *Stream) ReadEOF() bool {
+	if !s.readEnded.Load() {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-s.readAborted:
+		return false
+	default:
+		return s.hasFinalSize && s.readOffset == s.finalSize && s.resetCode == nil
+	}
+}
 
 // ReadDone is closed as soon as no more bytes can be read.
 func (s *Stream) ReadDone() <-chan struct{} {

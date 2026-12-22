@@ -63,7 +63,7 @@ func (p *peerControlState) nextMessageFrame(stream *transport.Stream, first *uin
 			typ = *first
 			first = nil
 		} else {
-			typ, err = readVarint(stream)
+			typ, err = transport.ReadVarInt(stream)
 			if err != nil {
 				if err == io.EOF {
 					return 0, 0, err
@@ -74,7 +74,7 @@ func (p *peerControlState) nextMessageFrame(stream *transport.Stream, first *uin
 		if typ == wtBidiStreamType && p.supportsWebTransport() {
 			return 0, 0, p.unexpected(typ)
 		}
-		n, err := readVarint(stream)
+		n, err := transport.ReadVarInt(stream)
 		if err != nil {
 			return 0, 0, p.frameError(err)
 		}
@@ -260,6 +260,7 @@ type messageBody struct {
 	trailers       http.Header
 	expected, read int64
 	remaining      uint64
+	headersFinal   bool
 	trailersSeen   bool
 	noTrailers     bool
 	tunnel         bool
@@ -285,6 +286,11 @@ func (b *messageBody) Close() error {
 	code := uint64(errRequestCanceled)
 	if !b.peer.isClient {
 		code = errNoError
+		if b.headersFinal {
+			// Every field section was decoded before dispatch. Closing
+			// an unread empty request is equivalent to observing EOF.
+			code = 0
+		}
 	}
 	b.finish(code)
 	return nil

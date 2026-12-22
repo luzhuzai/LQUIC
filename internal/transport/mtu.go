@@ -6,6 +6,7 @@ import (
 
 	"github.com/luzhuzai/LQUIC/internal/packetbuf"
 	"github.com/luzhuzai/LQUIC/internal/recovery"
+	"github.com/luzhuzai/LQUIC/internal/streams"
 	"github.com/luzhuzai/LQUIC/internal/tlsquic"
 	"github.com/luzhuzai/LQUIC/internal/wire"
 )
@@ -23,6 +24,7 @@ type mtuState struct {
 
 const (
 	standardPayload  = 1452
+	ethernetPayload  = 1472 // candidate UDP size for IPv4 on a 1500-byte path
 	largePayload     = packetbuf.Size
 	blackHoleFlights = 3
 )
@@ -78,27 +80,21 @@ func (c *Connection) bulkPending() bool {
 }
 func (c *Connection) streamPayload(id uint64) int {
 	// The current route is checked again on retransmission and PTO.
-	return c.streamPayloadBase() - wire.VarIntLen(id)
+	return c.streamPayloadBase().ForStream(id)
 }
-func (c *Connection) streamPayloadBase() int {
+func (c *Connection) streamPayloadBase() streams.PayloadBudget {
 	limit := c.packetLimit()
 	reserved := limit - 1 - wire.MaxConnectionIDLen - 4 - 16 - 1 - 8 - 4
-	if limit > standardPayload || c.mp != nil || c.paths.candidate != nil ||
+	if limit > ethernetPayload || c.mp != nil || c.paths.candidate != nil ||
 		!c.handshakeConfirmed || c.state != StateEstablished || c.scheduler == nil {
-		return reserved
+		return streams.NewPayloadBudget(reserved, 0)
 	}
 	// The stable short header fixes the DCID, and the STREAM length here
 	// fits in two bytes. Keep the widest PN and offset. Spend header
 	// savings only up to the current block class, even for a one-byte ID.
 	// fitStreamLocked can still split queued data on migration or loss.
 	route := limit - 1 - len(c.cfg.PeerConnID) - 4 - 16 - 1 - 8 - 2
-	room := wire.StreamBlockRoom(reserved - 1)
-	// The queue publishes one base for all IDs. At a size-class
-	// boundary a wider ID may still use the next smaller block.
-	if wire.StreamBlockRoom(reserved-8) != room {
-		return reserved
-	}
-	return min(route, room+1)
+	return streams.NewPayloadBudget(reserved, route)
 }
 func (c *Connection) probeMTULocked() error {
 	m := &c.mtu
@@ -113,6 +109,9 @@ func (c *Connection) probeMTULocked() error {
 		m.triedLarge = true
 	}
 	if m.upper <= max(c.cfg.MaxDatagramSize, m.confirmed) || time.Now().Before(m.retry) {
+		return nil
+	}
+	if m.confirmed == standardPayload && m.upper == ethernetPayload && !c.bulkPending() {
 		return nil
 	}
 	target := m.upper
@@ -133,6 +132,20 @@ func (c *Connection) probeMTULocked() error {
 	}
 	return err
 }
+
+// A failed jumbo probe only rules out its own size. For bulk transfers
+// on IPv4, use the gap between the two common Ethernet payloads for one
+// more probe. This is a search target, never a data limit until ACKed.
+// A second failure cannot schedule the same target again.
+func (c *Connection) afterLargeProbeFailure() {
+	m := &c.mtu
+	m.upper = m.confirmed
+	if m.confirmed == standardPayload && m.testing > ethernetPayload &&
+		c.peerTP.MaxUDPPayloadSize >= ethernetPayload && c.paths.active.Remote.Addr().Unmap().Is4() {
+		m.upper = ethernetPayload
+	}
+}
+
 func (c *Connection) mtuResult(p recovery.SentPacket, acked bool) {
 	m := &c.mtu
 	if p.MTUProbe {
@@ -148,7 +161,7 @@ func (c *Connection) mtuResult(p recovery.SentPacket, acked bool) {
 			c.stats.MTUProbeLosses++
 			switch {
 			case m.testing > standardPayload:
-				m.upper = m.confirmed
+				c.afterLargeProbeFailure()
 			case m.testing > 1350:
 				m.upper = 1350
 			case m.testing > 1280:
@@ -191,8 +204,8 @@ func (c *Connection) PacketTooLarge(path Path, size int) bool {
 	if size == c.mtu.testing && size > standardPayload && c.mtu.confirmed == standardPayload {
 		// A locally rejected exploratory probe does not invalidate the
 		// smaller size. Its recovery record will be retired as a probe.
+		c.afterLargeProbeFailure()
 		c.mtu.testing = 0
-		c.mtu.upper = c.mtu.confirmed
 		c.stats.MTUProbeLosses++
 		return true
 	}

@@ -73,7 +73,7 @@ func (w *responseWriter) writePushPromise(payload []byte) error {
 		w.expect.mu.Lock()
 		defer w.expect.mu.Unlock()
 	}
-	if isTunnel(w.req, w.status) {
+	if isTunnel(w.req.connect, w.status) {
 		return errors.New("http3: PUSH_PROMISE not allowed on established tunnel")
 	}
 	// Preserve the order in which QPACK sections were encoded on this stream.

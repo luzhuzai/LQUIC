@@ -101,3 +101,57 @@ go test ./internal/streams -run '^$' -bench BenchmarkPacketPages -benchmem -coun
 
 The microbenchmark covers queueing and draining 16 payloads. It excludes
 network I/O, packet processing, application work and flow control.
+
+## Probing the gap below a rejected jumbo datagram
+
+A failed 4096-byte probe gives little information about a 1472-byte UDP
+payload. A sender can leave 20 bytes unused on every full IPv4 datagram
+if it always stops at 1452 bytes after a jumbo failure.
+
+[quic-go](https://github.com/quic-go/quic-go/blob/v0.66.0/mtu_discoverer.go)
+keeps track of failed probe sizes.
+[Cloudflare quiche](https://github.com/cloudflare/quiche/blob/master/quiche/src/pmtud.rs)
+uses an optimistic binary search. LQUIC keeps its initial 1452-byte
+probe and its direct jump for bulk transfers. It uses one intermediate
+candidate after the larger size fails, guided by the common IPv4
+Ethernet payload and by demand for consecutive full STREAM frames.
+This avoids a search on an idle connection and preserves a direct path
+to jumbo delivery.
+
+The IPv4 address only selects a candidate. The peer's advertised receive
+limit, the current path, congestion credit and pacing still apply. An
+explicit padded PING must be acknowledged before data can use the larger
+size, following [RFC 9000 section 14](https://www.rfc-editor.org/rfc/rfc9000.html#section-14).
+A local size error keeps the last confirmed size. A network loss also
+applies the existing retry delay. A second failure leaves the 1452-byte
+limit in place. Reordered ACKs for the old probe cannot promote it.
+
+## Matching the wire budget to buffer ownership
+
+The send queue publishes two sizes atomically. The conservative payload
+chooses the memory pool. The stable route supplies a second limit based
+on the actual destination connection ID. A writer subtracts the encoded
+stream ID width before applying the pool capacity. This lets a long-lived
+connection continue using spare bytes in the same block after stream IDs
+grow. The packetizer checks again after migration or a connection ID change.
+
+For a final nonempty STREAM in an unpadded short-header packet, the encoder
+can omit the length as permitted by
+[RFC 9000 section 19.8](https://www.rfc-editor.org/rfc/rfc9000.html#section-19.8).
+Only the last frame earns the saving. If another frame follows, the previous
+one needs its full length field again. The retransmission record keeps the
+explicit length, so a lost frame can safely precede another frame later.
+Empty FIN frames and padded sends retain their usual encoding.
+
+On receive, the stream can now check for data, discard a stale wake and
+register a blocked reader while holding the same lock. The HTTP/3 parser
+reads exactly the bytes of each frame type and length. A complete request
+ending at the decoded headers can close without generating cancellation
+feedback. Aborted streams, outstanding body lengths and unread trailing
+frames still use the cancellation path.
+
+For diagnostics, compare interface packets per verified cycle and the
+ratio of verified bytes to interface bytes. Report both endpoints and
+exclude warmup. A smaller packet count can save CPU even when the byte
+rate is saturated. It cannot recover more than the wire overhead that
+was actually removed.

@@ -1691,8 +1691,22 @@ func (c *Connection) writeRouteLocked(level tlsquic.EncryptionLevel, frames []wi
 		c.txPlain = make([]byte, 0, max(packetCapacity, c.mtu.confirmed))
 	}
 	plain := c.txPlain[:0]
-	for _, f := range frames {
+	for i, f := range frames {
 		var err error
+		// A final, nonempty STREAM in a short packet needs no length.
+		// Even one payload byte plus type and ID provides at least three
+		// bytes, so sample padding cannot become part of the stream.
+		// Edit a copy only. Loss recovery may repack it before another frame.
+		if i+1 == len(frames) && level == tlsquic.LevelApplication && !pad1200 {
+			if sf, ok := outgoingStream(f); ok && len(sf.Data) > 0 {
+				sf.Length = false
+				plain, err = sf.AppendTo(plain)
+				if err != nil {
+					return err
+				}
+				break
+			}
+		}
 		plain, err = f.AppendTo(plain)
 		if err != nil {
 			return err
@@ -2397,18 +2411,19 @@ func ReadData(s *Stream, p []byte) (int, error) {
 }
 
 func (s *Stream) read(p, offered []byte) (int, error) {
-	for {
-		connWindow, streamWindow := s.conn.cfg.TransportParameters.InitialMaxData, s.conn.localStreamReceiveLimit(s.ID())
-		if s.conn.cfg.AutoTuneReceiveWindow {
-			// Conservative fast-path thresholds cover every allowed window size.
-			connWindow = max(connWindow, s.conn.cfg.Streams.MaxBufferedBytes)
-			streamWindow = max(streamWindow, s.conn.cfg.Streams.MaxStreamBufferedBytes)
-			if s.conn.cfg.QuarterWindowUpdates {
-				connWindow = min(connWindow, wire.MaxVarInt) * 2
-				streamWindow = min(streamWindow, wire.MaxVarInt) * 2
-			}
+	connWindow, streamWindow := s.conn.cfg.TransportParameters.InitialMaxData, s.conn.localStreamReceiveLimit(s.ID())
+	if s.conn.cfg.AutoTuneReceiveWindow {
+		// Conservative fast-path thresholds cover every allowed window size.
+		connWindow = max(connWindow, s.conn.cfg.Streams.MaxBufferedBytes)
+		streamWindow = max(streamWindow, s.conn.cfg.Streams.MaxStreamBufferedBytes)
+		if s.conn.cfg.QuarterWindowUpdates {
+			connWindow = min(connWindow, wire.MaxVarInt) * 2
+			streamWindow = min(streamWindow, wire.MaxVarInt) * 2
 		}
-		n, err, advance := s.inner.ReadWithCredit(p, connWindow, streamWindow)
+	}
+	for {
+		var wait streams.ReadWaitState
+		n, err, advance := streams.ReadOrWait(s.inner, p, offered, connWindow, streamWindow, &wait)
 		if err != streams.ErrWouldBlock {
 			if !advance {
 				return n, err
@@ -2429,13 +2444,12 @@ func (s *Stream) read(p, offered []byte) (int, error) {
 		if s.conn.perf != nil {
 			start = time.Now()
 		}
-		ready, at := s.inner.WaitInto(offered)
 		select {
-		case _, open := <-ready:
+		case _, open := <-wait.Ready:
 			if !open && s.inner.ReadEnded() && s.conn.State() >= StateClosing {
 				return 0, s.conn.closedError()
 			}
-		case <-deadlineTimer(at):
+		case <-deadlineTimer(wait.Deadline):
 		case <-s.conn.closed:
 			return 0, s.conn.closedError()
 		}
@@ -2475,6 +2489,9 @@ func (c *Connection) updateCreditLocked(st *streams.Stream, reading bool) bool {
 
 // ReadEnded checks for a terminal read without allocating a ReadDone channel.
 func ReadEnded(s *Stream) bool { return s.inner.ReadEnded() }
+
+// ReadEOF reports whether all bytes through a normal FIN were consumed.
+func ReadEOF(s *Stream) bool { return s.inner.ReadEOF() }
 
 // ReadDone signals EOF, cancellation, reset, or connection shutdown.
 func (s *Stream) ReadDone() <-chan struct{} { return s.inner.ReadDone() }
