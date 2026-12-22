@@ -14,6 +14,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// Limit the extra control storage for runs separated by short STREAM
+// tails or piggybacked ACKs. All messages share the existing 64 iovecs.
+const maxGSOMessages = 4
+
 // Each vector describes independent datagrams. The kernel returns the
 // committed prefix in messages. Keep caller storage reachable through the
 // syscall, then drop payload pointers before returning the vector to the pool.
@@ -22,7 +26,8 @@ type sendVector struct {
 	iov         [64]unix.Iovec // up to 64 segments in one UDP_SEGMENT message
 	v4          unix.RawSockaddrInet4
 	v6          unix.RawSockaddrInet6
-	control     [64]byte
+	control     [maxGSOMessages][64]byte
+	sizes       [maxGSOMessages]uint16
 	count, done uintptr
 	errno       syscall.Errno
 	try         func(uintptr)
@@ -74,12 +79,16 @@ func (s *Socket) writeVector(packets [][]byte, addr *net.UDPAddr, ecn uint8, try
 		if addr == nil && s.remote == nil {
 			return 0, nil
 		}
-		oob := s.appendSendControl(v.control[:0], addr, ecn, seg)
+		oob := s.appendSendControl(v.control[0][:0], addr, ecn, seg)
 		h.Control = &oob[0]
 		h.SetControllen(len(oob))
 	}
 	if seg != 0 {
 		v.gather(h, packets[:count])
+		v.sizes[0] = uint16(total)
+		if len(packets)-count >= 2 {
+			count = v.extendGSO(s, h, addr, ecn, packets, count)
+		}
 	} else {
 		for i, p := range packets[:count] {
 			if len(p) == 0 || len(p) > 65507 {
@@ -103,17 +112,14 @@ func (s *Socket) writeVector(packets [][]byte, addr *net.UDPAddr, ecn uint8, try
 		return 0, err
 	}
 	if seg != 0 {
-		// The kernel commits one complete GSO message or none. On a
-		// capability/size error retry with the contiguous fallback, which
-		// preserves the existing per-socket GSO and path MTU policy.
+		// A positive sendmmsg result commits whole GSO messages. On
+		// first-message failure keep the existing contiguous fallback
+		// and per-socket GSO and path MTU policy.
 		if v.errno == syscall.EMSGSIZE || v.errno != 0 && unsupported(v.errno) {
 			return 0, nil
 		}
-		if v.errno == 0 && v.done == 1 {
-			if int(v.headers[0].dataLen) != total {
-				return 0, io.ErrShortWrite
-			}
-			return count, nil
+		if v.errno == 0 {
+			return v.gsoResult()
 		}
 	}
 	return s.vectorResult(v.count, v.done, v.errno)
@@ -131,6 +137,50 @@ func (v *sendVector) gather(h unix.Msghdr, packets [][]byte) {
 	h.SetIovlen(len(packets))
 	v.headers[0] = messageHeader{Msghdr: h}
 	v.count = 1
+}
+
+// extendGSO puts consecutive independently segmentable runs in one syscall.
+// A shorter last datagram terminates just its own message. Leave singletons
+// to the ordinary vector path, which can send them together.
+func (v *sendVector) extendGSO(s *Socket, h unix.Msghdr, addr *net.UDPAddr, ecn uint8, packets [][]byte, used int) int {
+	packets = packets[:min(len(packets), len(v.iov))]
+	for v.count < maxGSOMessages && len(packets)-used >= 2 {
+		n, size := batchSize(packets[used:])
+		if n < 2 {
+			break
+		}
+		i := v.count
+		oob := s.appendSendControl(v.control[i][:0], addr, ecn, uint16(len(packets[used])))
+		h.Control = &oob[0]
+		h.SetControllen(len(oob))
+		h.Iov = &v.iov[used]
+		h.SetIovlen(n)
+		for j, p := range packets[used : used+n] {
+			v.iov[used+j].Base = &p[0]
+			v.iov[used+j].SetLen(len(p))
+		}
+		v.headers[i] = messageHeader{Msghdr: h}
+		v.sizes[i] = uint16(size)
+		v.count++
+		used += n
+	}
+	return used
+}
+
+// Translate the kernel's committed message prefix back to datagrams so a
+// partial send can retry the exact suffix, including after EAGAIN.
+func (v *sendVector) gsoResult() (int, error) {
+	if v.done == 0 || v.done > v.count {
+		return 0, syscall.EIO
+	}
+	done := 0
+	for i := uintptr(0); i < v.done; i++ {
+		if int(v.headers[i].dataLen) != int(v.sizes[i]) {
+			return done, io.ErrShortWrite
+		}
+		done += int(v.headers[i].Iovlen)
+	}
+	return done, nil
 }
 
 func (s *Socket) vectorResult(count, done uintptr, errno syscall.Errno) (int, error) {

@@ -56,3 +56,19 @@ func TestConcurrentLargeBlockOwnership(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestCopyPartsOwnsBothFragmentsAndClearsTail(t *testing.T) {
+	for _, n := range []int{2049, 3600, packetbuf.Size, 3000} {
+		src := make([]byte, n)
+		for i := range src {
+			src[i] = byte(i % 251)
+		}
+		want := bytes.Clone(src)
+		b := packetbuf.CopyParts(src[:1536], src[1536:])
+		clear(src)
+		if cap(b) != packetbuf.Size || !bytes.Equal(b, want) || !bytes.Equal(b[n:cap(b)], make([]byte, packetbuf.Size-n)) {
+			t.Fatal("invalid joined packet", n)
+		}
+		packetbuf.Put((*[packetbuf.Size]byte)(b[:cap(b)]))
+	}
+}

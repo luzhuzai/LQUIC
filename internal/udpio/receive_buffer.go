@@ -60,7 +60,10 @@ func copyOversizedDatagram(head, spill []byte) []byte {
 		b := datagrams.Get().(*[datagramSize]byte)
 		return append(b[:copy(b[:], head)], spill...)
 	case n <= largeDatagramSize:
-		return append(packetbuf.Copy(head), spill...)
+		if len(spill) == 0 {
+			return packetbuf.Copy(head)
+		}
+		return packetbuf.CopyParts(head, spill)
 	default:
 		b := make([]byte, n)
 		copy(b, head)

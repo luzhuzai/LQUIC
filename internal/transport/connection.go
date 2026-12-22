@@ -909,8 +909,16 @@ func (c *Connection) receivePacketLocked(h wire.Header, pnOff int, p []byte) err
 				return errors.New("transport: RETIRE_CONNECTION_ID targets the containing packet's destination CID")
 			}
 		}
-		if err := c.handleFrameLocked(level, space, f); err != nil {
-			return err
+		// Only a single STREAM can consume the packet storage. The decoder
+		// drops references without reading the payload after this point.
+		var frameErr error
+		if sf, ok := f.(*wire.StreamFrame); ok && len(frames) == 1 && level == tlsquic.LevelApplication && c.cfg.Role == Client {
+			frameErr = c.acceptStreamFrameLocked(level, *sf, &c.opened[0], len(payload)-len(sf.Data))
+		} else {
+			frameErr = c.handleFrameLocked(level, space, f)
+		}
+		if frameErr != nil {
+			return frameErr
 		}
 		if c.state >= StateClosing {
 			return nil
@@ -926,6 +934,10 @@ func (c *Connection) receivePacketLocked(h wire.Header, pnOff int, p []byte) err
 }
 
 func (c *Connection) handleStreamFrameLocked(level tlsquic.EncryptionLevel, x wire.StreamFrame) error {
+	return c.acceptStreamFrameLocked(level, x, nil, 0)
+}
+
+func (c *Connection) acceptStreamFrameLocked(level tlsquic.EncryptionLevel, x wire.StreamFrame, scratch *[]byte, start int) error {
 	if level != tlsquic.LevelEarly && level != tlsquic.LevelApplication {
 		return errors.New("transport: STREAM is forbidden at Initial/Handshake")
 	}
@@ -946,7 +958,7 @@ func (c *Connection) handleStreamFrameLocked(level tlsquic.EncryptionLevel, x wi
 	if c.cfg.StreamTrace != nil {
 		receivedAt = time.Now()
 	}
-	if err := st.Receive(x.Offset, x.Data, x.Fin); err != nil {
+	if err := st.ReceivePacket(x.Offset, x.Data, x.Fin, scratch, start); err != nil {
 		if errors.Is(err, streams.ErrStreamReset) {
 			return nil
 		}

@@ -14,6 +14,7 @@ type receivePage struct {
 	lo, hi   uint16
 	inline   bool
 	borrowed bool
+	packet   bool
 	data     []byte
 }
 
@@ -52,14 +53,48 @@ func (s *Stream) appendSequential(data []byte) {
 			b := wire.CopyStreamBlock(data)
 			p.data, p.hi = b[:cap(b)], uint16(len(b))
 		}
-		if s.tail == nil {
-			p.next = p
-		} else {
-			p.next, s.tail.next = s.tail.next, p
-		}
-		s.tail = p
+		s.linkPage(p)
 		data = data[p.hi:]
 	}
+}
+
+func (s *Stream) linkPage(p *receivePage) {
+	if s.tail == nil {
+		p.next = p
+	} else {
+		p.next, s.tail.next = s.tail.next, p
+	}
+	s.tail = p
+}
+
+// Keep nearly full, single-frame packets as pages. A pending read is a
+// cheaper destination, and small fragments pack better in inline pages.
+const packetSize = 1536
+
+var packets = sync.Pool{New: func() any { return new([packetSize]byte) }}
+
+func (s *Stream) takePacket(data []byte, scratch *[]byte, start int) bool {
+	if len(data) < packetSize*7/8 || cap(*scratch) != packetSize || start < 0 ||
+		start > packetSize-len(data) {
+		return false
+	}
+	// Alternating large and tiny frames can otherwise strand an almost
+	// empty inline page for each packet. Fill those pages before swapping.
+	if tail := s.tail; tail != nil && !tail.packet {
+		left := len(tail.data) - int(tail.hi)
+		if left > packetSize/8 || (tail.borrowed && left > 0) {
+			return false
+		}
+	}
+	buf := (*scratch)[:packetSize]
+	if &data[0] != &buf[start] {
+		return false
+	}
+	p := receivePages.Get().(*receivePage)
+	p.data, p.lo, p.hi, p.packet = buf, uint16(start), uint16(start+len(data)), true
+	*scratch = packets.Get().(*[packetSize]byte)[:0]
+	s.linkPage(p)
+	return true
 }
 
 func (s *Stream) dropHead() {
@@ -74,7 +109,10 @@ func (s *Stream) dropHead() {
 		smallReceivePages.Put(head)
 		return
 	}
-	if !head.borrowed {
+	if head.packet {
+		packets.Put((*[packetSize]byte)(head.data))
+		head.packet = false
+	} else if !head.borrowed {
 		wire.ReleaseStreamBlock(head.data)
 	}
 	head.borrowed = false

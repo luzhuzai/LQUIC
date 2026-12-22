@@ -26,6 +26,17 @@ func Copy(src []byte) []byte {
 	return b[:n]
 }
 
+// CopyParts joins two adjacent receive fragments. Only the tail past the
+// complete datagram needs clearing, even when the first fragment is short.
+func CopyParts(head, tail []byte) []byte {
+	b := large.Get().(*[Size]byte)
+	n := len(head) + len(tail)
+	copy(b[:len(head)], head)
+	copy(b[len(head):n], tail)
+	clear(b[n:])
+	return b[:n]
+}
+
 // Put relinquishes the entire block after all readers have finished.
-// Only Get and Copy can remove a block and both initialize every byte.
+// All acquisition paths initialize every byte.
 func Put(b *[Size]byte) { large.Put(b) }

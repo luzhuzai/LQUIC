@@ -166,19 +166,43 @@ type udpInput struct {
 	ecn uint8
 }
 
+// Give each packet to the driver immediately. Only a saturated queue
+// or a closing connection needs the three-channel select. Done can close
+// while the driver is still processing the closing period, so preserve
+// the original send/cancel arbitration in that case.
+func enqueueInput(input chan<- udpInput, in udpInput, canceled, closed <-chan struct{}) bool {
+	select {
+	case <-canceled:
+		return false
+	default:
+	}
+	select {
+	case <-closed:
+	default:
+		select {
+		case input <- in:
+			return true
+		default:
+		}
+	}
+	select {
+	case input <- in:
+		return true
+	case <-canceled:
+	case <-closed:
+	}
+	return false
+}
+
 func (c *Client) packetLoop(ctx context.Context, socket *udpio.Socket, conn *transport.Connection) {
 	source := &udpSource{socket: socket, path: socketPath(socket)}
+	canceled, closed := ctx.Done(), conn.Done()
 	for ctx.Err() == nil {
 		buf, _, ecn, err := socket.ReadDatagram()
 		if err != nil {
 			source = &udpSource{socket: socket, path: source.path, err: err}
 		}
-		select {
-		case c.input <- udpInput{source, buf, ecn}:
-		case <-ctx.Done():
-			udpio.ReleaseDatagram(buf)
-			return
-		case <-conn.Done():
+		if !enqueueInput(c.input, udpInput{source, buf, ecn}, canceled, closed) {
 			udpio.ReleaseDatagram(buf)
 			return
 		}
@@ -200,7 +224,14 @@ func (c *Client) drive(ctx context.Context, conn *transport.Connection) {
 	sched.Attach(conn, "")
 	defer sched.Detach(conn)
 	for ctx.Err() == nil {
-		ready, _, timer := sched.Next(time.Now())
+		// RunDue checks deadlines after every bounded input turn. With
+		// a packet already queued, this sole consumer cannot sleep, so
+		// avoid arming a timer (including the Linux short ACK clock).
+		var ready *transport.Connection
+		var timer <-chan time.Time
+		if len(c.input) == 0 {
+			ready, _, timer = sched.Next(time.Now())
+		}
 		if ready != nil && len(c.input) == 0 {
 			if err := conn.RunDue(time.Now()); err != nil {
 				conn.Close(err)

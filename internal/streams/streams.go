@@ -199,6 +199,13 @@ func (s *Stream) ID() uint64 { return s.id }
 // until gaps are filled. Duplicate bytes are ignored and overlapping bytes
 // must match. Set fin to declare final size at offset+len(data).
 func (s *Stream) Receive(offset uint64, data []byte, fin bool) error {
+	return s.ReceivePacket(offset, data, fin, nil, 0)
+}
+
+// ReceivePacket may take exclusive ownership of scratch when data is its
+// sole payload. The caller must reuse *scratch for the next
+// packet and must not read the former payload after this call.
+func (s *Stream) ReceivePacket(offset uint64, data []byte, fin bool, scratch *[]byte, start int) error {
 	end, ok := checkedAdd(offset, uint64(len(data)))
 	if !ok {
 		return ErrOffsetOverflow
@@ -304,7 +311,9 @@ func (s *Stream) Receive(offset uint64, data []byte, fin bool) error {
 	}
 	if added > 0 {
 		if sequential {
-			s.appendSequential(data)
+			if !ordered || scratch == nil || !s.takePacket(data, scratch, start) {
+				s.appendSequential(data)
+			}
 		} else {
 			if s.buffer == nil {
 				s.buffer = smallReassemblies.Get().(reassembly)

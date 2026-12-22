@@ -72,3 +72,31 @@ func TestReaderErrorDoesNotChangeQueuedPackets(t *testing.T) {
 		t.Fatal("missing terminal read error")
 	}
 }
+
+func TestInputQueueCancellationAndBackpressure(t *testing.T) {
+	queue := make(chan udpInput, 1)
+	first, next := udpInput{ecn: 1}, udpInput{ecn: 2}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if enqueueInput(queue, first, ctx.Done(), nil) || len(queue) != 0 {
+		t.Fatal("submitted to a stopped driver")
+	}
+	if !enqueueInput(queue, first, nil, nil) || len(queue) != 1 {
+		t.Fatal("first packet was withheld")
+	}
+	closed := make(chan struct{})
+	close(closed)
+	if enqueueInput(queue, next, nil, closed) {
+		t.Fatal("submitted to a full queue after shutdown")
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	sent := make(chan bool, 1)
+	go func() { sent <- enqueueInput(queue, next, ctx.Done(), nil) }()
+	if got := <-queue; got.ecn != first.ecn {
+		t.Fatal("queued packet was replaced")
+	}
+	if !<-sent || len(queue) != 1 || (<-queue).ecn != next.ecn {
+		t.Fatal("packet lost after queue drained")
+	}
+}

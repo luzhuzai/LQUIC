@@ -2,13 +2,15 @@
 
 This separate Go module compares LQUIC with quic-go v0.66.0 using a single bidirectional QUIC stream for each phase. It uses the local checkout via `replace`. The paired runner does not change host networking. The separate Linux preflight creates temporary network namespaces on a disposable runner. Use an isolated test network with two authorized machines, a dedicated server certificate and a private key kept only on the receiving host. The test service authenticates the server, accepts incoming uploads and discards the payload after hashing it. Restrict UDP access to the sending host.
 
+For an independent check of available bandwidth, see [measuring steady UDP capacity](../../docs/throughput.md).
+
 ## Build
 
 Use the same clean commit on each host. From `experiments/network`, run with Go 1.27.5 or newer and Python 3. Keep binaries, certificates and results outside the checkout so the Go VCS metadata stays clean.
 
 ```sh
 go test -mod=readonly -race ./...
-python3 -B -m unittest test_paired test_netns test_matrix test_profiles
+python3 -B -m unittest test_paired test_netns test_matrix test_profiles test_udp_capacity
 go build -mod=readonly -buildvcs=true -o /tmp/netprobe .
 ```
 
