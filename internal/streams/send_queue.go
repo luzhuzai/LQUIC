@@ -14,7 +14,12 @@ import (
 // packing beyond the conservative size, e.g. while validating a path.
 type PayloadBudget uint32
 
+// NewPayloadBudget disables writes for unrepresentable limits. In particular,
+// a negative fixed size must never turn into a large route allowance.
 func NewPayloadBudget(base, route int) PayloadBudget {
+	if base <= 0 || base > 0xffff || route < 0 || route > 0xffff {
+		return 0
+	}
 	return PayloadBudget(base) | PayloadBudget(route)<<16
 }
 

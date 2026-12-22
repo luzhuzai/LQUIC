@@ -218,3 +218,50 @@ func TestBulkFrameGrowthAndOwnership(t *testing.T) {
 		}
 	}
 }
+
+// The fixed-size API is reachable through exported stream types.
+type fixedPayloadQueue interface {
+	Start(limit, payload int, timing bool, wake func(), onQueue func(uint64, int, time.Duration))
+	UpdatePayload(payload int)
+}
+
+func TestSendQueueFixedPayloadCompatibility(t *testing.T) {
+	var q SendQueue
+	var fixed fixedPayloadQueue = &q
+	fixed.Start(1, 1300, false, func() {}, nil)
+	defer q.Stop()
+	m := NewManager(Config{SendMaxData: 8192, SendMaxStreamData: 8192})
+	s, err := m.Open(16384, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) {
+		t.Helper()
+		n, err := s.BufferWrite(&q, make([]byte, 1500), false, 0)
+		if err != nil || n != want {
+			t.Fatalf("wrote %d, %v, want %d", n, err, want)
+		}
+		q.Drain(func(f wire.StreamFrame) {
+			if len(f.Data) != want {
+				t.Errorf("frame size %d, want %d", len(f.Data), want)
+			}
+		})
+		q.SetPending(0)
+	}
+	check(1296) // Four bytes for the stream ID.
+	q.UpdateBudget(NewPayloadBudget(1398, 1432))
+	check(1408) // Limited by the storage block.
+	fixed.UpdatePayload(1300)
+	check(1296)
+	for _, size := range []int{0, -1, 65536, 65536 + 1300} {
+		fixed.UpdatePayload(size)
+		if q.Enabled() {
+			t.Errorf("invalid fixed size %d enabled the queue", size)
+		}
+	}
+	for _, route := range []int{-1, 65536, 65536 + 1432} {
+		if got := NewPayloadBudget(1398, route); got != 0 {
+			t.Errorf("invalid route size %d produced budget %#x", route, got)
+		}
+	}
+}
