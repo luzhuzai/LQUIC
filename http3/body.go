@@ -277,8 +277,10 @@ func (b *messageBody) finish(code uint64) {
 				b.peer.fail(errClosedCriticalStream, err)
 			}
 		}
-		if b.onFinish != nil {
-			b.onFinish(code)
+		// A retained, closed body need not keep the exchange or uploader.
+		if finish := b.onFinish; finish != nil {
+			b.onFinish = nil
+			finish(code)
 		}
 	})
 }
@@ -532,39 +534,32 @@ func (req requestUpload) writeHead(stream *transport.Stream, block []byte) (io.W
 	return nil, writeFrame(stream, frameHeaders, block)
 }
 
-// Match the streaming uploader's write quantum so a large in-memory body
-// can release the stream lock between admissions. Submit FIN with the last
-// slice when no trailers need to follow.
+// The transport already limits the packet count per admission and
+// releases the stream lock between bursts. Let it choose those boundaries
+// for memory-backed DATA. Only the last write may include FIN.
 type uploadSink struct {
 	stream    *transport.Stream
 	remaining int64
 	fin       bool
 }
 
-func (u *uploadSink) Write(p []byte) (int, error) {
+func (u *uploadSink) Write(p []byte) (n int, err error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
 	if int64(len(p)) > u.remaining {
 		return 0, http.ErrContentLength
 	}
-	total := 0
-	for len(p) != 0 {
-		part := p[:min(len(p), uploadChunk)]
-		if u.fin && int64(len(part)) == u.remaining {
-			n, err := u.stream.WriteFinal(part)
-			u.remaining -= int64(n)
-			return total + n, err
-		}
-		n, err := u.stream.Write(part)
-		total += n
-		u.remaining -= int64(n)
-		if err != nil {
-			return total, err
-		}
-		if n != len(part) {
-			return total, io.ErrShortWrite
-		}
-		p = p[n:]
+	if u.fin && int64(len(p)) == u.remaining {
+		n, err = u.stream.WriteFinal(p)
+	} else {
+		n, err = u.stream.Write(p)
 	}
-	return total, nil
+	u.remaining -= int64(n)
+	if n != len(p) && err == nil {
+		err = io.ErrShortWrite
+	}
+	return n, err
 }
 
 func (p *peerControlState) sendBody(stream *transport.Stream, req requestUpload, src io.WriterTo) error {

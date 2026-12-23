@@ -474,6 +474,20 @@ func (p *peerControlState) encodeResponse(stream *transport.Stream, h http.Heade
 	return p.encodeFields(stream, fields)
 }
 
+func responseFieldName(name string) string {
+	if lower := serverWireNames[name]; lower != "" {
+		return lower
+	}
+	if !httpguts.ValidHeaderFieldName(name) {
+		return ""
+	}
+	lower := strings.ToLower(name)
+	if forbiddenLowerHeader(lower) {
+		return ""
+	}
+	return lower
+}
+
 func responseFields(h http.Header, status int, fields []qpack.HeaderField) ([]qpack.HeaderField, error) {
 	if !validStatus(status) {
 		return nil, errors.New("http3: invalid response status")
@@ -481,11 +495,15 @@ func responseFields(h http.Header, status int, fields []qpack.HeaderField) ([]qp
 	if cap(fields) < len(h)+2 {
 		fields = make([]qpack.HeaderField, 0, len(h)+2)
 	}
-	fields = append(fields, qpack.HeaderField{Name: ":status", Value: strconv.Itoa(status)})
+	value := "200"
+	if status != http.StatusOK {
+		value = strconv.Itoa(status)
+	}
+	fields = append(fields, qpack.HeaderField{Name: ":status", Value: value})
 	hasDate := false
 	for name, values := range h {
-		lower := strings.ToLower(name)
-		if isForbiddenHeader(lower) || !httpguts.ValidHeaderFieldName(name) {
+		lower := responseFieldName(name)
+		if lower == "" {
 			return nil, errors.New("http3: invalid response header name")
 		}
 		for _, v := range values {

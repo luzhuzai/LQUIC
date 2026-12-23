@@ -242,7 +242,7 @@ func (s *Server) serveIncomingStream(stream *transport.Stream, wt *wtConn, peer 
 		}
 		defer s.endRequest()
 	}
-	typ, err := readVarint(stream)
+	typ, err := transport.ReadVarInt(stream)
 	if err != nil {
 		if !deadline.stop() {
 			_ = peer.decoder.Cancel(stream.ID())
@@ -254,7 +254,7 @@ func (s *Server) serveIncomingStream(stream *transport.Stream, wt *wtConn, peer 
 		return
 	}
 	if typ == wtBidiStreamType && wt != nil && peer.supportsWebTransport() {
-		sessionID, e := readVarint(stream)
+		sessionID, e := transport.ReadVarInt(stream)
 		if !deadline.stop() {
 			return
 		}
@@ -723,7 +723,10 @@ func (p *peerControlState) writeMarkedResponse(w *transport.Stream, header http.
 type headerValues []string
 
 func (v *headerValues) add(h http.Header, name, value string, remaining int) {
-	key := http.CanonicalHeaderKey(name)
+	v.addCanonical(h, http.CanonicalHeaderKey(name), value, remaining)
+}
+
+func (v *headerValues) addCanonical(h http.Header, key, value string, remaining int) {
 	if values := h[key]; values != nil {
 		h[key] = append(values, value)
 		return
@@ -737,9 +740,17 @@ func (v *headerValues) add(h http.Header, name, value string, remaining int) {
 }
 
 func decodeRequest(fields []qpack.HeaderField) (*http.Request, error) {
-	// A request has at most five distinct pseudo-fields, each single-valued.
-	// Regular fields go directly into the request's canonical header map.
-	pseudo := make(map[string]string)
+	// Track presence independently of value. An empty pseudo-field
+	// still affects CONNECT semantics and cannot occur twice.
+	const (
+		hasMethod uint8 = 1 << iota
+		hasScheme
+		hasAuthority
+		hasPath
+		hasProtocol
+	)
+	var seen uint8
+	var method, scheme, authority, path, protocol string
 	header := make(http.Header)
 	var values headerValues
 	var host string
@@ -752,18 +763,32 @@ func decodeRequest(fields []qpack.HeaderField) (*http.Request, error) {
 			if regularSeen {
 				return nil, errors.New("http3: pseudo-header after regular header")
 			}
+			var bit uint8
 			switch f.Name {
-			case ":method", ":scheme", ":authority", ":path", ":protocol":
+			case ":method":
+				method, bit = f.Value, hasMethod
+			case ":scheme":
+				scheme, bit = f.Value, hasScheme
+			case ":authority":
+				authority, bit = f.Value, hasAuthority
+			case ":path":
+				path, bit = f.Value, hasPath
+			case ":protocol":
+				protocol, bit = f.Value, hasProtocol
 			default:
 				return nil, errors.New("http3: unknown request pseudo-header")
 			}
-			if _, exists := pseudo[f.Name]; exists {
+			if seen&bit != 0 {
 				return nil, fmt.Errorf("http3: duplicate pseudo-header %q", f.Name)
 			}
-			pseudo[f.Name] = f.Value
+			seen |= bit
 			continue
 		}
 		regularSeen = true
+		if key := serverCanonicalNames[f.Name]; key != "" {
+			values.addCanonical(header, key, f.Value, len(fields)-i)
+			continue
+		}
 		if isForbiddenHeader(f.Name) && !(f.Name == "te" && isTrailersTE(f.Value)) {
 			return nil, fmt.Errorf("http3: forbidden connection-specific header %q", f.Name)
 		}
@@ -779,9 +804,7 @@ func decodeRequest(fields []qpack.HeaderField) (*http.Request, error) {
 		}
 		values.add(header, f.Name, f.Value, len(fields)-i)
 	}
-	method, scheme, path := pseudo[":method"], pseudo[":scheme"], pseudo[":path"]
-	authority, present := pseudo[":authority"]
-	if !present {
+	if seen&hasAuthority == 0 {
 		if method == http.MethodConnect {
 			return nil, errors.New("http3: CONNECT requires :authority")
 		}
@@ -796,16 +819,14 @@ func decodeRequest(fields []qpack.HeaderField) (*http.Request, error) {
 	if !httpguts.ValidHeaderFieldName(method) || !validAuthority(authority) {
 		return nil, errors.New("http3: malformed method or authority")
 	}
-	protocol, extended := pseudo[":protocol"]
+	extended := seen&hasProtocol != 0
 	if extended && (method != http.MethodConnect || !httpguts.ValidHeaderFieldName(protocol)) {
 		return nil, errors.New("http3: invalid :protocol")
 	}
 	var err error
 	var u *url.URL
 	if method == http.MethodConnect && !extended {
-		_, hasScheme := pseudo[":scheme"]
-		_, hasPath := pseudo[":path"]
-		if hasScheme || hasPath || !validConnectAuthority(authority) {
+		if seen&(hasScheme|hasPath) != 0 || !validConnectAuthority(authority) {
 			return nil, errors.New("http3: invalid standard CONNECT target")
 		}
 		path = authority
@@ -910,7 +931,11 @@ func decodeResponse(req *http.Request, fields []qpack.HeaderField) (*http.Respon
 }
 
 func isForbiddenHeader(name string) bool {
-	switch strings.ToLower(name) {
+	return forbiddenLowerHeader(strings.ToLower(name))
+}
+
+func forbiddenLowerHeader(name string) bool {
+	switch name {
 	case "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade":
 		return true
 	case "te":

@@ -32,6 +32,9 @@ func maskFor(start, n int) uint64 {
 }
 
 func (b *receiveBlock) has(i int) bool {
+	if b == nil {
+		return false
+	}
 	if b.start >= 0 {
 		return i >= b.start && i < b.start+b.count
 	}

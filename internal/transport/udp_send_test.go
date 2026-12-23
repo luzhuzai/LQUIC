@@ -106,3 +106,36 @@ func TestUDPSenderOwnershipAndFailure(t *testing.T) {
 		t.Fatalf("failed send: state=%v error=%v events=%d", c.State(), c.Err(), len(events))
 	}
 }
+
+func TestBulkBatchOwnership(t *testing.T) {
+	c := &Connection{scheduler: &Scheduler{}, pending: make([]queuedFrame, bulkSlots), spareBatch: make([]OutboundDatagram, 0, 2)}
+	c.startBatchLocked()
+	if cap(c.out) != bulkSlots || cap(c.spareBatch) != 2 {
+		t.Fatalf("bulk capacity %d, spare %d", cap(c.out), cap(c.spareBatch))
+	}
+	// Emulate a blocked writer owning one turn during the next drain.
+	first := c.out[:bulkSlots]
+	first[0].Data = []byte{7}
+	c.out = nil
+	c.startBatchLocked()
+	second := c.out[:bulkSlots]
+	c.out = nil
+	second[0].Data = []byte{8}
+	if first[0].Data[0] != 7 {
+		t.Fatal("overwrote a submitted datagram")
+	}
+	// Return a short turn after a pacing or credit stall.
+	ReleaseBatch(c, second[:1])
+	if cap(c.spareBatch) != 2 || first[0].Data[0] != 7 {
+		t.Fatal("partial return displaced the spare or outstanding writer")
+	}
+	c.pending = c.pending[:1]
+	c.startBatchLocked()
+	if cap(c.out) != 2 || c.spareBatch != nil {
+		t.Fatal("sparse turn lost its local spare")
+	}
+	c.state = StateClosed
+	if state, mp := c.scheduler.Finish(c, first); state != StateClosed || mp || c.spareBatch != nil {
+		t.Fatal("synchronous return lost state or pinned a full turn")
+	}
+}

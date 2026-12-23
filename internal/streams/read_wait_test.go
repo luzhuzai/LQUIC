@@ -202,3 +202,76 @@ func TestReadEOFDoesNotSubscribe(t *testing.T) {
 		})
 	}
 }
+
+func TestReadOrWaitVarIntAcrossPages(t *testing.T) {
+	const start = inlinePayload - 1
+	m := NewManager(Config{ReceiveMaxData: 8192, ReceiveMaxStreamData: 8192})
+	s, err := m.Open(0, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	padding := make([]byte, start)
+	if err := s.Receive(0, padding, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Receive(start, []byte{0x80, 0, 0, 1, '!'}, true); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Read(padding); err != nil || n != start {
+		t.Fatal(n, err)
+	}
+	if s.tail == nil || s.tail == s.tail.next {
+		t.Fatal("expected two pages")
+	}
+	var buf [8]byte
+	wait := ReadWaitState{VarInt: true}
+	// Honor the encoded width even when a shorter encoding is possible.
+	n, err, advance := ReadOrWait(s, buf[:], nil, 0, 0, &wait)
+	if n != 4 || err != nil || advance || string(buf[:n]) != "\x80\x00\x00\x01" || m.Consumed() != start+4 {
+		t.Fatal(n, err, advance, buf, m.Consumed())
+	}
+	if n, err := s.Read(buf[:]); err != nil || n != 1 || buf[0] != '!' {
+		t.Fatal(n, err, buf)
+	}
+}
+
+func TestReadOrWaitVarIntPacketOffset(t *testing.T) {
+	const start, size = 17, 1410
+	m := NewManager(Config{ReceiveMaxData: 8192, ReceiveMaxStreamData: 8192})
+	s, err := m.Open(0, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf [8]byte
+	wait := ReadWaitState{VarInt: true}
+	if _, err, _ := ReadOrWait(s, buf[:], nil, 0, 0, &wait); err != ErrWouldBlock {
+		t.Fatal(err)
+	}
+	scratch := make([]byte, packetSize)
+	data := scratch[start : start+size]
+	copy(data, []byte{0xc0, 0, 0, 0, 0, 0, 0, 1, '!'})
+	if err := s.ReceivePacket(0, data, true, &scratch, start); err != nil {
+		t.Fatal(err)
+	}
+	if s.tail == nil || !s.tail.packet {
+		t.Fatal("expected a packet page")
+	}
+	select {
+	case <-wait.Ready:
+	default:
+		t.Fatal("missed packet")
+	}
+	n, err, _ := ReadOrWait(s, buf[:], nil, 0, 0, &wait)
+	if n != 8 || err != nil || buf[0] != 0xc0 || buf[7] != 1 || m.Consumed() != 8 {
+		t.Fatal(n, err, buf, m.Consumed())
+	}
+	select {
+	case <-wait.Ready:
+	default:
+		t.Fatal("unread payload did not wake the next reader")
+	}
+	scratch = scratch[:size]
+	if n, err := s.Read(scratch); err != nil || n != size-8 || scratch[0] != '!' {
+		t.Fatal(n, err)
+	}
+}

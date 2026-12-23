@@ -1907,11 +1907,7 @@ func (c *Connection) writeRouteLocked(level tlsquic.EncryptionLevel, frames []wi
 	}
 	if len(c.out) == 0 {
 		if c.out == nil {
-			if c.scheduler != nil && len(c.pending) >= batchSlots && cap(c.spareBatch) < batchSlots {
-				c.out = outboundBatches.Get().(*[batchSlots]OutboundDatagram)[:0]
-			} else {
-				c.out, c.spareBatch = c.spareBatch, nil
-			}
+			c.startBatchLocked()
 		}
 		c.wakeLocked()
 	}
@@ -2395,7 +2391,7 @@ func (s *Stream) Priority() StreamPriority {
 // permits early data.
 func (s *Stream) WasEarlyData() bool { return s.inner.WasEarlyData() }
 
-func (s *Stream) Read(p []byte) (int, error) { return s.read(p, nil) }
+func (s *Stream) Read(p []byte) (int, error) { return s.read(p, nil, false) }
 
 // ReadData borrows a large DATA destination only when the reader blocks.
 // Keep the general Read path separate so tiny frame headers stay on-stack.
@@ -2403,14 +2399,14 @@ func ReadData(s *Stream, p []byte) (int, error) {
 	if len(p) < streams.MinReadOffer {
 		return s.Read(p)
 	}
-	n, err := s.read(p, p)
+	n, err := s.read(p, p, false)
 	if err != nil {
 		s.inner.WithdrawRead(p)
 	}
 	return n, err
 }
 
-func (s *Stream) read(p, offered []byte) (int, error) {
+func (s *Stream) read(p, offered []byte, varint bool) (int, error) {
 	connWindow, streamWindow := s.conn.cfg.TransportParameters.InitialMaxData, s.conn.localStreamReceiveLimit(s.ID())
 	if s.conn.cfg.AutoTuneReceiveWindow {
 		// Conservative fast-path thresholds cover every allowed window size.
@@ -2422,7 +2418,7 @@ func (s *Stream) read(p, offered []byte) (int, error) {
 		}
 	}
 	for {
-		var wait streams.ReadWaitState
+		wait := streams.ReadWaitState{VarInt: varint}
 		n, err, advance := streams.ReadOrWait(s.inner, p, offered, connWindow, streamWindow, &wait)
 		if err != streams.ErrWouldBlock {
 			if !advance {

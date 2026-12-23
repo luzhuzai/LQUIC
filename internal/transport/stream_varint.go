@@ -11,14 +11,15 @@ import (
 // delivery. A frame header must never consume the first payload byte.
 func ReadVarInt(s *Stream) (uint64, error) {
 	var buf [8]byte
-	if _, err := s.Read(buf[:1]); err != nil {
+	first, err := s.read(buf[:], nil, true)
+	if err != nil {
 		return 0, err
 	}
 	if buf[0] < 64 {
 		return uint64(buf[0]), nil
 	}
 	width := 1 << (buf[0] >> 6)
-	for i := 1; i < width; {
+	for i := first; i < width; {
 		n, err := s.Read(buf[i:width])
 		if err != nil {
 			if err == io.EOF {

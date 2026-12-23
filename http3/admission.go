@@ -36,10 +36,10 @@ func (a *headerAlarm) fire() {
 	_ = a.stream.CancelRead(errRequestIncomplete)
 }
 
-func (s *Server) headerDeadline(st *transport.Stream) *headerTimer {
+func (s *Server) headerDeadline(st *transport.Stream) headerTimer {
 	d := defaultTimeout(s.ReadHeaderTimeout)
 	if d < 0 {
-		return nil
+		return headerTimer{}
 	}
 	a := headerAlarms.Get().(*headerAlarm)
 	a.stream = st
@@ -49,13 +49,10 @@ func (s *Server) headerDeadline(st *transport.Stream) *headerTimer {
 	} else {
 		a.timer.Reset(d)
 	}
-	return &headerTimer{alarm: a}
+	return headerTimer{alarm: a}
 }
 
 func (t *headerTimer) stop() bool {
-	if t == nil {
-		return true
-	}
 	if a := t.alarm; a != nil {
 		t.alarm = nil
 		if a.timer.Stop() {

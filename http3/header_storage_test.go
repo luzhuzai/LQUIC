@@ -55,7 +55,8 @@ func TestHeaderTimerRepeatedStop(t *testing.T) {
 		t.Fatal("stop changed its result on the same deadline")
 	}
 	s.ReadHeaderTimeout = -1
-	if !s.headerDeadline(nil).stop() {
+	timer = s.headerDeadline(nil)
+	if !timer.stop() {
 		t.Fatal("disabled deadline reported expiration")
 	}
 }

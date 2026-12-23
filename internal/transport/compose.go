@@ -110,9 +110,9 @@ func (c *Connection) flushPendingLocked() error {
 	// A full stream creates a sequence of equally sized datagrams. Allow
 	// two batches in one scheduler turn on ordinary paths. Keep the
 	// short turn for sparse writes and the 150 us fairness deadline.
-	packets, budget := 16, 24<<10
+	packets, budget := batchSlots, 24<<10
 	if len(c.pending) > packets && c.packetLimit() <= ethernetPayload && c.bulkPending() {
-		packets, budget = 32, 48<<10
+		packets, budget = bulkSlots, 48<<10
 	}
 	sent, bytes, ordered := 0, 0, 0
 	for len(c.pending) > 0 {

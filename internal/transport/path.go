@@ -272,22 +272,60 @@ var packetBuffers = sync.Pool{New: func() any { return new([packetCapacity]byte)
 
 // Concurrent UDP writes can own the previous batch while the connection
 // composes its next one. Reuse a vector without growing per-connection caches.
-const batchSlots = 16
+const (
+	batchSlots = 16
+	bulkSlots  = 2 * batchSlots
+)
+
+// Bulk turns can be in the UDP writer and the composer simultaneously.
+// Give each its own full turn instead of growing a half turn on packet 17.
+var bulkBatches = sync.Pool{New: func() any { return new([bulkSlots]OutboundDatagram) }}
 
 var outboundBatches = sync.Pool{New: func() any { return new([batchSlots]OutboundDatagram) }}
+
+// Match storage to the longest turn that could follow. An early drain
+// still returns the entire vector. Tiny writes keep using the local spare.
+func (c *Connection) startBatchLocked() {
+	if c.scheduler != nil {
+		n, room := len(c.pending), cap(c.spareBatch)
+		switch {
+		case n > batchSlots && room < bulkSlots:
+			c.out = bulkBatches.Get().(*[bulkSlots]OutboundDatagram)[:0]
+			return
+		case n >= batchSlots && room < batchSlots:
+			c.out = outboundBatches.Get().(*[batchSlots]OutboundDatagram)[:0]
+			return
+		}
+	}
+	c.out, c.spareBatch = c.spareBatch, nil
+}
 
 // ReleaseBatch is exclusively for managed endpoints after the last UDP
 // write or abandonment. Public DrainPathDatagrams callers own their data.
 func ReleaseBatch(c *Connection, batch []OutboundDatagram) {
-	finishBatch(nil, c, batch)
+	if batch = recyclePackets(batch); len(batch) != 0 {
+		c.mu.Lock()
+		c.keepBatchLocked(batch)
+		c.mu.Unlock()
+	}
 }
 
 // Finish rearms the alarm and returns buffers after synchronous writes.
 // For queued writes pass nil here. The sender calls ReleaseBatch on completion.
 func (s *Scheduler) Finish(c *Connection, batch []OutboundDatagram) (ConnState, bool) {
-	return finishBatch(s, c, batch)
+	batch = recyclePackets(batch)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.keepBatchLocked(batch)
+	if s != nil && c.state != StateClosed {
+		s.rearmLocked(c)
+	}
+	return c.state, c.mp != nil
 }
-func finishBatch(s *Scheduler, c *Connection, batch []OutboundDatagram) (ConnState, bool) {
+
+// The UDP writer can return full-sized vectors without waiting behind
+// the next turn. The caller retains ownership only of the returned slice.
+func recyclePackets(batch []OutboundDatagram) []OutboundDatagram {
 	for i := range batch {
 		b := batch[i].Data
 		if cap(b) == packetCapacity {
@@ -297,18 +335,21 @@ func finishBatch(s *Scheduler, c *Connection, batch []OutboundDatagram) (ConnSta
 		}
 	}
 	clear(batch)
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	if cap(batch) == bulkSlots {
+		clear(batch[len(batch):cap(batch)])
+		bulkBatches.Put((*[bulkSlots]OutboundDatagram)(batch[:bulkSlots]))
+		return nil
+	}
+	return batch
+}
+
+func (c *Connection) keepBatchLocked(batch []OutboundDatagram) {
 	if len(batch) > 0 && cap(batch) <= 256 && cap(batch) > cap(c.spareBatch) {
 		c.spareBatch = batch[:0]
 	} else if cap(batch) == batchSlots {
 		clear(batch[len(batch):cap(batch)])
 		outboundBatches.Put((*[batchSlots]OutboundDatagram)(batch[:batchSlots]))
 	}
-	if s != nil && c.state != StateClosed {
-		s.rearmLocked(c)
-	}
-	return c.state, c.mp != nil
 }
 
 // Drain takes the active path and the output batch as one snapshot.

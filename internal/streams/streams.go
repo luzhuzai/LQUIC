@@ -355,15 +355,16 @@ func (s *Stream) readableLocked() <-chan struct{} {
 }
 
 func (s *Stream) signalReadable() {
-	if s.readable == nil {
+	if s.readable == nil || s.receivedUnique == 0 {
 		return
 	}
-	b := s.buffer[s.readOffset/blockSize]
-	if s.tail != nil && s.receivedUnique != 0 || b != nil && b.has(int(s.readOffset%blockSize)) {
-		select {
-		case s.readable <- struct{}{}:
-		default:
-		}
+	// Sequential arrivals are readable without consulting the sparse index.
+	if s.tail == nil && !s.buffer[s.readOffset/blockSize].has(int(s.readOffset%blockSize)) {
+		return
+	}
+	select {
+	case s.readable <- struct{}{}:
+	default:
 	}
 }
 
@@ -380,8 +381,12 @@ func (s *Stream) ReadWithCredit(p []byte, connWindow, streamWindow uint64) (int,
 	return ReadOrWait(s, p, nil, connWindow, streamWindow, nil)
 }
 
-// ReadWaitState is valid only when ReadOrWait returns ErrWouldBlock.
+// ReadWaitState carries the requested read mode. Ready and Deadline are
+// valid only when ReadOrWait returns ErrWouldBlock.
 type ReadWaitState struct {
+	// VarInt limits a read to the first encoded integer. After a partial
+	// delivery the reader must use ordinary reads for the remaining bytes.
+	VarInt   bool
 	Ready    <-chan struct{}
 	Deadline time.Time
 }
@@ -407,6 +412,17 @@ func ReadOrWait(s *Stream, p, offered []byte, connWindow, streamWindow uint64, w
 			return 0, err, false
 		}
 	}
+	// Inspect only an initialized byte under the same lock that consumes it.
+	// Sparse arrivals and empty borrowed destinations use the one-byte path.
+	if wait != nil && wait.VarInt {
+		width := 1
+		if s.tail != nil {
+			if head := s.tail.next; head.lo < head.hi {
+				width = 1 << (head.data[head.lo] >> 6)
+			}
+		}
+		p = p[:min(width, len(p))]
+	}
 	var n int
 	if len(s.buffer) != 0 {
 		n = s.buffer.read(s.readOffset, p)
@@ -423,6 +439,9 @@ func ReadOrWait(s *Stream, p, offered []byte, connWindow, streamWindow uint64, w
 			return 0, io.EOF, false
 		}
 		if wait != nil {
+			if wait.VarInt {
+				offered = nil
+			}
 			wait.Ready, wait.Deadline = s.waitIntoLocked(offered, true)
 		}
 		return 0, ErrWouldBlock, false

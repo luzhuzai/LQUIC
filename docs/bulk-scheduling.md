@@ -105,11 +105,58 @@ appears immediately.
 
 For an exact-length asynchronous upload backed by a byte buffer or byte
 reader, HEADERS and the DATA prefix can share a write. The upload then
-uses the original bytes in 16 KiB chunks, preserving the transport's
-write limits and placing FIN after trailers when present. Unknown lengths,
-custom readers and Expect requests retain the streaming path.
+passes the original bytes to the stream. The transport already admits
+bounded groups of packets and releases the lock between groups. A second
+16 KiB boundary can force a partial packet and another admission. FIN
+still follows the last byte or trailer. Custom readers retain the bounded
+streaming buffer and can be interrupted by STOP_SENDING.
+
+## Where a buffer stops being live
+
+[MsQuic](https://microsoft.github.io/msquic/msquicdocs/docs/Streams.html)
+describes the ownership trade-off between copying application data and
+waiting for acknowledgement.
+[quic-go](https://github.com/quic-go/quic-go/blob/v0.66.0/internal/wire/stream_frame.go)
+reuses STREAM storage. We distinguish three points of release.
+
+* The UDP writer owns a vector until the last write, including partial
+  retries. A bulk turn can produce 32 packets. Starting with a 16-entry
+  vector used to discard that allocation when appending packet 17. The
+  composer can now borrow a full turn up front. After writing, the writer
+  clears the whole vector and returns it without taking the connection
+  lock. A small per-connection spare remains available for sparse traffic.
+  The [Go pool contract](https://pkg.go.dev/sync#Pool) allows eviction.
+  Correctness never depends on the next borrower getting the same array.
+* The separately owned STREAM bytes must remain available to recovery
+  after the UDP write. Neither the ACK rule nor the congestion window
+  changes. This is important when comparing allocation rate, live heap
+  and process RSS. Each measures a different cost.
+* A finished HTTP/3 body drops its callback so retaining a closed response
+  does not retain the uploader through that reference. The exchange uses
+  its existing context to end the watcher after both directions finish.
+  A blocked application reader still needs an explicit stop notification.
+
+[quiche's octet reader](https://github.com/cloudflare/quiche/blob/master/octets/src/lib.rs#L194-L218)
+can determine the encoded integer width from the leading byte. For a
+stream, we inspect the first available sequential byte while holding the
+same lock that consumes it. The read stops at the integer boundary even
+when DATA follows in the same buffer. Sparse, fragmented and truncated
+input still goes through the ordinary delivery and EOF checks.
+
+As in [Go's HTTP header tables](https://github.com/golang/go/blob/master/src/net/http/internal/httpcommon/headermap.go),
+only a fixed set of common field names has precomputed spellings. LQUIC
+limits this set to ordinary fields valid in both directions. Header values
+are checked on every request. A bit tracks presence separately from
+content for each permitted pseudo-field, including an empty value.
 
 ## Checking the trade-off
+
+Run `go test -run '^$' -bench 'BenchmarkStreamReadShape|BenchmarkServerHeaders' -benchmem ./internal/transport ./http3`
+for header processing and payload-only controls. Exercise vector ownership
+with `go test -race ./internal/transport -run 'BulkBatchOwnership|UDPSender'`.
+Use application measurements for end-to-end conclusions. The [IFIP
+comparison of QUIC implementations](https://publikationen.bibliothek.kit.edu/1000190592)
+discusses how the benchmark workload affects implementation comparisons.
 
 Run `go test -race ./internal/transport -run 'BulkWindow|OutgoingAck'` to
 check delay spikes, long paths, refill, loss, feedback and probe progress.
