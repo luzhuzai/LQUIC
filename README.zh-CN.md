@@ -333,7 +333,7 @@ Go 标准库 `crypto/tls.QUICConn` 负责 TLS 1.3 握手和密钥事件。LQUIC 
 
 ## 开发
 
-**v0.4.0 之后直接进入 v1.0.0。** [Linux 双机灰度](experiments/canary/README.md)分别模拟 goproxy 模块下载和 go-containerregistry 镜像拉取，覆盖监控与回滚。每个项目相对 quic-go 的吞吐量至少提高 5%，同载 P50 和 P99 各至少降低 5%，进一步目标为 10%。同载时两端每任务 CPU 耗时、峰值常驻内存和整机 CPU 忙碌率都必须更低。正式发布还需独立安全审查。[发布验收](docs/release-validation.md)逐项检查配对比值的 95% 置信区间，持平也不通过。
+**v0.4.0 之后直接进入 v1.0.0。** [Linux 双机灰度](experiments/canary/README.md)分别模拟 goproxy 模块下载和 go-containerregistry 镜像拉取，覆盖监控与回滚。标准环境要求吞吐相对 quic-go 至少提高 5%。指定的 [1.61 Gbit/s 固定链路](docs/performance_plan.md#4-v100-性能和机器负载验收)要求核验净载下界至少为 1,513.4 Mbit/s，吞吐配对比值中位数至少为 1，下界至少为 0.99。每个项目同载 P50 和 P99 各至少降低 5%，两端每任务 CPU 耗时、峰值常驻内存和整机 CPU 忙碌率都必须更低。[发布验收](docs/release-validation.md)逐项检查 95% 置信区间，正式发布还需独立安全审查。
 
 - 设置 `server.Config.PacketWorkers` 可在同一个 UDP 端口上启用多个调度器。零和一均使用默认单工作协程。多工作协程模式下，用 `srv.WorkerQueueDrops()` 观察队列溢出。详见[规模测试](experiments/scale/README.md)。
 - 参阅[拥塞控制选型与实测结果](docs/controller-selection.zh-CN.md)和 [Linux 测试配置](experiments/network/PROFILES.md)。发送端用 `QUICConfig.CongestionControl` 选择算法。默认 `newreno` 每次拥塞事件将窗口减半，`reno` 保留 70%，两者都保留最小窗口。

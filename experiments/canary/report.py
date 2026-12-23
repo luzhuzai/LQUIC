@@ -15,8 +15,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "benchmarks"))
-from check_release import (CONTEXT, SEED, REFERENCE, application_intervals, evidence,
-                           failed_metrics, saturation_intervals)
+from check_release import (CONTEXT, DECLARATION, LINK_1610, SEED, REFERENCE, application_intervals,
+                           evidence, failed_metrics, saturation_intervals)
 
 require = evidence.require
 RATE = 10
@@ -294,13 +294,10 @@ def canary_record(args, sizes, report):
 
 
 def business_record(args, sizes, report):
-    fd = os.open(args.private, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        canary = evidence.record(fd, "canary", args.sha, CONTEXT +
-                                 " owner authorization objectives_met cohort previous start end eligible candidate control rollback")
-        original = json.loads(evidence.read(fd, "canary.report", 16*1024*1024), object_pairs_hook=evidence.unique)
-    finally:
-        os.close(fd)
+    with evidence.directory_fd(args.private) as fd:
+        keys = CONTEXT + " owner authorization objectives_met cohort previous start end eligible candidate control rollback"
+        canary, raw = evidence.record_with_report(fd, "canary", args.sha, keys)
+        original = json.loads(raw, object_pairs_hook=evidence.unique)
     evidence.rollout(canary, args.sha)
     require(original["binary"] == report["binary"] and original["cache"] == report["cache"]
             and (original.get("verified_bytes_by_module") == sizes or
@@ -340,6 +337,13 @@ def business_record(args, sizes, report):
     data = dict(profile, reference=REFERENCE, seconds=60, trials=trials)
     if saturated:
         data.update(warmup_seconds=10, workers=WORKERS, bytes_per_job=sum(sizes.values()))
+        with evidence.directory_fd(args.input) as fd:
+            if "capacity-profile.json" in os.listdir(fd):
+                declaration = json.loads(evidence.read(fd, "capacity-profile.json", 1024),
+                                         object_pairs_hook=evidence.unique)
+                evidence.fields(declaration, DECLARATION)
+                require(declaration["capacity_profile"] == LINK_1610, "unknown capacity profile")
+                data.update(declaration)
         results = saturation_intervals(data, canary)
     else:
         data.update(jobs=60*RATE, verified_bytes=trials[0]["verified_bytes"])

@@ -64,7 +64,9 @@ The checker computes eight paired intervals for each application. The upper 95% 
 
 Archive a separate series of ten randomized pairs in `saturation.report`. Use the same ordering, applications, host identities and reference version as the fixed-load trials. A cycle contains both fixtures. In `saturation.json` record the common identifiers, `reference`, `warmup_seconds` (10), `seconds` (60), `workers` (16), `bytes_per_job` (one complete cycle) and `trials`. Each trial records `round`, `side`, `start`, `warm_end`, `end`, `drain_end`, `requests`, `warmup`, `completed`, `drained`, `errors` and `verified_bytes`. Include only verified cycles wholly inside the timed window in `completed` and `verified_bytes`. Retain every other attempt and require zero errors. Keep the hosts exclusive through drain.
 
-Each application's throughput lower 95% bound must be at least 1.05. Reaching 1.10 with both latency upper bounds at most 0.90 meets the additional 10% target. Preserve the resource requirements and keep all records private even if a check fails.
+Unmarked records use the standard throughput lower 95% bound of 1.05. For the designated 1.61 Gbit/s pair, both saturation records must also contain `capacity_profile` (`link-1610`) and `profile_declared_at` (positive Unix seconds before the first trial). Retain the original declaration and verify the network budget independently. Use `--capacity-profile link-1610` on the final release checker. It checks both declarations against the private reports and recomputes [the required intervals](../../docs/release-validation.md#two-host-capacity-profiles) from the trials. Preserve each declaration with its original attempt. Never relabel historical evidence.
+
+Reaching 1.10 with both latency upper bounds at most 0.90 meets the additional 10% target if every required check passes. Keep all records private even if a check fails.
 
 Run the regression tests with `python3 -B -m unittest discover -s tools/assurance`.
 

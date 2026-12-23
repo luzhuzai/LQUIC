@@ -10,7 +10,7 @@
 | Monitoring | Measure both cohorts. Record request counts, completions, failures, P50, P99, CPU time and peak resident memory. Retain the underlying time series and predeclared service objectives. |
 | Rollback | Stop new candidate assignments, drain in-flight operations, restore the previous build and observe a new window with zero candidate requests and successful work on v0.4.0. |
 | Independent security review | Record the reviewer, scope, reviewed commit, findings and retest result. Close every finding. Review the original report independently of automated checks. |
-| Performance and machine load | Beat quic-go v0.66.0 on every required interval below. Retain the five paired comparisons, scale comparison and separate fixed-load and saturated runs for each application. |
+| Performance and machine load | Meet every applicable bound below against quic-go v0.66.0. Retain the five paired comparisons, scale comparison and separate fixed-load and saturated runs for each application. |
 
 ### Run the canary
 
@@ -23,7 +23,7 @@ Use the [private workload driver](../experiments/canary/README.md) with a read-o
 
 ### Compare performance and machine load
 
-Use the median of per-pair LQUIC/quic-go ratios. Randomize order within each of ten pairs. Use 10,000 paired bootstrap resamples and a two-sided 95% interval. **Ties and intervals touching or crossing 1 fail.** Never average away a failing workload or endpoint. A lower bound above 1 is required for throughput. For elapsed time, CPU and memory, the upper bound must be below 1.
+Use the median of per-pair LQUIC/quic-go ratios. Randomize order within each of ten pairs. Use 10,000 paired bootstrap resamples and a two-sided 95% interval. Apply each bound to the unrounded measurements. Evaluate each workload and endpoint independently.
 
 | Comparison | Workload | Required intervals |
 | --- | --- | --- |
@@ -31,12 +31,29 @@ Use the median of per-pair LQUIC/quic-go ratios. Randomize order within each of 
 | Scheduled latency | 1 KiB HTTP/3 at 9,000 requests/s and 64 KiB at 480 requests/s | Each P50 and P99 upper bound < 1, from scheduled start through verified completion |
 | Resources in **all five** workloads | Separate client and server processes | CPU seconds per verified request and peak RSS upper bounds < 1 for the client, server and their sums |
 | [10,000 connections](../experiments/scale/README.md) | Identical bounded echo workers, one process per implementation | Throughput lower bound > 1, CPU per verified echo and peak RSS upper bounds < 1 |
-| [Two-host application capacity](../tools/assurance/README.md#application-comparison) | Run each project separately with 16 continuous workers, alternating two fixed artifacts per cycle | Verified cycles/s lower bound ≥ 1.05 per project |
+| [Two-host application capacity](../tools/assurance/README.md#saturated-throughput) | Run each project separately with 16 continuous workers, alternating two fixed artifacts per cycle | Select the [capacity profile](#two-host-capacity-profiles) before testing. Use the same profile for both projects. |
 | Two-host application latency and load | Replay ten jobs per second on the same hosts, separate from the canary and capacity tests | Per project, P50 and P99 upper bounds ≤ 0.95. On both hosts CPU busy fraction, process CPU per job and peak RSS upper bounds < 1 |
 
-A 10% improvement in both directions is an additional target. Report it separately when the throughput lower bound reaches 1.10 and both latency upper bounds are at most 0.90. Never combine the two applications into one average.
+A 10% improvement in both directions is an additional target. Report it separately when the throughput lower bound reaches 1.10 and both latency upper bounds are at most 0.90. Keep all resource and capacity requirements in force.
 
 The five workloads use 16 workers, two Go processors per process, 10 seconds of warm-up and 60 seconds of measurement per implementation per pair. Capacity runs can finish different amounts of work, so compare CPU per successful request. Peak RSS includes startup and warm-up. The sum of two process peaks is a conservative aggregate, even when the peaks occur at different times. The two-host application comparison also measures whole-machine load at equal work. Record unrelated activity and repeat contaminated runs in full. Archive failed attempts.
+
+### Two-host capacity profiles
+
+The default `standard` profile requires the lower 95% bound of the verified cycles/s ratio to reach 1.05 for each application. Keep this profile on other networks.
+
+Use `link-1610` only on the designated Linux pair with a fixed 1.61 Gbit/s receive budget. Record the budget and host identities before testing. Protocol headers, control traffic and downloads crossing the measurement boundary consume part of this budget. With a 1.51 Gbit/s reference, a 5% gain would require 1.5855 Gbit/s of verified data, or 98.5% of the entire link. The fixed-link profile tests useful capacity and non-inferiority separately.
+
+| Required per application on `link-1610` | Bound |
+| --- | --- |
+| LQUIC verified goodput | Lower 95% bound ≥ 1,513.4 Mbit/s, 94% of the fixed budget |
+| quic-go reference quality | Lower 95% bound ≥ 1,449 Mbit/s, 90% of the budget |
+| Plausible link budget | Each stack's median verified goodput ≤ 1,610 Mbit/s |
+| Paired LQUIC/quic-go throughput | Median ≥ 1.00 **and** lower 95% bound ≥ 0.99 |
+
+Compute goodput as `8 × verified_bytes / 60` in decimal bit/s. Credit only complete cycles wholly inside the measurement window. Bootstrap the median of each stack's ten rates using the same round indices as the paired comparison. The denominator for the 94% floor is the declared budget. Report actual interface utilization and payload per received byte separately when counters are available.
+
+The 1% margin applies only to uncertainty in the throughput comparison. A lower median still fails. A passing comparison establishes non-inferiority within this margin. Report a 5% lead only when the paired lower bound reaches 1.05. Loopback results, short pilots and historical recalculations cannot qualify a two-host run. A weak reference or incompatible budget requires investigation and a fresh series. Preserve the failed attempt and its original profile.
 
 ### Verify one revision
 
@@ -47,7 +64,8 @@ The five workloads use 16 workers, two Go processors per process, 10 seconds of 
 
 ```sh
 sha=$(git rev-parse HEAD)
-python3 -B benchmarks/check_release.py --private "$PRIVATE_DIR" --matrix "$MATRIX_DIR" --scale "$SCALE_DIR" --sha "$sha"
+python3 -B benchmarks/check_release.py --private "$PRIVATE_DIR" --matrix "$MATRIX_DIR" --scale "$SCALE_DIR" \
+  --sha "$sha" --capacity-profile "${CAPACITY_PROFILE:-standard}"
 ```
 
 5. Check the original reports, reviewer independence, recorded thresholds and CI provenance before accepting the candidate. Automated validation establishes record consistency only. After acceptance the maintainer sets repository variable `LQUIC_V1_ACCEPTED_SHA` to that exact commit. The [publisher](../.github/workflows/publish.yml) requires this match and successful native and performance workflows on the same commit. Keep `release/v1.0.0`, the tag, release notes and tested commit aligned. Re-evaluate any changed candidate. Never move an existing release tag.

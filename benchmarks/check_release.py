@@ -21,8 +21,15 @@ CONTEXT = "application version os client_host server_host"
 REFERENCE = "github.com/quic-go/quic-go v0.66.0"
 LATENCY_LIMIT = 0.95
 THROUGHPUT_MINIMUM = 1.05
+STANDARD = "standard"
+LINK_1610 = "link-1610"
+CAPACITY_PROFILES = (STANDARD, LINK_1610)
+LINK_BPS = 1_610_000_000  # Decimal bits per second, fixed before collecting trials.
+GOODPUT_MIN_BPS = LINK_BPS * 94 // 100
+REFERENCE_MIN_BPS = LINK_BPS * 90 // 100
 BUSINESS = CONTEXT + " reference jobs verified_bytes seconds trials"
 SATURATION = CONTEXT + " reference warmup_seconds seconds workers bytes_per_job trials"
+DECLARATION = "capacity_profile profile_declared_at"
 
 
 def measurements(row):
@@ -93,6 +100,12 @@ def application_intervals(record, canary):
 
 def saturation_intervals(record, canary):
     """Only complete two-item downloads wholly inside the timed window earn credit."""
+    profile = record.get("capacity_profile", STANDARD)
+    evidence.require(profile in CAPACITY_PROFILES, "unknown capacity profile")
+    declared = None
+    if profile == LINK_1610:
+        evidence.require("profile_declared_at" in record, "missing capacity profile declaration")
+        declared = evidence.count(record, "profile_declared_at", 1)
     warm = evidence.count(record, "warmup_seconds")
     duration = evidence.count(record, "seconds")
     workers = evidence.count(record, "workers")
@@ -106,6 +119,8 @@ def saturation_intervals(record, canary):
         end = evidence.window(trial)
         start = trial["start"]
         measurement = evidence.count(trial, "warm_end")
+        if declared is not None:
+            evidence.require(declared < start, "capacity profile must be declared before saturation")
         evidence.require(start >= last and measurement == start + warm and end == measurement + duration,
                          "saturation overlap or duration mismatch")
         # Count only completed in-window cycles, but reserve both hosts
@@ -123,17 +138,42 @@ def saturation_intervals(record, canary):
         # Both sides ran exactly 60 seconds. Dividing integer counts only
         # once avoids rounding an exact threshold below the required ratio.
         series[side].append({"throughput": completed})
-    return intervals(series)
+    result = intervals(series)
+    if profile == LINK_1610:
+        result["throughput"].update(capacity_profile=profile, **goodput_intervals(record))
+    return result
+
+
+def goodput_intervals(record):
+    """Compute absolute bit rates from validated trials, preserving the paired resampling order."""
+    rates = {}
+    for side, name in (("L", "lquic_bps"), ("Q", "quic_go_bps")):
+        bits = [r["verified_bytes"] * 8 for r in record["trials"] if r["side"] == side]
+        duration = [record["seconds"]] * len(bits)
+        _, _, median, lo, hi = paired_interval(bits, duration, random.Random(SEED))
+        rates[name] = dict(median=median, lower95=lo, upper95=hi)
+    return rates
+
+
+def capacity_passes(bounds, target):
+    profile = bounds.get("capacity_profile", STANDARD)
+    evidence.require(profile in CAPACITY_PROFILES, "unknown capacity profile")
+    if profile == STANDARD:
+        return bounds["lower95"] >= (1.10 if target else THROUGHPUT_MINIMUM)
+    left, right = bounds["lquic_bps"], bounds["quic_go_bps"]
+    # A weak reference or an incompatible link cannot qualify this comparison.
+    return (left["lower95"] >= GOODPUT_MIN_BPS and right["lower95"] >= REFERENCE_MIN_BPS
+            and max(left["median"], right["median"]) <= LINK_BPS
+            and bounds["ratio"] >= 1 and bounds["lower95"] >= (1.10 if target else 0.99))
 
 
 def failed_metrics(results, *, target=False):
     """The optional 10% performance target never changes release eligibility."""
-    throughput = 1.10 if target else THROUGHPUT_MINIMUM
     latency = 0.90 if target else LATENCY_LIMIT
     failed = []
     for name, bounds in results.items():
         if name == "throughput":
-            passed = bounds["lower95"] >= throughput
+            passed = capacity_passes(bounds, target)
         elif name in ("p50_us", "p99_us"):
             passed = bounds["upper95"] <= latency
         else:
@@ -154,17 +194,36 @@ def check_application(directory, sha, canary):
     return results
 
 
-def check_projects(directory, sha, canaries):
+def check_link_report(raw, saturation, capacity):
+    """Reject a relabeled envelope or a summary inconsistent with its measured series."""
+    report = json.loads(raw, object_pairs_hook=evidence.unique)
+    record = {k: v for k, v in saturation.items() if k != "report_sha256"}
+    evidence.require(type(report) is dict and report.get("record") == record,
+                     "capacity declaration or trials differ from saturation report")
+    evidence.require("failure" not in report and report.get("intervals") == capacity and
+                     report.get("failed_metrics") == failed_metrics(capacity) and
+                     report.get("target_10pct_met") is (not failed_metrics(capacity, target=True)),
+                     "inconsistent fixed-link capacity summary")
+
+
+def check_projects(directory, sha, canaries, capacity_profile=STANDARD):
+    evidence.require(capacity_profile in CAPACITY_PROFILES, "unknown capacity profile")
     evidence.require(canaries.keys() == evidence.APPLICATIONS.keys(), "missing private application")
+    # Untagged historical records can only use the original stricter comparison.
+    fields = SATURATION if capacity_profile == STANDARD else SATURATION + " " + DECLARATION
     windows = [evidence.canary_window(c) for c in canaries.values()]
     results = {}
     with evidence.directory_fd(directory) as root:
         for name, canary in canaries.items():
             with evidence.directory_fd(name, root) as fd:
                 business = evidence.record(fd, "business", sha, BUSINESS)
-                saturation = evidence.record(fd, "saturation", sha, SATURATION)
+                saturation, raw = evidence.record_with_report(fd, "saturation", sha, fields)
+            evidence.require(saturation.get("capacity_profile", STANDARD) == capacity_profile,
+                             "unexpected capacity profile for " + name)
             matched = application_intervals(business, canary)
             capacity = saturation_intervals(saturation, canary)
+            if capacity_profile == LINK_1610:
+                check_link_report(raw, saturation, capacity)
             evidence.require(business["jobs"] % 2 == 0 and
                              business["verified_bytes"] == business["jobs"] // 2 * saturation["bytes_per_job"],
                              "different fixed-load and saturation payloads")
@@ -177,13 +236,13 @@ def check_projects(directory, sha, canaries):
     return results
 
 
-def verify(directory, matrix, scale, sha):
+def verify(directory, matrix, scale, sha, capacity_profile=STANDARD):
     canaries = evidence.verify(directory, sha)
     baseline = subprocess.check_output(["git", "rev-parse", "--verify", "refs/tags/v0.4.0^{commit}"],
                                        cwd=ROOT, text=True).strip()
     evidence.require(all(c["previous"] == baseline for c in canaries.values()),
                      "control must be the published v0.4.0 build")
-    results = check_projects(directory, sha, canaries)
+    results = check_projects(directory, sha, canaries, capacity_profile)
     roots = sorted(p.parent for p in matrix.rglob("environment.json"))
     validate_matrix(roots, sha, source_digest(sha))
     with redirect_stdout(sys.stderr):
@@ -203,16 +262,19 @@ def main():
     p.add_argument("--matrix", type=Path, required=True, help="five unpacked performance artifacts")
     p.add_argument("--scale", type=Path, required=True, help="extracted formal 10,000-connection results")
     p.add_argument("--sha", required=True, help="full candidate commit")
+    p.add_argument("--capacity-profile", choices=CAPACITY_PROFILES, default=STANDARD,
+                   help="predeclared two-host capacity profile shared by both applications")
     args = p.parse_args()
     try:
-        results = verify(args.private, args.matrix, args.scale, args.sha)
+        results = verify(args.private, args.matrix, args.scale, args.sha, args.capacity_profile)
     except evidence.Invalid as exc:
         p.error(str(exc))
     except (OSError, ValueError, TypeError, KeyError, ArithmeticError, subprocess.CalledProcessError,
             tarfile.TarError, RecursionError):
         p.error("invalid evidence, failed scale comparison or missing Git revision")
     target = {name: not failed_metrics(metrics, target=True) for name, metrics in results.items()}
-    print(json.dumps(dict(milestone="v1.0.0", sha=args.sha, business=results, target_10_percent=target,
+    print(json.dumps(dict(milestone="v1.0.0", sha=args.sha, capacity_profile=args.capacity_profile,
+                          business=results, target_10_percent=target,
                           records_consistent=True, human_review_required=True)))
 
 

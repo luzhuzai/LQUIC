@@ -9,8 +9,9 @@ import unittest
 from unittest.mock import patch
 
 if __package__:
-    from . import report
+    from . import drive, report
 else:
+    import drive
     import report
 
 
@@ -32,11 +33,11 @@ class ReportTest(unittest.TestCase):
         self.sizes = dict.fromkeys(report.MODULES, 3)
         self.build("canary", "L", 100)
 
-    def use_registry(self):
+    def use_registry(self, sizes=(5, 7)):
         self.args.application = report.REGISTRY
         self.args.input /= "registry"
         self.args.private /= "go-containerregistry"
-        self.sizes = dict(zip(report.MODULES, (5, 7)))
+        self.sizes = dict(zip(report.MODULES, sizes))
         self.build("canary", "L", 100)
 
     def write_role(self, folder, record):
@@ -198,6 +199,40 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(diagnostic["failed_metrics"], ["throughput"])
         self.assertEqual(len(diagnostic["record"]["trials"]), 20)
         self.assertEqual(diagnostic["settings"]["gets_per_job"], 6)
+
+    def test_link_profile_is_written_before_first_trial_and_reconciled(self):
+        # 320 cycles of 35,625,000 bytes in 60 s yields exactly 1.52 Gbit/s.
+        self.use_registry((1_000_000, 34_625_000))
+        self.generate()
+        self.args.input /= "saturated"
+        self.args.mode = "saturation"
+        declaration = self.args.input / "capacity-profile.json"
+        argv = ["drive.py", "saturation", str(self.args.input), "--application", report.REGISTRY,
+                "--config", "test", "--client", "A", "--server", "B", "--addr", "10.0.0.2",
+                "--directory", "fixture", "--rate", "10", "--capacity-profile", "link-1610"]
+
+        def trial(args, folder, side, phases, watches):
+            self.assertTrue(declaration.is_file())
+            self.build_capacity(folder.name, side, 3000 + 80*(start.call_count-1), 20)
+
+        with patch("sys.argv", argv), patch.object(drive.time, "time", return_value=2900), \
+                patch.object(drive, "run", side_effect=trial) as start:
+            drive.main()
+        self.assertEqual(start.call_count, 20)
+        self.generate()
+        data = json.loads((self.args.private / "saturation.report").read_bytes())
+        self.assertEqual(data["record"]["capacity_profile"], "link-1610")
+        self.assertEqual(data["record"]["profile_declared_at"], 2900)
+        self.assertEqual(data["intervals"]["throughput"]["lquic_bps"]["lower95"], 1_520_000_000)
+        self.assertEqual(data["failed_metrics"], [])
+        self.assertFalse(data["target_10pct_met"])
+
+    def test_link_profile_cannot_qualify_a_slow_pair(self):
+        self.generate()
+        self.saturation()
+        (self.args.input / "capacity-profile.json").write_text(
+            json.dumps(dict(capacity_profile="link-1610", profile_declared_at=2900)))
+        self.assert_failure("saturation", "throughput")
 
     def test_capacity_csv_and_accounting(self):
         self.build_capacity("single", "L", 100, 2)

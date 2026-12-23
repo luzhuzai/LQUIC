@@ -64,6 +64,11 @@ def read(directory, name, limit):
 
 
 def record(directory, name, sha, keys):
+    return record_with_report(directory, name, sha, keys)[0]
+
+
+def record_with_report(directory, name, sha, keys):
+    """Return the envelope and the exact report bytes checked against its digest."""
     try:
         raw = read(directory, name + ".json", 65536)
         obj = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
@@ -72,7 +77,7 @@ def record(directory, name, sha, keys):
         report = read(directory, name + ".report", 16 * 1024 * 1024)
         require(report.strip(), "empty report")
         require(obj["report_sha256"] == hashlib.sha256(report).hexdigest(), "digest mismatch")
-        return obj
+        return obj, report
     except Invalid as exc:
         raise Invalid(name + " record: " + str(exc)) from None
     except (OSError, ValueError, RecursionError):

@@ -34,14 +34,18 @@ done
 
 Use SSH aliases with noninteractive access to the assigned hosts. Run the following Bash commands from this directory. Use fresh private output paths. The coordinator invokes only the installed observer in the specified remote directory.
 
+Choose the [two-host capacity profile](../../docs/release-validation.md#two-host-capacity-profiles) before starting either application. On the designated 1.61 Gbit/s pair set `export CAPACITY_PROFILE=link-1610`. Leave it unset on other networks. Use the same selection for the final offline release check.
+
 ```sh
 umask 077
 options=(--config "$SSH_CONFIG" --client "$CLIENT_ALIAS" --server "$SERVER_ALIAS"
          --addr "$SERVER_PRIVATE_IPV4" --directory "$REMOTE_DIR" --rate 10)
 for app in goproxy go-containerregistry; do
-  for mode in pilot capacity-pilot canary paired saturation; do
+  for mode in pilot capacity-pilot canary paired; do
     python3 -B drive.py "$mode" "$PRIVATE/$app/raw/$mode" --application "$app" "${options[@]}" || exit 1
   done
+  python3 -B drive.py saturation "$PRIVATE/$app/raw/saturation" --application "$app" \
+    --capacity-profile "${CAPACITY_PROFILE:-standard}" "${options[@]}" || exit 1
 done
 ```
 
@@ -68,4 +72,6 @@ for app in goproxy go-containerregistry; do
 done
 ```
 
-Store the reports and raw inputs outside the repository. The tool keeps failure records and refuses to overwrite evidence. For each application, use the lower 95% bound for throughput (at least 1.05) and upper bounds for both latency percentiles (at most 0.95). Report 10% improvements separately. All six equal-load resource bounds must be below one. The [full offline check](../../tools/assurance/README.md) also needs an independent review at the private root and benchmark archives for that exact revision.
+For `link-1610`, the coordinator writes `capacity-profile.json` in the raw saturation directory before the first trial. Keep it with the receipts. The reporter has no profile override. Unmarked runs retain the standard 1.05 throughput lower bound. On the fixed link the report also gives the 95% bounds for each stack's verified bit/s. Each application must meet the [profile limits](../../docs/release-validation.md#two-host-capacity-profiles).
+
+Store the reports and raw inputs outside the repository. The tool keeps failure records and refuses to overwrite evidence. Both latency upper bounds must be at most 0.95 and all six equal-load resource upper bounds must be below one. Report 10% improvements separately. The [full offline check](../../tools/assurance/README.md) also needs an independent review at the private root and benchmark archives for that exact revision.

@@ -119,9 +119,17 @@ def main():
     p.add_argument("--directory", required=True)
     p.add_argument("--addr", type=ipaddress.IPv4Address, required=True)
     p.add_argument("--rate", type=int, required=True)
+    p.add_argument("--capacity-profile", choices=("standard", "link-1610"), default="standard",
+                   help="select the fixed 1.61 Gbit/s link only for a full saturation series")
     args = p.parse_args()
+    if args.capacity_profile != "standard" and args.mode != "saturation":
+        p.error("--capacity-profile link-1610 requires saturation")
     check(args.addr.is_private and not args.addr.is_loopback and args.rate > 0, "use a private test network")
     args.output.mkdir(parents=True)
+    if args.capacity_profile != "standard":
+        # Record the decision in the new raw directory before starting either stack.
+        with (args.output / "capacity-profile.json").open("x") as f:
+            json.dump(dict(capacity_profile=args.capacity_profile, profile_declared_at=int(time.time())), f)
     if args.mode in ("paired", "saturation"):
         order = random.Random(9369)
         for i in range(10):

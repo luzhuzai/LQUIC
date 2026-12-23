@@ -47,6 +47,11 @@ class BusinessTest(unittest.TestCase):
 
     def save(self, directory, name, data):
         report = b"test fixture only"
+        if name == "saturation" and "capacity_profile" in data:
+            canary = json.loads((directory/"canary.json").read_bytes())
+            intervals = release.saturation_intervals(data, canary)
+            report = json.dumps(dict(record=dict(data, sha=self.sha), intervals=intervals,
+                                     failed_metrics=[], target_10pct_met=False)).encode()
         metadata = dict(data, sha=self.sha, report_sha256=hashlib.sha256(report).hexdigest())
         (directory / (name+".report")).write_bytes(report)
         (directory / (name+".json")).write_text(json.dumps(metadata))
@@ -82,8 +87,8 @@ class BusinessTest(unittest.TestCase):
                             row[field] += t + 100
                 self.save(child, label, data)
 
-    def projects(self):
-        return release.check_projects(self.private, self.sha, release.evidence.verify(self.private, self.sha))
+    def projects(self, profile=release.STANDARD):
+        return release.check_projects(self.private, self.sha, release.evidence.verify(self.private, self.sha), profile)
 
     def check(self):
         self.write()
@@ -164,6 +169,66 @@ class BusinessTest(unittest.TestCase):
             bad = [dict(rows[0], **fields)] + rows[1:]
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 release.saturation_intervals(dict(self.saturation, trials=bad), self.canary)
+
+    def link_trials(self, left, right):
+        # At 750,000 bytes per cycle, each completion accounts for 0.1 Mbit/s.
+        record = dict(copy.deepcopy(self.saturation), capacity_profile="link-1610",
+                      profile_declared_at=1500, bytes_per_job=750_000)
+        for row in record["trials"]:
+            done = left if row["side"] == "L" else right
+            if isinstance(done, list):
+                done = done[row["round"]]
+            row.update(completed=done, requests=done+112, verified_bytes=done*750_000)
+        return record
+
+    def test_link_capacity_requires_both_absolute_and_paired_bounds(self):
+        for left, right, expected in (
+                (15134, 14490, True),                   # Both absolute floors exactly.
+                (15200, 15200, True),                   # Median tie on a saturated path.
+                (15133, 14490, False),                  # Too little verified goodput.
+                (15300, 14489, False),                  # Weak reference despite a >5% lead.
+                (16101, 15900, False),                  # Not the declared path.
+                (15599, 15600, False),                  # Relative median below one.
+                ([15444]*4 + [15600]*6, 15600, True),   # Exactly 0.99 at the lower bound.
+                ([15443]*4 + [15600]*6, 15600, False),
+                ([15133]*4 + [15300]*6, 15000, False),  # Absolute median alone would pass.
+                (15400, [14489]*4 + [15000]*6, False)):
+            with self.subTest(left=left, right=right):
+                record = self.link_trials(left, right)
+                metrics = release.saturation_intervals(record, self.canary)
+                self.assertEqual(release.failed_metrics(metrics), [] if expected else ["throughput"])
+                self.assertEqual(release.failed_metrics(metrics, target=True), ["throughput"])
+        bounds = release.saturation_intervals(self.link_trials(15134, 14490), self.canary)["throughput"]
+        self.assertEqual(bounds["lquic_bps"]["lower95"], 1_513_400_000)
+        self.assertEqual(bounds["quic_go_bps"]["lower95"], 1_449_000_000)
+
+    def test_link_profile_must_be_predeclared_for_both_projects(self):
+        self.saturation = self.link_trials(15200, 15200)
+        for change in (dict(capacity_profile="automatic"), dict(profile_declared_at=1600),
+                       dict(profile_declared_at=True)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                release.saturation_intervals(dict(self.saturation, **change), self.canary)
+        self.record["verified_bytes"] = self.record["jobs"] // 2 * self.saturation["bytes_per_job"]
+        for row in self.record["trials"]:
+            row["verified_bytes"] = self.record["verified_bytes"]
+        self.write_pair()
+        self.assertEqual(len(self.projects("link-1610")), 2)
+        with self.assertRaisesRegex(ValueError, "saturation record"):
+            self.projects()
+        path = self.private / "go-containerregistry" / "saturation.json"
+        data = json.loads(path.read_bytes())
+        raw = json.loads(path.with_suffix(".report").read_bytes())
+        for change in (dict(intervals={}), dict(failed_metrics=["throughput"]), dict(target_10pct_met=True)):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "inconsistent"):
+                release.check_link_report(json.dumps(dict(raw, **change)), data, raw["intervals"])
+        data["profile_declared_at"] -= 1
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "differ from saturation report"):
+            self.projects("link-1610")
+        del data["capacity_profile"], data["profile_declared_at"]
+        path.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, "capacity_profile"):
+            self.projects("link-1610")
 
     def test_both_projects_are_required_independently(self):
         self.write_pair()
