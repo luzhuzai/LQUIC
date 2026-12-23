@@ -32,6 +32,10 @@ python3 benchmarks/compare.py /tmp/lquic-cross --split --procs 4 --fixed-client 
 
 `--split` 在独立子进程启动服务端，双方各使用 `--procs` 个 Go 调度器执行单元。macOS 仍共享物理核心，未绑定 CPU。进程间管道只用于启动和计时边界，全部业务数据通过 UDP。摘要的单位 CPU 和分配量为两端合计，RSS 为两个进程独立峰值之和。保留 client、server 各项原始值。背景流支持分进程，使用接收端校验过的实际数据量。
 
+延迟直方图为每个工作协程保存 4 份独立计数。每份有 11,776 个桶，用定长目录直接定位，每 128 个桶组成一页，写入首条记录时分配 1 KiB。空页不占计数器空间。所有计数保留 uint64，桶边界、分位数取整规则和 CSV 顺序与连续数组版一致。宽分布填满所有页时，目录会带来额外开销。可在仓库根目录运行 `go -C benchmarks test ./internal/load -run Histogram -bench Histogram -benchmem` 校验合并精度与开销。
+
+比较版本时请为两端使用同一版压测器。分页会改变客户端的堆增长和 GC 时机，跨压测器版本的 RSS 差异还包括统计结构的变化。报告保留完整的进程峰值，未扣除采样开销。
+
 `--fixed-client L` 对比 L/L 与 L/Q，`--fixed-server L` 对比 L/L 与 Q/L。也可固定 Q 端。固定端的结果只用于定位。
 
 ## 持续测量

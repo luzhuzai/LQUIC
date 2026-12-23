@@ -9,6 +9,22 @@ The two Linux hosts run each application separately over HTTP/3. Both use the sa
 
 For image pulls, both hosts independently construct the same OCI manifest from each pinned ZIP in a single uncompressed tar layer. The server seeds the registry through its in-process HTTP handler before listening. Each pull uses the upstream remote client for four GETs, including the registry ping. The client checks the manifest and config against the local digests and reads the layer to verified EOF. Count the manifest, config and layer bytes once. Recompute expected byte counts on the coordinator with `go run -mod=readonly . manifest --application go-containerregistry --cache "$OUT_CACHE"`.
 
+### Registry storage and memory comparisons
+
+Both stacks and the rollback server use the same offline fixture builder.
+It hashes the pinned ZIP while streaming it into a pre-sized USTAR layer.
+The publisher and the local registry share immutable bytes through
+[the upstream blob handler interface](https://pkg.go.dev/github.com/google/go-containerregistry@v0.22.1/pkg/registry#BlobPutHandler).
+Staging a digest does not publish it. The upstream HTTP handler receives
+the actual upload and checks its digest as the store consumes the body
+through EOF. Only then may readers access it. Each GET uses a new reader.
+
+Run `go -C experiments/canary test -race ./...` from the repository root
+to exercise failed uploads, range reads and layer boundaries. Compare
+related builds with the same fixtures and registry storage. Changes in
+startup allocation can move garbage collection into or out of the timed
+window. Retain the entire RSS trace and report the observed peak.
+
 ## Prepare the two hosts
 
 Build `canary` with Go 1.27.5 and the same options for the candidate and the previous release. To build the previous version, copy the identical canary module into an extracted v0.4.0 source tree. Its relative replacement selects that tree. Keep each source commit and binary digest. For Linux amd64 run in each `experiments/canary` directory:

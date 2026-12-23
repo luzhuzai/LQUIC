@@ -12,13 +12,12 @@ const (
 	// keeps a neighboring packet outstanding.
 	minimumPathBlockSize = 1152
 	ethernetBlockSize    = 1408
-	streamBlockSize      = 1536
+	streamBlockSize      = packetbuf.PathSize
 	largeStreamBlockSize = packetbuf.Size
 )
 
 var minimumPathBlocks = sync.Pool{New: func() any { return new([minimumPathBlockSize]byte) }}
 var ethernetBlocks = sync.Pool{New: func() any { return new([ethernetBlockSize]byte) }}
-var streamBlocks = sync.Pool{New: func() any { return new([streamBlockSize]byte) }}
 
 func smallStreamBlock(n int) []byte {
 	switch {
@@ -27,7 +26,7 @@ func smallStreamBlock(n int) []byte {
 	case n <= ethernetBlockSize:
 		return ethernetBlocks.Get().(*[ethernetBlockSize]byte)[:n]
 	default:
-		return streamBlocks.Get().(*[streamBlockSize]byte)[:n]
+		return packetbuf.GetPath()[:n]
 	}
 }
 
@@ -92,10 +91,13 @@ func (f *StreamFrame) Detach() {
 // an outstanding STREAM frame. A caller with a larger payload consumes
 // the returned length and submits the remaining bytes separately.
 func CopyStreamBlock(data []byte) []byte {
-	if len(data) <= streamBlockSize {
+	if len(data) <= ethernetBlockSize {
 		b := smallStreamBlock(len(data))
 		copy(b, data)
 		return b
+	}
+	if len(data) <= streamBlockSize {
+		return packetbuf.CopyPath(data)
 	}
 	return packetbuf.Copy(data[:min(len(data), largeStreamBlockSize)])
 }
@@ -109,7 +111,7 @@ func ReleaseStreamBlock(p []byte) {
 	case ethernetBlockSize:
 		ethernetBlocks.Put((*[ethernetBlockSize]byte)(p[:ethernetBlockSize]))
 	case streamBlockSize:
-		streamBlocks.Put((*[streamBlockSize]byte)(p[:streamBlockSize]))
+		packetbuf.PutPath((*[streamBlockSize]byte)(p[:streamBlockSize]))
 	case largeStreamBlockSize:
 		packetbuf.Put((*[largeStreamBlockSize]byte)(p[:largeStreamBlockSize]))
 	}

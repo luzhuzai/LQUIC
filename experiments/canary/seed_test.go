@@ -1,0 +1,99 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"crypto/sha256"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+
+	"github.com/google/go-containerregistry/pkg/registry"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+)
+
+func TestRegistrySeedVisibility(t *testing.T) {
+	data := []byte("hello")
+	digest, _, err := v1.SHA256(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := &seedBlobs{blobs: make(map[v1.Hash]seedBlob)}
+	seed.stage(digest, data)
+	reg := registry.New(registry.Logger(log.New(io.Discard, "", 0)), registry.WithBlobHandler(seed))
+	const blobs = "/v2/lquic/modules/blobs/"
+	serve := func(method, path, body, subset string, code int) string {
+		t.Helper()
+		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		if subset != "" {
+			req.Header.Set("Range", subset)
+		}
+		dst := httptest.NewRecorder()
+		reg.ServeHTTP(dst, req)
+		if dst.Code != code {
+			t.Fatalf("%s %s: %d %s", method, path, dst.Code, dst.Body.String())
+		}
+		return dst.Body.String()
+	}
+	path := blobs + digest.String()
+	push := blobs + "uploads/?digest=" + digest.String()
+	serve(http.MethodHead, path, "", "", http.StatusNotFound)
+	// Read through EOF to propagate the registry's verification failure.
+	serve(http.MethodPost, push, "HELLO", "", http.StatusBadRequest)
+	serve(http.MethodGet, path, "", "", http.StatusNotFound)
+	serve(http.MethodPost, push, "hello", "", http.StatusCreated)
+	seed.stage(digest, data)
+	serve(http.MethodHead, path, "", "", http.StatusOK)
+	if got := serve(http.MethodGet, path, "", "", http.StatusOK); got != "hello" {
+		t.Fatal(got)
+	}
+	if got := serve(http.MethodGet, path, "", "bytes=1-3", http.StatusPartialContent); got != "ell" {
+		t.Fatal(got)
+	}
+}
+
+func TestImageLayerBoundaries(t *testing.T) {
+	cache, modules := fixtures(t)
+	m := modules[0]
+	for _, size := range []int{511, 512, 513, 65537} {
+		source := bytes.Repeat([]byte{0x7e}, size)
+		if err := os.WriteFile(cache+m[2].path, source, 0600); err != nil {
+			t.Fatal(err)
+		}
+		m[2].bytes = int64(size)
+		m[2].digest = sha256.Sum256(source)
+		f, _, err := makeImage(cache, m, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Build the original layer independently so the publisher and client
+		// cannot silently agree on a changed digest.
+		var archive bytes.Buffer
+		w := tar.NewWriter(&archive)
+		if err := w.WriteHeader(&tar.Header{Name: "module.zip", Size: int64(size), Mode: 0644, Format: tar.FormatUSTAR}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(source); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !matches(archive.Bytes(), f.layer) {
+			t.Fatalf("layer changed for size %d", size)
+		}
+	}
+	for _, n := range []int64{m[2].bytes - 1, m[2].bytes, m[2].bytes + 1} {
+		bad := m
+		bad[2].bytes = n
+		if n == m[2].bytes {
+			bad[2].digest[0] ^= 1
+		}
+		if _, _, err := makeImage(cache, bad, 0); err == nil {
+			t.Fatalf("accepted source mismatch, expected size %d", n)
+		}
+	}
+}

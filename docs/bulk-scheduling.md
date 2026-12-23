@@ -91,6 +91,13 @@ combines the batch processing illustrated by
 [quic-go](https://github.com/quic-go/quic-go/blob/v0.66.0/internal/udp/conn_oob.go)
 with independent lifetimes for the normal packet and its overflow space.
 
+The 1,536-byte class is shared by socket reads, queued output, sequential
+receive pages and full STREAM payloads. Each block has one live owner.
+A copy overwrites the prefix and clears the tail. Direct writers receive
+a cleared block. A released receive page can therefore serve another
+queue without exposing its previous contents. This is separate from
+the 4 KiB pool and the smaller size classes.
+
 For HTTP/3, a blocked DATA read of at least 4 KiB can offer its destination
 as the next contiguous page. [MsQuic's preview API](https://github.com/microsoft/msquic/blob/main/docs/api/StreamProvideReceiveBuffers.md)
 allows application-provided receive buffers. LQUIC uses the duration of a
@@ -148,6 +155,24 @@ only a fixed set of common field names has precomputed spellings. LQUIC
 limits this set to ordinary fields valid in both directions. Header values
 are checked on every request. A bit tracks presence separately from
 content for each permitted pseudo-field, including an empty value.
+
+## Reclaiming ACK records
+
+The [picoquic description of memory copies](https://www.privateoctopus.com/picoquic/managing-memory-copies.html)
+illustrates why a UDP write can finish while retransmission state is still
+live. LQUIC walks validated ACK ranges from the oldest packet number to
+the newest. It copies newly acknowledged runs to scratch and compacts
+holes into slots already examined. After the scan it moves the holes
+next to the untouched suffix and clears the vacated entries. Live packet
+records keep their order, including when an ACK contains multiple gaps.
+
+Scratch grows in whole runs. Up to 128 records, growth stays within the
+reuse limit even when the allocator would round a slice append past it.
+Larger acknowledgements are processed in full without retaining the oversized
+array. A sparse ACK on a large flight reserves space for the packets it
+confirms, with a small initial allowance. Run
+`go test -run Acknowledged -bench AcknowledgeFlight -benchmem ./internal/recovery`
+to compare sparse and cumulative acknowledgements.
 
 ## Checking the trade-off
 

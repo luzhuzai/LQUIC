@@ -29,13 +29,12 @@ func (s *Socket) ReadDatagram() ([]byte, *net.UDPAddr, uint8, error) {
 // of control traffic cannot strand all of the larger buffers.
 const (
 	shortDatagramSize = 256
-	pathDatagramSize  = 1536
+	pathDatagramSize  = packetbuf.PathSize
 	datagramSize      = 2048
 	largeDatagramSize = packetbuf.Size
 )
 
 var shortDatagrams = sync.Pool{New: func() any { return new([shortDatagramSize]byte) }}
-var pathDatagrams = sync.Pool{New: func() any { return new([pathDatagramSize]byte) }}
 var datagrams = sync.Pool{New: func() any { return new([datagramSize]byte) }}
 
 func CopyDatagram(p []byte) []byte {
@@ -44,8 +43,7 @@ func CopyDatagram(p []byte) []byte {
 		b := shortDatagrams.Get().(*[shortDatagramSize]byte)
 		return b[:copy(b[:], p)]
 	case len(p) <= pathDatagramSize:
-		b := pathDatagrams.Get().(*[pathDatagramSize]byte)
-		return b[:copy(b[:], p)]
+		return packetbuf.CopyPath(p)
 	default:
 		return copyOversizedDatagram(p, nil)
 	}
@@ -77,7 +75,7 @@ func ReleaseDatagram(b []byte) {
 	case shortDatagramSize:
 		shortDatagrams.Put((*[shortDatagramSize]byte)(b[:shortDatagramSize]))
 	case pathDatagramSize:
-		pathDatagrams.Put((*[pathDatagramSize]byte)(b[:pathDatagramSize]))
+		packetbuf.PutPath((*[pathDatagramSize]byte)(b[:pathDatagramSize]))
 	case datagramSize:
 		datagrams.Put((*[datagramSize]byte)(b[:datagramSize]))
 	case largeDatagramSize:

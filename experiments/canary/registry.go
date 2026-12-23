@@ -11,12 +11,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
@@ -39,21 +41,37 @@ type fixture struct {
 // Build one deterministic OCI image per pinned ZIP. Neither startup nor
 // replay requires a public registry. The client retains only metadata.
 func makeImage(cache string, m module, index int) (fixture, v1.Image, error) {
+	return prepareImage(cache, m, index, nil)
+}
+
+func prepareImage(cache string, m module, index int, seed *seedBlobs) (fixture, v1.Image, error) {
 	var f fixture
-	zip, err := os.ReadFile(cache + m[2].path)
+	source := m[2]
+	zip, err := os.Open(cache + source.path)
 	if err != nil {
 		return f, nil, err
 	}
-	if int64(len(zip)) != m[2].bytes || sha256.Sum256(zip) != m[2].digest {
-		return f, nil, errors.New("changed image source")
+	defer zip.Close()
+	// A USTAR entry contains one header, the file rounded up to whole
+	// blocks and two end markers. Hash the source as we build the layer,
+	// keeping only the single TAR allocation for static.NewLayer.
+	const block = 512
+	if source.bytes <= 0 || source.bytes > int64(math.MaxInt)-4*block {
+		return f, nil, errors.New("invalid image source length")
 	}
 	var buf bytes.Buffer
+	buf.Grow((int(source.bytes)+block-1)/block*block + 3*block)
 	w := tar.NewWriter(&buf)
-	if err := w.WriteHeader(&tar.Header{Name: "module.zip", Size: int64(len(zip)), Mode: 0644, Format: tar.FormatUSTAR}); err != nil {
+	if err := w.WriteHeader(&tar.Header{Name: "module.zip", Size: source.bytes, Mode: 0644, Format: tar.FormatUSTAR}); err != nil {
 		return f, nil, err
 	}
-	if _, err := w.Write(zip); err != nil {
+	hash := sha256.New()
+	n, err := io.Copy(w, io.TeeReader(zip, hash))
+	if err != nil {
 		return f, nil, err
+	}
+	if n != source.bytes || !bytes.Equal(hash.Sum(nil), source.digest[:]) {
+		return f, nil, errors.New("changed image source")
 	}
 	if err := w.Close(); err != nil {
 		return f, nil, err
@@ -88,7 +106,18 @@ func makeImage(cache string, m module, index int) (fixture, v1.Image, error) {
 	f.manifest, _, err = v1.SHA256(bytes.NewReader(raw))
 	f.config, f.layer = manifest.Config.Digest, manifest.Layers[0].Digest
 	f.size = int64(len(raw)) + manifest.Config.Size + manifest.Layers[0].Size
-	return f, img, err
+	if err != nil {
+		return f, nil, err
+	}
+	if seed != nil {
+		config, err := img.RawConfigFile()
+		if err != nil {
+			return f, nil, err
+		}
+		seed.stage(f.config, config)
+		seed.stage(f.layer, buf.Bytes())
+	}
+	return f, img, nil
 }
 
 type localRegistry struct{ http.Handler }
@@ -113,11 +142,78 @@ func (s localRegistry) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
+// The in-process publisher and registry share immutable OCI bytes.
+// Staging alone never makes a blob visible, including to HEAD probes.
+// The registry still receives every upload and verifies the request body
+// against the digest when Put reads through EOF.
+type seedBlobs struct {
+	mu    sync.RWMutex
+	blobs map[v1.Hash]seedBlob
+}
+
+type seedBlob struct {
+	data  []byte
+	ready bool
+}
+
+type seedReader struct{ *bytes.Reader }
+
+func (*seedReader) Close() error { return nil }
+
+func (s *seedBlobs) stage(h v1.Hash, data []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.blobs[h]; !ok {
+		s.blobs[h] = seedBlob{data: data}
+	}
+}
+
+func (s *seedBlobs) lookup(h v1.Hash) ([]byte, error) {
+	s.mu.RLock()
+	b := s.blobs[h]
+	s.mu.RUnlock()
+	if !b.ready {
+		return nil, registry.ErrNotFound
+	}
+	return b.data, nil
+}
+
+func (s *seedBlobs) Stat(_ context.Context, _ string, h v1.Hash) (int64, error) {
+	b, err := s.lookup(h)
+	return int64(len(b)), err
+}
+
+func (s *seedBlobs) Get(_ context.Context, _ string, h v1.Hash) (io.ReadCloser, error) {
+	b, err := s.lookup(h)
+	if err != nil {
+		return nil, err
+	}
+	return &seedReader{bytes.NewReader(b)}, nil
+}
+
+func (s *seedBlobs) Put(_ context.Context, _ string, h v1.Hash, r io.ReadCloser) error {
+	defer r.Close()
+	n, err := io.Copy(io.Discard, r)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b, ok := s.blobs[h]
+	if !ok || int64(len(b.data)) != n {
+		return errors.New("unexpected registry upload")
+	}
+	b.ready = true
+	s.blobs[h] = b
+	return nil
+}
+
 func buildRegistry(cache string, modules []module) (http.Handler, error) {
-	reg := registry.New(registry.Logger(log.New(io.Discard, "", 0)))
+	seed := &seedBlobs{blobs: make(map[v1.Hash]seedBlob)}
+	reg := registry.New(registry.Logger(log.New(io.Discard, "", 0)), registry.WithBlobHandler(seed))
 	allow := map[string]bool{"/v2/": true}
 	for i, m := range modules {
-		f, img, err := makeImage(cache, m, i)
+		f, img, err := prepareImage(cache, m, i, seed)
 		if err != nil {
 			return nil, err
 		}

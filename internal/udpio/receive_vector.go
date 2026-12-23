@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"github.com/luzhuzai/LQUIC/internal/packetbuf"
 	"golang.org/x/sys/unix"
 )
 
@@ -69,7 +70,7 @@ type receiveHeads struct {
 }
 
 func (h *receiveHeads) replace(i int) {
-	h.head[i] = pathDatagrams.Get().(*[pathDatagramSize]byte)
+	h.head[i] = packetbuf.GetPath()
 	h.iov[i][0].Base = &h.head[i][0]
 }
 

@@ -21,32 +21,81 @@ type Request func(worker int, first *time.Time) error
 
 // Resolution is 1 us through 1024 us, then at least 512 buckets per
 // doubling. Storing all observations is opt-in and separate from timing.
-type histogram [1024 + 21*512]uint64
+const (
+	histogramBuckets = 1024 + 21*512
+	bucketsPerPage   = 128
+)
+
+// Each worker owns its counters. Indexing stays constant time even when a
+// single outlier lands far from the rest of the samples. Empty pages cost
+// one pointer and each occupied page holds 1 KiB of exact counters.
+type histogram [histogramBuckets / bucketsPerPage]*[bucketsPerPage]uint64
 
 func (h *histogram) add(ns int64) {
 	if ns < 0 {
 		panic("nonmonotonic sample")
 	}
-	us := uint64(ns+999) / 1000
-	if us <= 1023 {
-		h[us]++
-		return
+	i := (uint64(ns) + 999) / 1000
+	if i > 1023 {
+		// Shift a zero-based offset so that exact bucket ceilings round to themselves.
+		i--
+		shift := bits.Len64(i) - 10
+		i >>= shift
+		i += 1 + uint64(shift)*512
+		if i >= histogramBuckets {
+			panic("sample exceeds histogram range")
+		}
 	}
-	shift := bits.Len64(us-1) - 10
-	upper := (us + (1 << shift) - 1) >> shift
-	i := int(upper) + shift*512
-	if i >= len(h) {
-		panic("sample exceeds histogram range")
+	page := &h[i/bucketsPerPage]
+	if *page == nil {
+		*page = new([bucketsPerPage]uint64)
 	}
-	h[i]++
+	(*page)[i%bucketsPerPage]++
 }
+
+func (h *histogram) merge(other *histogram) {
+	for i, src := range other {
+		if src == nil {
+			continue
+		}
+		dst := h[i]
+		if dst == nil {
+			// Keep worker counters independent after aggregation.
+			dst = new([bucketsPerPage]uint64)
+			*dst = *src
+			h[i] = dst
+			continue
+		}
+		for j, n := range src {
+			dst[j] += n
+		}
+	}
+}
+
+// Both quantile lookup and CSV output must visit occupied buckets in order.
+func (h *histogram) nonzero(yield func(int, uint64) bool) {
+	for i, page := range h {
+		if page == nil {
+			continue
+		}
+		for j, n := range page {
+			if n != 0 && !yield(i*bucketsPerPage+j, n) {
+				return
+			}
+		}
+	}
+}
+
 func bound(i int) time.Duration {
 	shift := max(0, (i-513)/512)
 	return time.Duration((int64(i-shift*512) << shift)) * time.Microsecond
 }
 func (h *histogram) quantile(n, p int) time.Duration {
 	left := (int64(n)*int64(p) + 999) / 1000
-	for i, count := range h {
+	if left <= 0 {
+		return 0
+	}
+	for i, count := range h.nonzero {
 		left -= int64(count)
 		if left <= 0 {
 			return bound(i)
@@ -91,12 +140,10 @@ func (r *Result) merge(other *Result) {
 	r.late += other.late
 	r.xy += other.xy
 	r.maxLag = max(r.maxLag, other.maxLag)
-	for i := range r.total {
-		r.total[i] += other.total[i]
-		r.internal[i] += other.internal[i]
-		r.headers[i] += other.headers[i]
-		r.delay[i] += other.delay[i]
-	}
+	r.total.merge(&other.total)
+	r.internal.merge(&other.internal)
+	r.headers.merge(&other.headers)
+	r.delay.merge(&other.delay)
 	r.samples = append(r.samples, other.samples...)
 }
 
@@ -235,10 +282,8 @@ func Report(elapsed time.Duration, r *Result) {
 	if path := os.Getenv("HISTOGRAM"); path != "" {
 		write(path, func(w *bufio.Writer) {
 			fmt.Fprintln(w, "upper_us,count")
-			for i, count := range r.total {
-				if count != 0 {
-					fmt.Fprintf(w, "%d,%d\n", bound(i).Microseconds(), count)
-				}
+			for i, count := range r.total.nonzero {
+				fmt.Fprintf(w, "%d,%d\n", bound(i).Microseconds(), count)
 			}
 		})
 	}

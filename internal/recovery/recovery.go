@@ -364,7 +364,7 @@ func (c *Controller) AppendAcknowledged(scratch []SentPacket, space Space, range
 	var largestSentAt time.Time
 	var newlyMarked ECNCounts
 	hasAckElicitingAck := false
-	noteAck := func(p SentPacket) {
+	noteAck := func(p *SentPacket) {
 		if p.Number == largest {
 			largestSentAt = p.SentAt
 		}
@@ -377,34 +377,13 @@ func (c *Controller) AppendAcknowledged(scratch []SentPacket, space Space, range
 		if p.AckEliciting {
 			hasAckElicitingAck = true
 		}
-		c.noteDelivery(p)
+		c.noteDelivery(*p)
 	}
-	// An ACK can only affect the prefix up to largest. Keep holes
-	// immediately before the untouched suffix so a cumulative ACK never
-	// copies the rest of a large flight.
-	end, ri := 0, len(valid)-1
-	if len(d.sent) > 0 && d.sent[0].Number >= valid[0].Smallest {
-		ri = 0 // all older ACK ranges precede the outstanding flight
+	acked = d.removeAcknowledged(acked, valid)
+	for i := range acked {
+		c.Congestion.BytesInFlight -= acked[i].Bytes
+		noteAck(&acked[i])
 	}
-	var holes []SentPacket
-	for end < len(d.sent) && d.sent[end].Number <= largest {
-		p := d.sent[end]
-		end++
-		for ri >= 0 && valid[ri].Largest < p.Number {
-			ri--
-		}
-		if ri < 0 || valid[ri].Smallest > p.Number {
-			holes = append(holes, p)
-			continue
-		}
-		if acked == nil {
-			acked = make([]SentPacket, 0, min(4, len(d.sent)))
-		}
-		acked = append(acked, p)
-		c.Congestion.BytesInFlight -= p.Bytes
-		noteAck(p)
-	}
-	d.consume(end, holes)
 	// Lost and ACK-only packets have no outstanding flight or frames.
 	// A late ACK for either can still break a persistent-loss interval.
 	// ACK-only packets and losses can be recorded out of packet-number
@@ -438,7 +417,7 @@ func (c *Controller) AppendAcknowledged(scratch []SentPacket, space Space, range
 				// A late ACK makes this loss ambiguous for auto selection.
 				c.auto.reordered = true
 			}
-			noteAck(SentPacket{Number: p.Number, SentAt: p.sentAt, ECN: p.ecn, AckEliciting: p.eliciting, historyID: p.historyID})
+			noteAck(&SentPacket{Number: p.Number, SentAt: p.sentAt, ECN: p.ecn, AckEliciting: p.eliciting, historyID: p.historyID})
 		}
 		clear(d.auxiliary[kept:])
 		if kept < len(d.auxiliary) {
@@ -487,6 +466,58 @@ func (c *Controller) AppendAcknowledged(scratch []SentPacket, space Space, range
 	}
 	c.updatePacer(now, 0)
 	return acked, lost, nil
+}
+
+// MaxAckScratch is the number of acknowledged packets that the transport
+// can retain as empty scratch between calls.
+const MaxAckScratch = 128
+
+// removeAcknowledged walks validated ACK ranges from oldest to newest.
+// Copy whole runs of newly acknowledged packets into the caller's scratch.
+func (d *detector) removeAcknowledged(acked []SentPacket, valid []Range) []SentPacket {
+	// An ACK can only affect the prefix up to largest. Keep holes
+	// immediately before the untouched suffix so a cumulative ACK never
+	// copies the rest of a large flight.
+	ri := len(valid) - 1
+	if len(d.sent) > 0 && d.sent[0].Number >= valid[0].Smallest {
+		ri = 0 // older ranges precede all outstanding packets
+	}
+	end := 0
+	holes := d.sent[:0]
+	for ; ri >= 0 && end < len(d.sent); ri-- {
+		r := valid[ri]
+		if d.sent[end].Number > r.Largest {
+			continue
+		}
+		start := end
+		for end < len(d.sent) && d.sent[end].Number < r.Smallest {
+			end++
+		}
+		// Compact holes into already visited slots. consume slides them
+		// immediately before the untouched suffix once the walk finishes.
+		holes = append(holes, d.sent[start:end]...)
+		first := end
+		for end < len(d.sent) && d.sent[end].Number <= r.Largest {
+			end++
+		}
+		need := len(acked) + (end - first)
+		if need > cap(acked) && need <= MaxAckScratch {
+			// Preserve geometric growth without rounding a reusable result
+			// past the retention limit. Larger results use append below.
+			size := max(need, min(MaxAckScratch, 2*cap(acked)))
+			if cap(acked) == 0 {
+				// Leave the usual four slots for small delayed ACKs,
+				// without reserving more than this initial flight.
+				size = max(size, min(4, len(d.sent)))
+			}
+			grown := make([]SentPacket, len(acked), size)
+			copy(grown, acked)
+			acked = grown
+		}
+		acked = append(acked, d.sent[first:end]...)
+	}
+	d.consume(end, holes)
+	return acked
 }
 
 func contains(rs []Range, pn uint64) bool {
@@ -614,7 +645,8 @@ func (c *Controller) onCongestionAck(acked []SentPacket, now time.Time, flight i
 		return
 	}
 	var cubicAcked int
-	for _, p := range acked {
+	for i := range acked {
+		p := &acked[i]
 		if p.MTUProbe || !p.InFlight || p.Bytes <= 0 || p.AppLimited || (!c.Congestion.recoveryStart.IsZero() && !p.SentAt.After(c.Congestion.recoveryStart)) {
 			continue
 		}
@@ -715,9 +747,10 @@ func (d *detector) consume(n int, kept []SentPacket) {
 	}
 	last := d.sent[n-1].Number
 	skip := n - len(kept)
+	// kept can share the consumed prefix. Slide before clearing it.
+	copy(d.sent[skip:n], kept)
 	clear(d.sent[:skip])
 	d.sent = d.sent[skip:]
-	copy(d.sent, kept)
 	if d.latestPN <= last && !d.latest.IsZero() {
 		d.latest = time.Time{}
 		for _, p := range d.sent {

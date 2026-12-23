@@ -3,6 +3,7 @@ package streams
 import (
 	"sync"
 
+	"github.com/luzhuzai/LQUIC/internal/packetbuf"
 	"github.com/luzhuzai/LQUIC/internal/wire"
 )
 
@@ -69,9 +70,7 @@ func (s *Stream) linkPage(p *receivePage) {
 
 // Keep nearly full, single-frame packets as pages. A pending read is a
 // cheaper destination, and small fragments pack better in inline pages.
-const packetSize = 1536
-
-var packets = sync.Pool{New: func() any { return new([packetSize]byte) }}
+const packetSize = packetbuf.PathSize
 
 func (s *Stream) takePacket(data []byte, scratch *[]byte, start int) bool {
 	if len(data) < packetSize*7/8 || cap(*scratch) != packetSize || start < 0 ||
@@ -92,7 +91,7 @@ func (s *Stream) takePacket(data []byte, scratch *[]byte, start int) bool {
 	}
 	p := receivePages.Get().(*receivePage)
 	p.data, p.lo, p.hi, p.packet = buf, uint16(start), uint16(start+len(data)), true
-	*scratch = packets.Get().(*[packetSize]byte)[:0]
+	*scratch = packetbuf.GetPath()[:0]
 	s.linkPage(p)
 	return true
 }
@@ -110,7 +109,7 @@ func (s *Stream) dropHead() {
 		return
 	}
 	if head.packet {
-		packets.Put((*[packetSize]byte)(head.data))
+		packetbuf.PutPath((*[packetSize]byte)(head.data))
 		head.packet = false
 	} else if !head.borrowed {
 		wire.ReleaseStreamBlock(head.data)

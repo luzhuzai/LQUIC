@@ -1838,7 +1838,7 @@ func (c *Connection) writeRouteLocked(level tlsquic.EncryptionLevel, frames []wi
 	}
 	var packet []byte
 	if c.scheduler != nil && size <= packetCapacity {
-		packet = packetBuffers.Get().(*[packetCapacity]byte)[:len(hb)]
+		packet = packetbuf.GetPath()[:len(hb)]
 	} else if c.scheduler != nil && size <= largePayload {
 		packet = packetbuf.Get()[:len(hb)]
 	} else {
@@ -2857,11 +2857,11 @@ func (c *Connection) handleAckLocked(level tlsquic.EncryptionLevel, space int, x
 			}
 		}
 	}
-	if cap(acked) <= 128 {
+	if cap(acked) <= recovery.MaxAckScratch {
 		c.ackScratch = acked[:0]
 	} else {
-		// A large ACK outgrew scratch after filling its original backing
-		// array. Clearing only the new slice would pin the first frames.
+		// A large ACK may outgrow scratch after writing earlier runs.
+		// Clear both arrays so those runs cannot pin the first frames.
 		clear(c.ackScratch[:cap(c.ackScratch)])
 	}
 	defer clear(acked)

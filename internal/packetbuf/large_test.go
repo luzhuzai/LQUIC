@@ -13,7 +13,15 @@ import (
 )
 
 func TestConcurrentLargeBlockOwnership(t *testing.T) {
-	const size = packetbuf.Size
+	testBlockOwnership(t, packetbuf.Size, func() []byte { return packetbuf.Get()[:] })
+}
+
+func TestConcurrentPathBlockOwnership(t *testing.T) {
+	testBlockOwnership(t, packetbuf.PathSize, func() []byte { return packetbuf.GetPath()[:] })
+}
+
+func testBlockOwnership(t *testing.T, size int, acquire func() []byte) {
+	t.Helper()
 	zero := make([]byte, size)
 	var wg sync.WaitGroup
 	for id := range 12 {
@@ -24,12 +32,12 @@ func TestConcurrentLargeBlockOwnership(t *testing.T) {
 				n := size - i%128
 				var f wire.StreamFrame
 				f.OwnData(src[:n])
-				packet := packetbuf.Get()
-				if !bytes.Equal(packet[:], zero) {
+				packet := acquire()
+				if !bytes.Equal(packet, zero) {
 					t.Error("stale contents in packet")
 					return
 				}
-				copy(packet[:], src)
+				copy(packet, src)
 				packet[0] ^= 0xff
 				datagram := udpio.CopyDatagram(src[:n-1])
 				runtime.Gosched()

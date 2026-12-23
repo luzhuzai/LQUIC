@@ -266,9 +266,7 @@ func (c *Connection) finishPathLocked() error {
 	return nil
 }
 
-const packetCapacity = 1536
-
-var packetBuffers = sync.Pool{New: func() any { return new([packetCapacity]byte) }}
+const packetCapacity = packetbuf.PathSize
 
 // Concurrent UDP writes can own the previous batch while the connection
 // composes its next one. Reuse a vector without growing per-connection caches.
@@ -329,7 +327,7 @@ func recyclePackets(batch []OutboundDatagram) []OutboundDatagram {
 	for i := range batch {
 		b := batch[i].Data
 		if cap(b) == packetCapacity {
-			packetBuffers.Put((*[packetCapacity]byte)(b[:packetCapacity]))
+			packetbuf.PutPath((*[packetCapacity]byte)(b[:packetCapacity]))
 		} else if cap(b) == largePayload {
 			packetbuf.Put((*[largePayload]byte)(b[:largePayload]))
 		}
