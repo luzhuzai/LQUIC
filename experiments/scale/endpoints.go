@@ -225,18 +225,18 @@ func exchange(ctx context.Context, c sender, id int, round uint64) error {
 	request := message(id, round)
 	s, err := c.open(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("open stream: %w", err)
 	}
 	deadline, _ := ctx.Deadline()
 	if err = s.SetDeadline(deadline); err != nil {
-		return err
+		return fmt.Errorf("set deadline: %w", err)
 	}
 	if err = writeMessage(s, request); err != nil {
-		return err
+		return fmt.Errorf("write message: %w", err)
 	}
 	got, err := readMessage(s)
 	if err != nil {
-		return err
+		return fmt.Errorf("read echo: %w", err)
 	}
 	if got != request {
 		return errors.New("echo mismatch")

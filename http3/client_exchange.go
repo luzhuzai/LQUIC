@@ -1,6 +1,7 @@
 package http3
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -17,21 +18,30 @@ import (
 // A response can complete before the upload. Keep the connection in use
 // until both directions finish, including asynchronous trailer delivery.
 type clientExchange struct {
-	*clientRequest
+	clientRequest
 	uploadBody requestUpload
-	release    func()
+	cc         *clientConn
+	detach     func()
+	stop       func() bool
 	body       atomic.Pointer[messageBody]
 	closeOnce  sync.Once
 	halves     atomic.Int32
 	connect    bool
+	aborted    atomic.Bool
 }
 
 func (x *clientExchange) completeHalf() {
 	if x.halves.Add(1) == 2 {
-		// result already retired the request from GOAWAY tracking. Both
-		// halves are now done, so cancel also wakes a pending watcher.
-		x.cancel(nil)
-		x.release()
+		if x.stop != nil {
+			x.stop()
+		}
+		if x.observer != nil {
+			x.done()
+		} else {
+			x.cancel(nil)
+		}
+		x.detach()
+		x.peer.clientPool.release(x.cc)
 	}
 }
 
@@ -64,16 +74,20 @@ func (x *clientExchange) watch(stopped <-chan struct{}) {
 		case <-x.ctx.Done():
 		case <-x.peer.conn.Done():
 		}
-		if x.halves.Load() == 2 {
-			return
-		}
-		_ = x.stream.CancelRead(errRequestCanceled)
-		_ = x.stream.CancelWrite(errRequestCanceled)
-		x.closeBody()
-		if b := x.body.Load(); b != nil {
-			b.finish(errRequestCanceled)
-		}
+		x.abort()
 		return
+	}
+}
+
+func (x *clientExchange) abort() {
+	if x.halves.Load() == 2 || !x.aborted.CompareAndSwap(false, true) {
+		return
+	}
+	_ = x.stream.CancelRead(errRequestCanceled)
+	_ = x.stream.CancelWrite(errRequestCanceled)
+	x.closeBody()
+	if b := x.body.Load(); b != nil {
+		b.finish(errRequestCanceled)
 	}
 }
 
@@ -99,7 +113,7 @@ func (x *clientExchange) waitForContinue(allow <-chan bool, wait, timeout time.D
 }
 
 func (x *clientExchange) upload(allow <-chan bool, wait, timeout time.Duration, inline []byte, src io.WriterTo) {
-	if (allow != nil && !x.waitForContinue(allow, wait, timeout)) || x.ctx.Err() != nil {
+	if (allow != nil && !x.waitForContinue(allow, wait, timeout)) || x.Err() != nil {
 		x.closeBody()
 		x.completeHalf()
 		return
@@ -132,8 +146,8 @@ func (x *clientExchange) finishUpload(err error, timeout time.Duration) {
 	defer x.closeBody()
 	if err != nil {
 		_, stopped := x.stream.StopCode()
-		if !stopped && x.ctx.Err() == nil && x.peer.conn.Err() == nil {
-			x.cancel(fmt.Errorf("http3: upload: %w", err))
+		if !stopped && x.Err() == nil && x.peer.conn.Err() == nil {
+			x.failUpload(fmt.Errorf("http3: upload: %w", err))
 		}
 		_ = x.stream.CancelWrite(errRequestCanceled)
 	}
@@ -167,24 +181,33 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		x.closeBody()
 		return nil, err
 	}
-	r, err := peer.openRequest(req.Context())
-	if err != nil {
+	hasBody := body != nil && body != http.NoBody
+	blocking := hasBody && memoryReader(body, req.ContentLength) == nil
+	if !peer.conn.StreamTraceEnabled() && !blocking && len(req.Header.Values("Expect")) == 0 {
+		x.observer = x
+	}
+	r := &x.clientRequest
+	if err := r.open(peer, req.Context()); err != nil {
 		t.release(cc)
 		x.closeBody()
 		return nil, err
 	}
 	stream := r.stream
-	detach := bindRequestPriority(req, peer, stream)
-	x.clientRequest = r
-	x.release = func() { detach(); t.release(cc) }
-	// A known in-memory reader cannot block in Read. STOP_SENDING
-	// interrupts its stream writes without an extra subscription.
-	hasBody := body != nil && body != http.NoBody
-	var stopped <-chan struct{}
-	if hasBody && memoryReader(body, req.ContentLength) == nil {
-		stopped = stream.WriteAborted()
+	x.cc = cc
+	x.detach = bindRequestPriority(req, peer, stream)
+	if x.observer != nil {
+		// A known in-memory reader cannot block in Read. Stream writes
+		// already observe STOP_SENDING. Only spawn on actual cancellation.
+		if ctx := x.current(); ctx.Done() != nil {
+			x.stop = context.AfterFunc(ctx, x.abort)
+		}
+	} else {
+		var stopped <-chan struct{}
+		if blocking {
+			stopped = stream.WriteAborted()
+		}
+		go x.watch(stopped)
 	}
-	go x.watch(stopped)
 
 	priority := ParsePriority(req.Header.Values("Priority"))
 	var headers, inline []byte
@@ -237,7 +260,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		go func() {
 			src, e := x.uploadBody.writeHead(stream, headers)
 			if e != nil {
-				x.cancel(e)
+				x.failUpload(e)
 				_ = stream.CancelRead(errRequestCanceled)
 				_ = stream.CancelWrite(errRequestCanceled)
 				x.closeBody()
@@ -268,9 +291,9 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	b.clientContext = req.Context()
 	b.onFinish = x.responseDone
 	x.body.Store(b)
-	// If the watcher exited before publication, its cancellation is
-	// already observable. Otherwise it will see b. finish is idempotent.
-	if x.ctx.Err() != nil || peer.closed() {
+	// If cancellation won before publication, the callback may have
+	// already returned. Otherwise it sees b. finish is idempotent.
+	if x.Err() != nil || peer.closed() {
 		b.finish(errRequestCanceled)
 	}
 	return resp, nil

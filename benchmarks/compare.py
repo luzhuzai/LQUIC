@@ -224,11 +224,17 @@ def main():
     env.update(SPLIT=str(int(args.split)), BACKGROUND=str(args.background_mbps), BACKGROUND_DOWN=str(int(args.download)))
     env.update(SECONDS_RUN=str(args.seconds), WARM_SECONDS=str(args.warm_seconds), COUNTERS=str(int(args.counters)))
     env.update(GOMAXPROCS=str(args.procs), MATCH=str(int(args.match)), RATE=str(args.rate), WARM=str(args.warm_seconds*args.rate + int(bool(args.warm_seconds and args.rate)) + args.warm))
-    meta = dict(args=vars(args), toolchain=capture("go", "version"), head=capture("git", "rev-parse", "HEAD"),
+    isolated = args.split and platform.system() == "Linux"
+    meta = dict(isolated_launcher=isolated, args=vars(args), toolchain=capture("go", "version"), head=capture("git", "rev-parse", "HEAD"),
                 machine=platform.uname(), source=digest.hexdigest(), modules=capture("go", "list", "-m", "all"))
     (out / "environment.json").write_text(json.dumps(meta, default=str, indent=2))
     rows = []
     with tempfile.TemporaryDirectory() as work, log.open("w") as f:
+        launcher = []
+        if isolated:
+            launcher = [work+"/launch"]
+            subprocess.run(["go", "build", "-mod=readonly", "-o", *launcher, "./internal/launch"],
+                           cwd=ROOT, check=True)
         for binary, pkg in [("h3", "."), ("raw", "./raw"), ("bulk", "./bulk")]:
             flags = ["-tags=lquic_timerfd"] if args.timerfd else []
             subprocess.run(["go", "build", "-mod=readonly", *flags, "-o", work+"/"+binary, pkg], cwd=ROOT, check=True)
@@ -250,7 +256,7 @@ def main():
                         load_start = os.getloadavg()
                         wall_start = time.time_ns()
                         mono_start = time.monotonic_ns()
-                        proc = subprocess.Popen([work+"/"+binary, implementation], env=env, stdout=stream, stderr=subprocess.STDOUT)
+                        proc = subprocess.Popen([*launcher, work+"/"+binary, implementation], env=env, stdout=stream, stderr=subprocess.STDOUT)
                         _, status, usage = os.wait4(proc.pid, 0)
                         wall_ns = time.time_ns() - wall_start
                         mono_ns = time.monotonic_ns() - mono_start
@@ -268,6 +274,10 @@ def main():
                                process_cpu_s=usage.ru_utime+usage.ru_stime, cpu_unit=float(row.get("cpu_s", 0))/units,
                                rss=usage.ru_maxrss*(1 if platform.system()=="Darwin" else 1024))
                     if args.split and not proc.returncode and "server_cpu_s" in row:
+                        # The wait4 peak includes the driver child. Never use it to
+                        # replace either endpoint's own RUSAGE_SELF measurement.
+                        if isolated:
+                            row["launcher_tree_rss"] = row["rss"]
                         row["client_cpu_s"] = row["cpu_s"]
                         row["cpu_unit"] += float(row["server_cpu_s"]) / units
                         row["rss"] = int(row["client_rss"]) + int(row["server_rss"])

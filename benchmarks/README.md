@@ -125,3 +125,21 @@ python3 -B benchmarks/dispatch.py "$work/L" "$work/Q"
 - `late_slot_pct` 表示调度等待达到或超过一个请求间隔的比例。启动滞后可能与定时器、调度或仍在处理的前序请求有关。
 
 Linux 下可以在新目录重复上述实验，为两次 `compare.py` 调用都加上 `--timerfd`。该模式仅替换发压程序的等待方式，每个工作协程使用一个单调时钟的 timerfd，所有端点保持相同的计划时刻、并发度和计时边界。分析时分开传入两组目录，`clock` 标记发压时钟。定时器的系统调用成本也包含在测量中。默认模式继续使用 Go 定时器，`check.py` 不接受 timerfd 诊断作为发布依据。
+
+### Linux split-process RSS
+
+The client and server each report their own peak RSS in bytes using
+`getrusage(RUSAGE_SELF)`. The paired comparison uses those full peaks,
+including startup and warm-up. The total is the sum of endpoint peaks.
+The thresholds, pairing and confidence intervals apply to both stacks equally.
+
+Linux can preserve a previous address space's high-water mark across exec.
+The Python driver starts a small common launcher for split trials. It
+starts the client as a separate process and waits for its exit. This
+isolates client startup from the Python heap. Raw records keep
+`launcher_tree_rss` from wait4 and `client_launch_rss` and
+`server_launch_rss` from early process initialization. When procfs is
+available, `client_vmhwm` and `server_vmhwm` give diagnostic peaks for
+the current address spaces. A missing field means unavailable. No peak
+has its startup value subtracted. Compare distributions across launcher
+versions separately.

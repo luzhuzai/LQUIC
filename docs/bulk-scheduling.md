@@ -93,12 +93,14 @@ with independent lifetimes for the normal packet and its overflow space.
 
 The 1,536-byte class is shared by socket reads, queued output, sequential
 receive pages and full STREAM payloads. Each block has one live owner.
-A copy overwrites the prefix and clears the tail. Direct writers receive
-a cleared block. A released receive page can therefore serve another
+A copy overwrites the prefix and clears the tail. For a large packet of known
+size, the builder clears only the spare tail and fills the entire prefix
+before publication. Small packets still get a full aligned clear.
+A released receive page can therefore serve another
 queue without exposing its previous contents. This is separate from
 the 4 KiB pool and the smaller size classes.
 
-For HTTP/3, a blocked DATA read of at least 4 KiB can offer its destination
+For HTTP/3, a blocked DATA read of at least 1,536 bytes can offer its destination
 as the next contiguous page. [MsQuic's preview API](https://github.com/microsoft/msquic/blob/main/docs/api/StreamProvideReceiveBuffers.md)
 allows application-provided receive buffers. LQUIC uses the duration of a
 single blocking Go read as the ownership boundary. The offer ends at the
@@ -140,8 +142,12 @@ reuses STREAM storage. We distinguish three points of release.
   and process RSS. Each measures a different cost.
 * A finished HTTP/3 body drops its callback so retaining a closed response
   does not retain the uploader through that reference. The exchange uses
-  its existing context to end the watcher after both directions finish.
-  A blocked application reader still needs an explicit stop notification.
+  existing connection shutdown signal for ordinary GETs and known
+  in-memory uploads. A request can register a cancellation callback and
+  allocate a child context when blocked on admission. This saves a
+  watcher goroutine on the common path. Blocking request readers still
+  need a dedicated watcher to close them on STOP_SENDING. The connection
+  stays in use until both directions finish.
 
 [quiche's octet reader](https://github.com/cloudflare/quiche/blob/master/octets/src/lib.rs#L194-L218)
 can determine the encoded integer width from the leading byte. For a
@@ -271,3 +277,45 @@ A client closing with pending datagrams lets the last packet reader or
 driver release the abandoned receive queue. Closing from the driver itself
 does not require joining that goroutine. Test shutdown during a path change
 with `go test -race ./client ./internal/udpio`.
+
+For an application that already guarantees immutability, the optional
+`http3.ImmutableWriter` interface lets the handler pass the existing
+slice directly. All aliases must stay read-only for the lifetime of the
+data. Never pass a pooled buffer or overwrite the slice after the call.
+Check the type assertion on the writer supplied to the handler. If it
+fails, use its normal `Write` method so middleware can still transform
+the response. The registry benchmark exercises this integration on a
+resident blob. Storage lookup, cursor position and digest checks apply
+to both transports.
+
+[Quinn](https://github.com/quinn-rs/quinn/blob/main/quinn-proto/src/connection/send_buffer.rs)
+keeps reference-counted byte ranges for retransmission. In Go, a slice
+keeps its backing array live even when its capacity is restricted. A
+caller that cannot guarantee immutability should take a snapshot once
+or keep using `Write`.
+
+## Returning spare storage
+
+[TCMalloc](https://github.com/google/tcmalloc/blob/master/docs/design.md)
+transfers objects between caches in batches.
+[jemalloc](https://jemalloc.net/jemalloc.3.html) ages unused pages.
+Here the unit of reuse is a packet block. Each class keeps local batches
+of up to 32 blocks in a Go pool. Batches of 16 can move to a shared cache
+with a 2 MiB limit per class. That limit excludes active buffers and
+local batches. It does not bound total process memory.
+
+While a shared cache holds spare blocks, it tracks the lowest free count
+over 500 ms. On a busy path it retains one refill beyond the observed
+demand and drops older surplus references. If nothing borrowed a block
+during an entire interval and no new blocks arrived, the cache drops
+all references and stops the timer. There is no periodic per-connection
+work. Returning storage to the Go heap makes it eligible for reclamation.
+The runtime and operating system determine when RSS falls.
+
+When a connection permanently stops sending application data, outstanding
+STREAM records no longer serve recovery. The connection drops those
+references on every path, including pending submissions and early data
+kept for replay. Other owners may still reference the same storage. This
+step leaves the final congestion counters, RTT and close response intact.
+Holding a closed connection for its statistics therefore does not pin a
+cached resource through the packet history.

@@ -104,7 +104,7 @@ func Serve(addresses func() int, stats func() Counters) {
 	if addresses != nil {
 		count = addresses()
 	}
-	fmt.Println(cpu.Nanoseconds(), last.TotalAlloc-first.TotalAlloc, last.Mallocs-first.Mallocs, count, peakRSS(), delta.Sent, delta.Bytes, delta.Lost, delta.Background)
+	fmt.Println(cpu.Nanoseconds(), last.TotalAlloc-first.TotalAlloc, last.Mallocs-first.Mallocs, count, peakRSS(), launchRSS, imagePeak(), delta.Sent, delta.Bytes, delta.Lost, delta.Background)
 }
 
 func (r *Remote) Start() {
@@ -140,14 +140,21 @@ func (r *Remote) End(n, expected int) Counters {
 	must(err)
 	var cpu, bytes, allocs uint64
 	var count int
-	var rss int64
+	var rss, initial, image int64
 	var delta Counters
-	_, err = fmt.Fscanln(r.from, &cpu, &bytes, &allocs, &count, &rss, &delta.Sent, &delta.Bytes, &delta.Lost, &delta.Background)
+	_, err = fmt.Fscanln(r.from, &cpu, &bytes, &allocs, &count, &rss, &initial, &image, &delta.Sent, &delta.Bytes, &delta.Lost, &delta.Background)
 	must(err)
 	if count != expected {
 		panic("connection changed")
 	}
 	fmt.Printf("server_cpu_s=%.6f server_alloc_B=%d server_allocs=%d client_rss=%d server_rss=%d ", float64(cpu)/1e9, bytes/uint64(n), allocs/uint64(n), peakRSS(), rss)
+	fmt.Printf("client_launch_rss=%d server_launch_rss=%d ", launchRSS, initial)
+	if v := imagePeak(); v > 0 {
+		fmt.Printf("client_vmhwm=%d ", v)
+	}
+	if image > 0 {
+		fmt.Printf("server_vmhwm=%d ", image)
+	}
 	return delta
 }
 

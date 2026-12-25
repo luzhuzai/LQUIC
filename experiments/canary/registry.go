@@ -160,6 +160,20 @@ type seedReader struct{ *bytes.Reader }
 
 func (*seedReader) Close() error { return nil }
 
+// Published blobs are never changed, even if the registry is closed.
+// Preserve the original bytes.Reader.WriteTo call for every destination
+// without support for borrowing immutable data.
+func (r *seedReader) WriteTo(w io.Writer) (int64, error) {
+	if sink, ok := w.(interface{ WriteImmutable([]byte) (int, error) }); ok {
+		return r.Reader.WriteTo(immutableSink{sink.WriteImmutable})
+	}
+	return r.Reader.WriteTo(w)
+}
+
+type immutableSink struct{ write func([]byte) (int, error) }
+
+func (s immutableSink) Write(p []byte) (int, error) { return s.write(p[:len(p):len(p)]) }
+
 func (s *seedBlobs) stage(h v1.Hash, data []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

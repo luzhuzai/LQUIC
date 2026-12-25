@@ -97,3 +97,48 @@ func TestImageLayerBoundaries(t *testing.T) {
 		}
 	}
 }
+
+type borrowedBlobSink struct {
+	block []byte
+	bytes.Buffer
+}
+
+func (s *borrowedBlobSink) WriteImmutable(p []byte) (int, error) {
+	s.block = p
+	return len(p), nil
+}
+
+type regularBlobSink struct {
+	writes int
+	bytes.Buffer
+}
+
+func (s *regularBlobSink) Write(p []byte) (int, error) {
+	s.writes++
+	return s.Buffer.Write(p)
+}
+
+func TestPublishedBlobCopyPaths(t *testing.T) {
+	data := bytes.Repeat([]byte("entry"), 32769)
+	for _, offset := range []int64{0, 128} {
+		reader := &seedReader{bytes.NewReader(data)}
+		if _, err := reader.Seek(offset, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+		var shared borrowedBlobSink
+		n, err := io.Copy(&shared, reader)
+		if err != nil || n != int64(len(data))-offset || reader.Len() != 0 || shared.Len() != 0 ||
+			!bytes.Equal(shared.block, data[offset:]) || cap(shared.block) != len(shared.block) ||
+			&shared.block[0] != &data[offset] {
+			t.Fatalf("unexpected immutable transfer %d %v", n, err)
+		}
+		if _, err := reader.Seek(offset, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+		var normal regularBlobSink
+		got, err := io.Copy(&normal, reader)
+		if err != nil || got != n || normal.writes != 1 || !bytes.Equal(normal.Bytes(), data[offset:]) {
+			t.Fatalf("ordinary transfer changed %d %v", got, err)
+		}
+	}
+}

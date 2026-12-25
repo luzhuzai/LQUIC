@@ -215,6 +215,22 @@ func (c *Connection) abortStreamsLocked() {
 		c.writes.Stop()
 		c.writes.Drain(func(f wire.StreamFrame) { f.ReleaseData() })
 	}
+	// The application may keep a closed connection or stream alive. Drop
+	// references to replayable 0-RTT data and outstanding STREAM slices on
+	// every path. Never recycle aliased frames. Closing only retransmits
+	// closeFrame, using the original RTT and congestion state.
+	c.pending, c.order, c.ackScratch = nil, nil, nil
+	c.earlyRequests, c.earlyFrames = nil, nil
+	if c.recovery != nil {
+		c.recovery.EndStreamRecovery()
+	}
+	if c.mp != nil {
+		for _, r := range c.mp.routes {
+			if r.cc != nil {
+				r.cc.EndStreamRecovery()
+			}
+		}
+	}
 	if c.streamManager != nil {
 		c.streamManager.AbortReads()
 	}

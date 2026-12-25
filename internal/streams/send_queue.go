@@ -145,7 +145,7 @@ func (q *SendQueue) rollback(slots int) {
 var ErrSendQueueFull = errors.New("QUIC stream send queue is full")
 
 // WriteOptions applies to one submission only. Immutable may only be set
-// for a library-owned snapshot that remains read-only through recovery.
+// for a snapshot or immutable resource that stays read-only through recovery.
 type WriteOptions struct {
 	Final     bool
 	Immutable bool

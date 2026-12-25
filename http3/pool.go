@@ -160,6 +160,7 @@ func (t *Transport) dial(ctx context.Context, addr, host string, cc *clientConn)
 		}
 		peer.awaitSettings(0)
 		<-peer.conn.Done()
+		peer.abortExchanges()
 		t.mu.Lock()
 		t.removeLocked(cc)
 		t.mu.Unlock()

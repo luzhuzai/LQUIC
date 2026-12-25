@@ -1837,10 +1837,9 @@ func (c *Connection) writeRouteLocked(level tlsquic.EncryptionLevel, frames []wi
 		return err
 	}
 	var packet []byte
-	if c.scheduler != nil && size <= packetCapacity {
-		packet = packetbuf.GetPath()[:len(hb)]
-	} else if c.scheduler != nil && size <= largePayload {
-		packet = packetbuf.Get()[:len(hb)]
+	if c.scheduler != nil && size <= largePayload {
+		// Header, packet number and sealed payload initialize size bytes.
+		packet = packetbuf.OutputTarget(size)[:len(hb)]
 	} else {
 		packet = make([]byte, len(hb), size)
 	}

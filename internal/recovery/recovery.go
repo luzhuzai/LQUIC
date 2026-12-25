@@ -1006,6 +1006,14 @@ func (c *Controller) ProbePacket(space Space) (SentPacket, bool) {
 	return oldest, found
 }
 
+// EndStreamRecovery detaches the application packet history after the
+// endpoint has permanently stopped retransmitting STREAM data. Leave the
+// final congestion and RTT measurements intact for diagnostics and close
+// timing. Detached records can share payloads with probes or queued data.
+func (c *Controller) EndStreamRecovery() {
+	c.spaces[Application].clearFlight()
+}
+
 // RejectEarlyData releases the 0-RTT flight before replay at 1-RTT. Invoke
 // on TLS rejection before sending a 1-RTT packet. Unlike discarding Initial
 // keys, this preserves the Application packet number history.

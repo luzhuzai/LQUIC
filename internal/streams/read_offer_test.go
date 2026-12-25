@@ -128,3 +128,69 @@ func TestReadOfferSharedReaders(t *testing.T) {
 		})
 	}
 }
+
+// A consumed out-of-order prefix leaves an empty index available for the
+// next gap. It must not prevent the next packet reaching a waiting reader.
+func TestReadOfferAfterDrainingGap(t *testing.T) {
+	m := NewManager(Config{ReceiveMaxData: 8192, ReceiveMaxStreamData: 8192})
+	s, err := m.Open(0, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Receive(1, []byte("b"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Receive(0, []byte("a"), false); err != nil {
+		t.Fatal(err)
+	}
+	var prefix [2]byte
+	if n, err := s.Read(prefix[:]); err != nil || n != 2 || string(prefix[:]) != "ab" {
+		t.Fatal(n, err, prefix)
+	}
+	if s.buffer == nil || len(s.buffer) != 0 {
+		t.Fatal("expected an empty sparse index")
+	}
+	dst := make([]byte, packetSize)
+	var wait ReadWaitState
+	if n, err, _ := ReadOrWait(s, dst, dst, 0, 0, &wait); n != 0 || err != ErrWouldBlock {
+		t.Fatal(n, err)
+	}
+	payload := bytes.Repeat([]byte("p"), 1400)
+	if err := s.Receive(2, payload, true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-wait.Ready:
+	default:
+		t.Fatal("delivery waited for another packet")
+	}
+	if !bytes.Equal(dst[:len(payload)], payload) || m.Consumed() != 2 || m.BufferedBytes() != uint64(len(payload)) {
+		t.Fatal("missed direct delivery or charged consumption early")
+	}
+	if n, err := s.Read(dst); n != len(payload) || err != nil || m.BufferedBytes() != 0 || !s.ReadEOF() {
+		t.Fatal(n, err, m.BufferedBytes())
+	}
+}
+
+func TestReadOfferPathSizeWithdrawJumbo(t *testing.T) {
+	m := NewManager(Config{ReceiveMaxData: 8192, ReceiveMaxStreamData: 8192})
+	s, err := m.Open(0, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := make([]byte, packetSize)
+	s.WaitInto(dst)
+	want := bytes.Repeat([]byte("jumbo"), 810)
+	if err := s.Receive(0, want, true); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(dst, want[:len(dst)]) {
+		t.Fatal("path-size reader did not receive the prefix")
+	}
+	s.WithdrawRead(dst)
+	clear(dst)
+	got, err := io.ReadAll(s)
+	if err != nil || !bytes.Equal(got, want) || m.BufferedBytes() != 0 || m.Consumed() != uint64(len(want)) {
+		t.Fatal("lost suffix or credit after withdrawal", len(got), err)
+	}
+}

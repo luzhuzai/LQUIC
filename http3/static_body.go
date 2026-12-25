@@ -72,12 +72,26 @@ func (s copySink) Write(p []byte) (int, error) {
 	return s.dst.Write(p[:len(p):len(p)])
 }
 
+// ImmutableWriter is an optional capability of the HTTP/3 response writer.
+// WriteImmutable may retain a reference to p after it returns, even after
+// the handler has finished. All aliases must remain read-only for the
+// lifetime of the data. In particular, never pass a reusable or pooled
+// buffer. Use NewStaticBody for inputs that can change.
+//
+// The returned count and error have the same meaning as for Write.
+type ImmutableWriter interface {
+	WriteImmutable(p []byte) (int, error)
+}
+
+var _ ImmutableWriter = (*responseWriter)(nil)
+
+func (w *responseWriter) WriteImmutable(p []byte) (int, error) {
+	return w.write(p[:len(p):len(p)], nil, len(p) > maxInlineBody)
+}
+
 type staticSink struct{ w *responseWriter }
 
-func (s staticSink) Write(p []byte) (int, error) {
-	// Keep small responses on the existing inline HEADERS+DATA path.
-	return s.w.write(p, nil, len(p) > maxInlineBody)
-}
+func (s staticSink) Write(p []byte) (int, error) { return s.w.WriteImmutable(p) }
 
 // Send a single DATA frame. Only payload bytes count towards WriteTo's
 // return value, including a partial body terminated by a stream error.

@@ -220,6 +220,9 @@ func exercise(parent context.Context, cfg settings, cycle int, before resources,
 					var e error
 					if sweep == 0 {
 						clients[id], e = ep.connect(op)
+						if e != nil {
+							e = fmt.Errorf("connect: %w", e)
+						}
 					}
 					if e == nil {
 						e = exchange(op, clients[id], id, sweep)

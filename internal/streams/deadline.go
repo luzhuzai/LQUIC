@@ -56,8 +56,9 @@ func (s *Stream) ReadWait() (<-chan struct{}, time.Time) {
 	return s.WaitInto(nil)
 }
 
-// MinReadOffer is one jumbo receive page. Keep small reads on the normal path.
-const MinReadOffer = 4096
+// MinReadOffer admits a destination large enough for an ordinary path
+// packet, including the end of a DATA frame clipped by the reader.
+const MinReadOffer = packetSize
 
 // WaitInto lets one blocked reader offer its destination as the next
 // sequential page. A nonempty borrowed page is always the head. Normal
@@ -70,7 +71,9 @@ func (s *Stream) WaitInto(dst []byte) (<-chan struct{}, time.Time) {
 }
 
 func (s *Stream) waitIntoLocked(dst []byte, wouldBlock bool) (<-chan struct{}, time.Time) {
-	offer := len(dst) >= MinReadOffer && s.tail == nil && s.buffer == nil && !s.readEnded.Load()
+	// An empty sparse index can survive the read that closed the last
+	// gap. It has no unread bytes and cannot conflict with this offer.
+	offer := len(dst) >= MinReadOffer && s.tail == nil && len(s.buffer) == 0 && !s.readEnded.Load()
 	// A prior partial read can leave a wake buffered. It is safe to
 	// discard only when we know there is no readable byte under this lock.
 	if (wouldBlock || offer) && s.readable != nil {

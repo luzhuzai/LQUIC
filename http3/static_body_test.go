@@ -92,14 +92,23 @@ func TestStaticBodyHTTP3(t *testing.T) {
 		if req.URL.Path != "/implicit" {
 			w.WriteHeader(http.StatusOK)
 		}
-		if n, err := io.Copy(w, r); n != size || err != nil {
+		if req.URL.Path == "/immutable" {
+			dst, ok := w.(ImmutableWriter)
+			if !ok {
+				t.Error("response writer lost its immutable write capability")
+				return
+			}
+			if n, err := dst.WriteImmutable(data); int64(n) != size || err != nil {
+				t.Errorf("WriteImmutable = %d, %v", n, err)
+			}
+		} else if n, err := io.Copy(w, r); n != size || err != nil {
 			t.Errorf("copy = %d, %v", n, err)
 		}
 		if req.Method != http.MethodHead {
 			w.Header().Set(http.TrailerPrefix+"X-End", "ok")
 		}
 	})
-	for _, mode := range []string{"implicit", "explicit", "small", "head"} {
+	for _, mode := range []string{"implicit", "explicit", "small", "head", "immutable"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
