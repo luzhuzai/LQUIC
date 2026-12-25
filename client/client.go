@@ -62,6 +62,7 @@ type Client struct {
 	loopCancel   context.CancelFunc
 	closed       bool
 	connecting   bool
+	inputUsers   uint32 // packet readers and driver, protected by mu
 	earlyStreams []transport.EarlyStream
 	writer       sync.Mutex
 	sender       transport.UDPSender[writeRoute]
@@ -373,6 +374,12 @@ func (c *Client) Close() error {
 	for _, socket := range sockets {
 		err = errors.Join(err, socket.Close())
 	}
+	// The final flush no longer needs the routes. A reader retains its
+	// own socket until it finishes, including any unconsumed GRO segments.
+	c.mu.Lock()
+	c.sockets = nil
+	c.releaseInputLocked()
+	c.mu.Unlock()
 	return err
 }
 

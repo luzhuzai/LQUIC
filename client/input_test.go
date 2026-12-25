@@ -100,3 +100,43 @@ func TestInputQueueCancellationAndBackpressure(t *testing.T) {
 		t.Fatal("packet lost after queue drained")
 	}
 }
+
+// Hold the driver between the len(queue) check and the receive in drive.
+// A concurrent drain would strand it in a blocking receive.
+func TestClosePreservesInFlightInput(t *testing.T) {
+	queue := make(chan udpInput, 2)
+	c := &Client{input: queue}
+	if !c.beginInput() || !c.beginInput() {
+		t.Fatal("could not register reader and driver")
+	}
+	for _, b := range []byte{5, 9} {
+		queue <- udpInput{buf: udpio.CopyDatagram([]byte{b})}
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c.endInput() // reader exits
+	if c.beginInput() {
+		t.Fatal("admitted a late migration reader after close")
+	}
+	if c.input != queue || len(queue) != 2 {
+		t.Fatal("shut down the queue while the driver still owns it")
+	}
+	packet := <-queue
+	if packet.buf[0] != 5 {
+		t.Fatal("lost the driver's packet")
+	}
+	udpio.ReleaseDatagram(packet.buf)
+	c.endInput() // driver exits
+	if c.input != nil || len(queue) != 0 {
+		t.Fatal("last user did not reclaim pending input")
+	}
+}
+
+// InputReleasedForTest lets an external migration test observe cleanup
+// without requiring Close to wait for the packet driver.
+func (c *Client) InputReleasedForTest() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed && c.inputUsers == 0 && c.input == nil && c.sockets == nil
+}

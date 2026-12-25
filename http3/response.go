@@ -249,7 +249,7 @@ func (w *responseWriter) FlushError() error {
 func (w *responseWriter) Flush() { _ = w.FlushError() }
 
 func (w *responseWriter) Write(data []byte) (int, error) {
-	return w.write(data, nil)
+	return w.write(data, nil, false)
 }
 
 var responseBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
@@ -278,7 +278,7 @@ func (w *responseWriter) ReadFrom(r io.Reader) (int64, error) {
 		}
 		if n > 0 {
 			empty = 0
-			written, e := w.write(buf[:n], storage)
+			written, e := w.write(buf[:n], storage, false)
 			total += int64(written)
 			if e != nil {
 				return total, e
@@ -306,7 +306,7 @@ func (w *responseWriter) ReadFrom(r io.Reader) (int64, error) {
 	}
 }
 
-func (w *responseWriter) write(data, storage []byte) (int, error) {
+func (w *responseWriter) write(data, storage []byte, static bool) (int, error) {
 	if err := w.writeDeadline.err(w.err); err != nil {
 		return 0, err
 	}
@@ -342,6 +342,11 @@ func (w *responseWriter) write(data, storage []byte) (int, error) {
 		if int64(len(data)) < w.expected {
 			w.err = w.flushPending(false)
 		}
+	} else if static {
+		var n int
+		n, w.err = writeStaticData(w.stream, data)
+		w.written += int64(n)
+		return n, w.writeDeadline.err(w.err)
 	} else if storage != nil {
 		w.err = writeAllHTTP3(w.stream, prependDataFrame(storage, len(data)))
 	} else {

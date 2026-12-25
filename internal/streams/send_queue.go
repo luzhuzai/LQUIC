@@ -144,9 +144,22 @@ func (q *SendQueue) rollback(slots int) {
 
 var ErrSendQueueFull = errors.New("QUIC stream send queue is full")
 
-// BufferWrite admits at most one bounded burst. Existing tail room costs
+// WriteOptions applies to one submission only. Immutable may only be set
+// for a library-owned snapshot that remains read-only through recovery.
+type WriteOptions struct {
+	Final     bool
+	Immutable bool
+}
+
+// BufferWrite copies caller-owned data before returning.
+func (s *Stream) BufferWrite(q *SendQueue, p []byte, fin bool, waited time.Duration) (int, error) {
+	return s.Buffer(q, p, WriteOptions{Final: fin}, waited)
+}
+
+// Buffer admits at most one bounded burst. Existing tail room costs
 // no new slot. A standalone FIN can still be submitted at zero credit.
-func (s *Stream) BufferWrite(q *SendQueue, p []byte, fin bool, waited time.Duration) (n int, err error) {
+func (s *Stream) Buffer(q *SendQueue, p []byte, opts WriteOptions, waited time.Duration) (n int, err error) {
+	fin := opts.Final
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	size := PayloadBudget(q.payload.Load()).ForStream(s.id)
@@ -208,7 +221,13 @@ func (s *Stream) BufferWrite(q *SendQueue, p []byte, fin bool, waited time.Durat
 	for range needed {
 		k := min(size, len(data))
 		frame := wire.StreamFrame{StreamID: s.id, Offset: off, Length: true}
-		frame.OwnData(data[:k])
+		if opts.Immutable {
+			// Never pool a view of a snapshot. ExtendOwned copies an
+			// unpooled prefix before appending any later application write.
+			frame.Data = data[:k:k]
+		} else {
+			frame.OwnData(data[:k])
+		}
 		s.sending = append(s.sending, frame)
 		off += uint64(k)
 		data = data[k:]

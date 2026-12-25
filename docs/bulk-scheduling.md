@@ -232,3 +232,42 @@ Exercise both common and exceptional buffer lifetimes with
 Run `go test -run '^$' -bench BenchmarkReceiveAfterReordering -benchmem ./internal/streams`
 to isolate the cost of occasional and persistent reordering. This benchmark
 does not measure end-to-end download time.
+
+## Serving a resident, immutable resource
+
+A cache that already holds the entire response can let the retransmission
+queue reference a snapshot. Create it **once** when populating the cache.
+Open a fresh cursor for each response. For example, the following handler
+serves the same byte representation to every request.
+
+```go
+func cachedHandler(src []byte) http.Handler {
+    body := http3.NewStaticBody(src)
+    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        w.Header().Set("Content-Length", strconv.FormatInt(body.Size(), 10))
+        cursor := body.Open()
+        defer cursor.Close()
+        if _, err := io.Copy(w, cursor); err != nil {
+            return // The response may already have started.
+        }
+    })
+}
+```
+
+The constructor copies its input. Subsequent full-body copies to LQUIC's
+HTTP/3 writer can reference the snapshot for managed bulk writes. The
+queue caps each slice at its length, tracks delivery separately for each
+stream and retains the snapshot until the last reference disappears.
+Writing through a wrapper can fall back to ordinary streaming. Normal
+`Write` calls still allow the caller to reuse its input immediately.
+
+This trade-off is useful for frequently served objects that stay in
+memory across requests. A single unacknowledged fragment can pin the
+entire object after cache eviction. Use a streaming source for one-off
+responses and for caches with frequent replacement. Compare both warm-up
+and steady-state peaks when investigating cache memory.
+
+A client closing with pending datagrams lets the last packet reader or
+driver release the abandoned receive queue. Closing from the driver itself
+does not require joining that goroutine. Test shutdown during a path change
+with `go test -race ./client ./internal/udpio`.

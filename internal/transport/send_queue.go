@@ -89,8 +89,8 @@ func mergePendingFIN(pending []queuedFrame, id, off uint64) bool {
 
 // Retry under the engine lock before subscribing to activity. Credit may
 // already have arrived since the optimistic attempt.
-func (c *Connection) bufferLocked(st *streams.Stream, p []byte, final bool, waited time.Duration) (int, error) {
-	n, err := st.BufferWrite(&c.writes, p, final, waited)
+func (c *Connection) bufferLocked(st *streams.Stream, p []byte, opts streams.WriteOptions, waited time.Duration) (int, error) {
+	n, err := st.Buffer(&c.writes, p, opts, waited)
 	switch err {
 	case streams.ErrSendQueueFull:
 		if c.perf != nil {

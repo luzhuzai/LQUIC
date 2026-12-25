@@ -2248,7 +2248,7 @@ func (c *Connection) sendStreamLocked(streamID uint64, data []byte, fin bool, wa
 		data = data[:size]
 	}
 	if c.writes.Enabled() {
-		n, err := c.bufferLocked(st, data, fin && len(data) == requestedLen, waited)
+		n, err := c.bufferLocked(st, data, streams.WriteOptions{Final: fin && len(data) == requestedLen}, waited)
 		if err == nil && n < len(data) {
 			// A nonblocking caller need not retry the unsent suffix.
 			if c.notifyBlockedLocked(streamID) && c.perf != nil {
@@ -2500,7 +2500,7 @@ func (s *Stream) AfterAbort(f func()) func() { return s.inner.AfterAbort(f) }
 func (s *Stream) ReadAborted() <-chan struct{} { return s.inner.ReadAborted() }
 
 // Write implements io.Writer. SendStream remains the single-packet API.
-func (s *Stream) Write(p []byte) (int, error) { return s.write(p, false) }
+func (s *Stream) Write(p []byte) (int, error) { return s.write(p, streams.WriteOptions{}) }
 
 // WriteFinal writes p and submits FIN with its last byte. A short write
 // returns an error and leaves FIN unsubmitted. An empty p acts like Close.
@@ -2508,7 +2508,7 @@ func (s *Stream) WriteFinal(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, s.Close()
 	}
-	return s.write(p, true)
+	return s.write(p, streams.WriteOptions{Final: true})
 }
 
 func (s *Stream) writeDirectLocked(p []byte, final bool, waited time.Duration) (n int, err error) {
@@ -2538,7 +2538,14 @@ func (s *Stream) writeDirectLocked(p []byte, final bool, waited time.Duration) (
 	return n, err
 }
 
-func (s *Stream) write(p []byte, final bool) (int, error) {
+// WriteStatic accepts only a permanent read-only snapshot. Use a free
+// function because Stream is also a public alias. Unmanaged endpoints
+// retain their ordinary copying path.
+func WriteStatic(s *Stream, p []byte) (int, error) {
+	return s.write(p, streams.WriteOptions{Immutable: true})
+}
+
+func (s *Stream) write(p []byte, opts streams.WriteOptions) (int, error) {
 	if len(p) > 0 && s.conn.earlySubmission(s.ID()) {
 		return 0, streams.ErrStreamClosed
 	}
@@ -2546,7 +2553,7 @@ func (s *Stream) write(p []byte, final bool) (int, error) {
 	var waited time.Duration
 	for len(p) > 0 {
 		if s.conn.writes.Enabled() {
-			n, err := s.inner.BufferWrite(&s.conn.writes, p, final, waited)
+			n, err := s.inner.Buffer(&s.conn.writes, p, opts, waited)
 			if err != streams.ErrWouldBlock && err != streams.ErrSendQueueFull {
 				total += n
 				if err != nil {
@@ -2561,9 +2568,9 @@ func (s *Stream) write(p []byte, final bool) (int, error) {
 		var n int
 		var err error
 		if s.conn.writes.Enabled() {
-			n, err = s.conn.bufferLocked(s.inner, p, final, waited)
+			n, err = s.conn.bufferLocked(s.inner, p, opts, waited)
 		} else {
-			n, err = s.writeDirectLocked(p, final, waited)
+			n, err = s.writeDirectLocked(p, opts.Final, waited)
 		}
 		var wait chan struct{}
 		if n == 0 && errors.Is(err, streams.ErrWouldBlock) {

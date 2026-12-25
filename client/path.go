@@ -194,7 +194,41 @@ func enqueueInput(input chan<- udpInput, in udpInput, canceled, closed <-chan st
 	return false
 }
 
+// Register once per loop. Migration can start another reader concurrently
+// with Close, and the driver can itself call Close, so do not wait for loops
+// or close the channel. Only the last user may discard abandoned datagrams.
+func (c *Client) beginInput() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
+	c.inputUsers++
+	return true
+}
+
+func (c *Client) endInput() {
+	c.mu.Lock()
+	c.inputUsers--
+	c.releaseInputLocked()
+	c.mu.Unlock()
+}
+
+func (c *Client) releaseInputLocked() {
+	if !c.closed || c.inputUsers != 0 {
+		return
+	}
+	for len(c.input) > 0 {
+		udpio.ReleaseDatagram((<-c.input).buf)
+	}
+	c.input = nil
+}
+
 func (c *Client) packetLoop(ctx context.Context, socket *udpio.Socket, conn *transport.Connection) {
+	if !c.beginInput() {
+		return
+	}
+	defer c.endInput()
 	source := &udpSource{socket: socket, path: socketPath(socket)}
 	canceled, closed := ctx.Done(), conn.Done()
 	for ctx.Err() == nil {
@@ -213,6 +247,10 @@ func (c *Client) packetLoop(ctx context.Context, socket *udpio.Socket, conn *tra
 }
 
 func (c *Client) drive(ctx context.Context, conn *transport.Connection) {
+	if !c.beginInput() {
+		return
+	}
+	defer c.endInput()
 	sched := transport.NewScheduler()
 	defer sched.Stop()
 	defer func() {
