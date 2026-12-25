@@ -27,12 +27,12 @@ func TestLossHistorySlotReuse(t *testing.T) {
 		t.Fatal("overwritten loss still visible")
 	}
 	lose(old)
-	c.noteDelivery(old)
+	c.noteDelivery(old.historyID)
 	if c.history.get(fresh.historyID) != historyPending || len(c.lossTimes) != 0 {
 		t.Fatal("expired event changed the new packet")
 	}
 	lose(fresh)
-	c.noteDelivery(fresh)
+	c.noteDelivery(fresh.historyID)
 	lose(fresh)
 	if c.history.get(fresh.historyID) != historyDelivered || len(c.lossTimes) != 0 {
 		t.Fatal("acknowledged loss retained")

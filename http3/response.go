@@ -54,7 +54,7 @@ type responseWriter struct {
 	err               error
 	push              bool
 	expect            *continueReader
-	readDeadline      handlerDeadline
+	readDeadline      *handlerDeadline
 	writeDeadline     handlerDeadline
 }
 
@@ -407,10 +407,9 @@ func (s *Server) runHandler(stream *transport.Stream, req *http.Request, peer *p
 		// body, trailers, reset or an outstanding length still require
 		// normal cancellation even if the peer has stopped sending.
 		body.headersFinal = !body.tunnel && body.expected <= 0 && transport.ReadEOF(stream)
-		body.deadline = &w.readDeadline
-		body.onFinish = func(uint64) { w.readDeadline.stop() }
+		w.readDeadline = body.deadline
+		defer w.readDeadline.stop()
 	}
-	defer w.readDeadline.stop()
 	defer w.writeDeadline.stop()
 	if s.ReadBodyTimeout > 0 {
 		_ = w.SetReadDeadline(time.Now().Add(s.ReadBodyTimeout))

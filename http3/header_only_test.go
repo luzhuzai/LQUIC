@@ -12,10 +12,12 @@ func TestCloseRequestAtHeaders(t *testing.T) {
 		b := r.Body.(*messageBody)
 		var called bool
 		var code uint64
-		prior := b.onFinish
-		b.onFinish = func(c uint64) { called = true; code = c; prior(c) }
+		b.onFinish = func(c uint64) { called = true; code = c }
 		if err := r.Body.Close(); err != nil {
 			t.Error(err)
+		}
+		if !b.deadline.closed {
+			t.Error("closing the body left the read deadline active")
 		}
 		want := uint64(errNoError)
 		if r.Method == http.MethodGet {

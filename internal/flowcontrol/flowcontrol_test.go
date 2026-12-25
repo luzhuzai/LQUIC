@@ -121,3 +121,108 @@ func TestAdmitDataRejectsBeforeCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReceiveCreditAcrossStreamSwitches(t *testing.T) {
+	r := NewReceiver(32, 4)
+	r.ExtendStream(0, 12)
+	r.ExtendStream(4, 10)
+	if err := r.OnFinalSize(8, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.OnData(0, 0, 9); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.OnData(4, 0, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.OnData(8, 0, 1); err != ErrFinalSize {
+		t.Fatal("empty FIN was lost", err)
+	}
+	if left, stream := r.Consume(0, 6); left != 26 || stream != 6 {
+		t.Fatal(left, stream)
+	}
+	if left, stream := r.Consume(4, 7); left != 19 || stream != 3 {
+		t.Fatal(left, stream)
+	}
+	if err := r.OnFinalSize(0, 11); err != nil {
+		t.Fatal(err)
+	}
+	if left, stream := r.Consume(4, 10); left != 16 || stream != 0 {
+		t.Fatal(left, stream)
+	}
+	if err := r.OnData(0, 11, 1); err != ErrFinalSize {
+		t.Fatal("lost final size", err)
+	}
+	if left, stream := r.Consume(0, 11); left != 11 || stream != 1 {
+		t.Fatal(left, stream)
+	}
+	// Retire the inline stream and another one, then force a switch.
+	// No stale entry may be restored from the backing map.
+	r.ForgetStream(0)
+	r.ForgetStream(4)
+	if err := r.OnData(12, 0, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []uint64{0, 4} {
+		if r.StreamLimit(id) != 4 || r.StreamUsed(id) != 0 {
+			t.Fatal("forgotten state reappeared", id)
+		}
+		if left, stream := r.Consume(id, 1); left != 11 || stream != 4 {
+			t.Fatal(left, stream)
+		}
+	}
+	if _, _, used := r.Limits(); used != 22 || r.Consumed() != 21 {
+		t.Fatal(used, r.Consumed())
+	}
+}
+
+func TestReceiveLimitAfterDefaultChange(t *testing.T) {
+	r := NewReceiver(32, 0)
+	r.ExtendStream(4, 10)
+	r.ExtendStream(8, 8)
+	r.Extend(64, 6)
+	if r.StreamLimit(4) != 10 || r.StreamLimit(8) != 8 || r.StreamLimit(12) != 6 {
+		t.Fatal("default update changed explicit limits")
+	}
+	r.ExtendStream(4, 9)
+	if r.StreamLimit(4) != 10 {
+		t.Fatal("lowered explicit limit")
+	}
+}
+
+// Transport installs stream-specific credit even when the default is zero.
+// Preserve the final size of an evicted stream, and never expose a stale
+// offset after an extension, a rejection or retirement.
+func TestReceiveStatePromotionAndRetirement(t *testing.T) {
+	r := NewReceiver(200, 0)
+	r.ExtendStream(0, 16)
+	r.ExtendStream(4, 32)
+	if err := r.OnFinalSize(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.OnData(4, 0, 8); err != nil {
+		t.Fatal(err)
+	}
+	r.Consume(4, 4)
+	if err := r.OnData(4, 8, 8); err != nil {
+		t.Fatal(err)
+	}
+	r.ExtendStream(4, 40)
+	if err := r.OnData(0, 0, 1); err != ErrFinalSize {
+		t.Fatal("evicted empty FIN", err)
+	}
+	if err := r.OnData(4, 16, 25); err != ErrFlowControl {
+		t.Fatal(err)
+	}
+	if err := r.OnFinalSize(4, 40); err != nil {
+		t.Fatal(err)
+	}
+	if conn, stream := r.Consume(4, 40); conn != 160 || stream != 0 {
+		t.Fatal(conn, stream)
+	}
+	r.ForgetStream(4)
+	r.ExtendStream(8, 32)
+	if r.StreamUsed(4) != 0 || r.StreamLimit(4) != 0 || r.Consumed() != 40 {
+		t.Fatal("retired stream resurrected")
+	}
+}

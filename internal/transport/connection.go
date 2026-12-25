@@ -2819,7 +2819,7 @@ func (c *Connection) handleAckLocked(level tlsquic.EncryptionLevel, space int, x
 		ecn = &recovery.ECNCounts{ECT0: x.ECN.ECT0, ECT1: x.ECN.ECT1, CE: x.ECN.CE}
 	}
 	now, before := time.Now(), cc.BytesInFlight()
-	acked, lost, recErr := cc.AppendAcknowledged(c.ackScratch, recovery.Space(space), x.Ranges, ackDelay, ecn, now)
+	acked, lost, recErr := cc.TakeAcknowledged(&c.ackScratch, recovery.Space(space), x.Ranges, ackDelay, ecn, now)
 	if recErr != nil {
 		return recErr
 	}
@@ -2834,37 +2834,7 @@ func (c *Connection) handleAckLocked(level tlsquic.EncryptionLevel, space int, x
 	if c.cfg.Role == Client && level == tlsquic.LevelHandshake {
 		c.recovery.SetPeerAddressValidated()
 	}
-	for _, ap := range acked {
-		for _, v := range ap.Frames {
-			c.ackStreamFrameLocked(v)
-			switch sf := v.(type) {
-			case *flightStream:
-				sf.release()
-			case wire.StreamFrame:
-				sf.ReleaseData()
-			}
-			if retire, ok := v.(wire.PathRetireConnectionIDFrame); ok && c.mp != nil {
-				if route := c.mp.routes[retire.PathID]; route != nil {
-					route.ids.ackRetirement(retire.Sequence)
-				}
-			}
-			if retire, ok := v.(wire.RetireConnectionIDFrame); ok {
-				c.cids.ackRetirement(retire.Sequence)
-			}
-			if _, ok := v.(wire.HandshakeDoneFrame); ok {
-				c.handshakeConfirmed = true
-				c.recovery.SetHandshakeConfirmed()
-			}
-		}
-	}
-	if cap(acked) <= recovery.MaxAckScratch {
-		c.ackScratch = acked[:0]
-	} else {
-		// A large ACK may outgrow scratch after writing earlier runs.
-		// Clear both arrays so those runs cannot pin the first frames.
-		clear(c.ackScratch[:cap(c.ackScratch)])
-	}
-	defer clear(acked)
+	c.applyAcknowledgedLocked(acked)
 	if space == 2 && r == nil && c.cfg.DiscoverMTU {
 		for _, p := range acked {
 			c.mtuResult(p, true)
@@ -2874,6 +2844,9 @@ func (c *Connection) handleAckLocked(level tlsquic.EncryptionLevel, space int, x
 		}
 		c.checkBlackHole()
 	}
+	// These packets may alias the retired prefix of the send history.
+	// Finish with it before processing losses or sending anything else.
+	clear(acked)
 	for _, lp := range lost {
 		if lp.MTUProbe {
 			continue

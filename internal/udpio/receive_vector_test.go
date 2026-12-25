@@ -162,3 +162,27 @@ func TestConnectedVectorOwnsOnlyReturnedPackets(t *testing.T) {
 
 // Linux reports a 32-bit mmsghdr length, Darwin uses size_t.
 func setVectorLength[T uint32 | uint64](dst *T, n int) { *dst = T(n) }
+
+func TestConnectedHandoffClearsUnusedTail(t *testing.T) {
+	v := connectedVector()
+	defer releaseVector(v)
+	if v.owned == nil {
+		t.Fatal("missing receive heads")
+	}
+	s := &Socket{remote: &net.UDPAddr{}}
+	h := &v.headers[0]
+	h.Flags = 0
+	h.SetControllen(0)
+	for _, n := range []int{shortDatagramSize + 1, 1200, 1472, pathDatagramSize} {
+		head := v.owned.head[0]
+		for i := range head {
+			head[i] = 0xab
+		}
+		setVectorLength(&h.dataLen, n)
+		packet := s.appendVectorPacket(nil, v, 0)[0].data
+		if !bytes.Equal(packet, bytes.Repeat([]byte{0xab}, n)) || !bytes.Equal(packet[n:cap(packet)], make([]byte, cap(packet)-n)) {
+			t.Fatalf("unexpected data for %d", n)
+		}
+		ReleaseDatagram(packet)
+	}
+}

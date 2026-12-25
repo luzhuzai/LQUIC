@@ -70,9 +70,13 @@ type receiveHeads struct {
 }
 
 func (h *receiveHeads) replace(i int) {
-	h.head[i] = packetbuf.GetPath()
+	h.head[i] = packetbuf.ReceiveTarget()
 	h.iov[i][0].Base = &h.head[i][0]
 }
+
+// A constant source avoids a long unaligned clear on a partially filled
+// head. Normal path packets have only a short tail to clear.
+var emptyReceiveHead [pathDatagramSize]byte
 
 // One process-wide vector. Idle connections retain no private packets,
 // and ordinary receives never touch the backing pages for the suffix.
@@ -266,12 +270,18 @@ func (s *Socket) appendVectorPacket(ready []receivedPacket, v *receiveVector, i 
 			if first < len(data) {
 				split := min(len(data), pathDatagramSize)
 				copy(data[first:split], head[first:split])
-				clear(head[first:])
 			}
 			packet = head[:first]
 			if first <= shortDatagramSize {
 				packet = CopyDatagram(packet)
 			} else {
+				// Only the copied prefix is initialized by this receive.
+				// Once the next GRO segment is safe, erase the unused tail.
+				if first < 1024 {
+					copy(head[first:], emptyReceiveHead[:])
+				} else {
+					clear(head[first:])
+				}
 				heads.replace(i)
 			}
 		}

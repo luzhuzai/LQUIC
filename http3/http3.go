@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	lquic "github.com/luzhuzai/LQUIC"
@@ -306,7 +307,15 @@ func (s *Server) serveIncomingStream(stream *transport.Stream, wt *wtConn, peer 
 		_ = stream.CancelRead(errNoError)
 		return
 	}
-	req.Body = &messageBody{peer: peer, stream: stream, trailers: req.Trailer, expected: req.ContentLength, tunnel: req.Method == http.MethodConnect}
+	// A handler may retain the request after it returns. Attach the read
+	// deadline to the request body, so that keeping it does not pin the
+	// response writer, its headers and the write deadline.
+	body := new(struct {
+		messageBody
+		readDeadline handlerDeadline
+	})
+	body.messageBody = messageBody{peer: peer, stream: stream, trailers: req.Trailer, expected: req.ContentLength, tunnel: req.Method == http.MethodConnect, deadline: &body.readDeadline}
+	req.Body = &body.messageBody
 	s.runHandler(stream, req, peer, false)
 }
 
@@ -415,6 +424,7 @@ func (s *Server) Close() error {
 }
 
 type peerControlState struct {
+	requestPath              atomic.Pointer[requestPath]
 	tlsState                 tls.ConnectionState
 	conn                     *transport.Connection
 	ready                    chan struct{}

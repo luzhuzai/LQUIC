@@ -277,6 +277,9 @@ func (b *messageBody) finish(code uint64) {
 				b.peer.fail(errClosedCriticalStream, err)
 			}
 		}
+		if b.deadline != nil {
+			b.deadline.stop()
+		}
 		// A retained, closed body need not keep the exchange or uploader.
 		if finish := b.onFinish; finish != nil {
 			b.onFinish = nil

@@ -28,3 +28,10 @@ func CopyPath(src []byte) []byte {
 
 // PutPath returns a whole block once no slices reference its contents.
 func PutPath(b *[PathSize]byte) { path.Put(b) }
+
+// ReceiveTarget borrows uninitialized storage exclusively for a receive
+// iovec. The kernel must fill the prefix and the reader must clear the
+// remaining capacity before handing the block to a packet consumer.
+func ReceiveTarget() *[PathSize]byte {
+	return path.Get().(*[PathSize]byte)
+}

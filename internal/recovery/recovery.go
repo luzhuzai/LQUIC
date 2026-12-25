@@ -285,7 +285,9 @@ func (c *Controller) OnPacketSent(space Space, p SentPacket) error {
 			d.makeRoom()
 		}
 		d.sent = append(d.sent, p)
-		if p.AckEliciting && p.SentAt.After(d.latest) {
+		// Prefer the last packet on equal timestamps. ACKs that consume
+		// earlier members of that burst cannot change the PTO anchor.
+		if p.AckEliciting && !p.SentAt.Before(d.latest) {
 			d.latest, d.latestPN = p.SentAt, p.Number
 		}
 	} else {
@@ -314,11 +316,28 @@ func (c *Controller) OnAckReceivedWithECN(space Space, ranges []Range, ackDelay 
 
 // AppendAcknowledged reuses caller-owned scratch for newly acknowledged packets.
 func (c *Controller) AppendAcknowledged(scratch []SentPacket, space Space, ranges []Range, ackDelay time.Duration, ecn *ECNCounts, now time.Time) (acked []SentPacket, lost []SentPacket, err error) {
+	return c.acknowledge(&scratch, false, space, ranges, ackDelay, ecn, now)
+}
+
+// TakeAcknowledged borrows a contiguous prefix of the send history when
+// possible. The caller must clear the returned ACKs before sending again
+// and must not retain the slice. Only discontiguous ACKs need scratch.
+// The loss list is independent and keeps its ordinary ownership rules.
+func (c *Controller) TakeAcknowledged(scratch *[]SentPacket, space Space, ranges []Range, ackDelay time.Duration, ecn *ECNCounts, now time.Time) (acked []SentPacket, lost []SentPacket, err error) {
+	// An oversized result must have grown away from scratch before we
+	// clear temporary references in the original backing array.
+	if cap(*scratch) > MaxAckScratch {
+		*scratch = nil
+	}
+	return c.acknowledge(scratch, true, space, ranges, ackDelay, ecn, now)
+}
+
+func (c *Controller) acknowledge(scratch *[]SentPacket, borrow bool, space Space, ranges []Range, ackDelay time.Duration, ecn *ECNCounts, now time.Time) (acked []SentPacket, lost []SentPacket, err error) {
 	d := c.state(space)
 	if d == nil || len(ranges) == 0 {
 		return nil, nil, ErrInvalidAck
 	}
-	acked = scratch[:0]
+	acked = (*scratch)[:0]
 	valid := ranges
 	ordered := true
 	for i, r := range ranges {
@@ -377,9 +396,22 @@ func (c *Controller) AppendAcknowledged(scratch []SentPacket, space Space, range
 		if p.AckEliciting {
 			hasAckElicitingAck = true
 		}
-		c.noteDelivery(*p)
+		c.noteDelivery(p.historyID)
 	}
-	acked = d.removeAcknowledged(acked, valid)
+	if borrow && (len(d.sent) == 0 || d.sent[0].Number >= valid[0].Smallest) {
+		// All older ACK ranges end before the first outstanding packet.
+		acked = d.takePrefix(largest)
+	} else {
+		acked = d.removeAcknowledged(acked, valid)
+		if borrow {
+			if cap(acked) <= MaxAckScratch {
+				*scratch = acked[:0]
+			} else {
+				// A later run may have outgrown a populated first run.
+				clear((*scratch)[:cap(*scratch)])
+			}
+		}
+	}
 	for i := range acked {
 		c.Congestion.BytesInFlight -= acked[i].Bytes
 		noteAck(&acked[i])
@@ -440,7 +472,8 @@ func (c *Controller) AppendAcknowledged(scratch []SentPacket, space Space, range
 		c.updateRTT(sample, ackDelay, space == Application)
 	}
 	if c.bbr != nil {
-		for i, p := range acked {
+		for i := range acked {
+			p := &acked[i]
 			var rtt time.Duration
 			if i == len(acked)-1 {
 				rtt = sample
@@ -471,6 +504,22 @@ func (c *Controller) AppendAcknowledged(scratch []SentPacket, space Space, range
 // MaxAckScratch is the number of acknowledged packets that the transport
 // can retain as empty scratch between calls.
 const MaxAckScratch = 128
+
+// The eligible packets are already in return order. Cap the view at the
+// new head so even append on the borrowed prefix cannot touch a live packet.
+func (d *detector) takePrefix(largest uint64) []SentPacket {
+	if len(d.sent) == 0 || d.sent[0].Number > largest {
+		return nil
+	}
+	// Numbers increase strictly. A contiguous run needs just one check.
+	n := int(min(uint64(len(d.sent)), largest-d.sent[0].Number+1))
+	if d.sent[n-1].Number > largest {
+		n = sort.Search(n, func(i int) bool { return d.sent[i].Number > largest })
+	}
+	prefix := d.sent[:n:n]
+	d.advance(n, prefix[n-1].Number)
+	return prefix
+}
 
 // removeAcknowledged walks validated ACK ranges from oldest to newest.
 // Copy whole runs of newly acknowledged packets into the caller's scratch.
@@ -725,7 +774,7 @@ func (c *Controller) LossTime(space Space) time.Time {
 }
 
 // Keep a contiguous ACK prefix without retaining a second flight of
-// headroom. Reclaim a consumed quarter before growing by half. A prefix
+// headroom. Reclaim a consumed quarter before growing. A prefix
 // slide copies at most three live entries per newly available slot.
 func (d *detector) makeRoom() {
 	n, capacity := len(d.sent), cap(d.storage)
@@ -735,7 +784,16 @@ func (d *detector) makeRoom() {
 		// records at the old tail can still pin retransmission data.
 		clear(d.storage[max(n, capacity-n):capacity])
 	} else {
-		d.storage = make([]SentPacket, n, max(16, n+n/2))
+		// Start with a few packets for handshake and sparse application
+		// flights. Reach a full turn quickly once a burst outgrows it.
+		size := n + n/2
+		switch {
+		case n == 0:
+			size = 4
+		case capacity < 256:
+			size = max(16, 2*n)
+		}
+		d.storage = make([]SentPacket, n, size)
 		copy(d.storage, d.sent)
 	}
 	d.sent = d.storage[:n]
@@ -750,11 +808,20 @@ func (d *detector) consume(n int, kept []SentPacket) {
 	// kept can share the consumed prefix. Slide before clearing it.
 	copy(d.sent[skip:n], kept)
 	clear(d.sent[:skip])
+	d.advance(skip, last)
+}
+
+func (d *detector) advance(skip int, last uint64) {
 	d.sent = d.sent[skip:]
+	if len(d.sent) == 0 {
+		d.sent = d.storage[:0]
+		d.latest = time.Time{}
+		return
+	}
 	if d.latestPN <= last && !d.latest.IsZero() {
 		d.latest = time.Time{}
 		for _, p := range d.sent {
-			if p.AckEliciting && p.SentAt.After(d.latest) {
+			if p.AckEliciting && !p.SentAt.Before(d.latest) {
 				d.latest, d.latestPN = p.SentAt, p.Number
 			}
 		}

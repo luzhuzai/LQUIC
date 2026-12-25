@@ -151,12 +151,12 @@ func (c *Controller) tracked(id uint64) bool {
 	return id != 0 && id <= c.historySeq && c.historySeq-id < historyLimit
 }
 
-func (c *Controller) noteDelivery(p SentPacket) {
-	if c.tracked(p.historyID) {
-		if c.history.get(p.historyID) == historyLost {
-			delete(c.lossTimes, p.historyID)
+func (c *Controller) noteDelivery(id uint64) {
+	if c.tracked(id) {
+		if c.history.get(id) == historyLost {
+			delete(c.lossTimes, id)
 		}
-		c.history.set(p.historyID, historyDelivered)
+		c.history.set(id, historyDelivered)
 	}
 }
 

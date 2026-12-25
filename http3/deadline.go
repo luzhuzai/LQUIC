@@ -12,10 +12,15 @@ import (
 // restore it. This matches http.ResponseController's sticky deadlines.
 type handlerDeadline struct {
 	mu      sync.Mutex
-	at      time.Time
-	timer   *time.Timer
+	alarm   *handlerAlarm
 	closed  bool
 	expired atomic.Bool
+}
+
+// Only handlers that install a nonzero timeout need timer state.
+type handlerAlarm struct {
+	at    time.Time
+	timer *time.Timer
 }
 
 func (d *handlerDeadline) set(at time.Time, abort func(uint64) error) {
@@ -24,17 +29,16 @@ func (d *handlerDeadline) set(at time.Time, abort func(uint64) error) {
 	if d.closed || d.expired.Load() {
 		return
 	}
-	if d.timer != nil {
-		d.timer.Stop()
-		d.timer = nil
+	if d.alarm != nil {
+		d.alarm.timer.Stop()
 	}
 	// A timer might not have run yet at the instant of a refresh.
-	if !d.at.IsZero() && !time.Now().Before(d.at) {
+	if d.alarm != nil && !time.Now().Before(d.alarm.at) {
 		d.expire(abort)
 		return
 	}
-	d.at = at
 	if at.IsZero() {
+		d.alarm = nil
 		return
 	}
 	wait := time.Until(at)
@@ -42,11 +46,15 @@ func (d *handlerDeadline) set(at time.Time, abort func(uint64) error) {
 		d.expire(abort)
 		return
 	}
-	d.timer = time.AfterFunc(wait, func() {
+	if d.alarm == nil {
+		d.alarm = &handlerAlarm{}
+	}
+	d.alarm.at = at
+	d.alarm.timer = time.AfterFunc(wait, func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		// Stop cannot retract a callback already waiting for the lock.
-		if !d.closed && !d.at.IsZero() && !time.Now().Before(d.at) {
+		if !d.closed && d.alarm != nil && !time.Now().Before(d.alarm.at) {
 			d.expire(abort)
 		}
 	})
@@ -62,9 +70,9 @@ func (d *handlerDeadline) stop() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.closed = true
-	if d.timer != nil {
-		d.timer.Stop()
-		d.timer = nil
+	if d.alarm != nil {
+		d.alarm.timer.Stop()
+		d.alarm = nil
 	}
 }
 

@@ -174,6 +174,43 @@ confirms, with a small initial allowance. Run
 `go test -run Acknowledged -bench AcknowledgeFlight -benchmem ./internal/recovery`
 to compare sparse and cumulative acknowledgements.
 
+## Return credit without copying an ACK batch
+
+The [quic-go sent packet history](https://github.com/quic-go/quic-go/blob/v0.66.0/internal/ackhandler/sent_packet_history.go)
+tracks outstanding packets in order. LQUIC exploits two separate kinds of
+contiguity. When an ACK retires the front of the history, the connection
+borrows those slots until it finishes processing the ACK. It clears all
+references before another send can reuse the slots. Sparse ACKs use
+separate storage with a bounded cache.
+
+After per-packet congestion and loss accounting, consecutive single-frame
+packets covering adjacent bytes of one stream can report delivery under
+one stream lock. Each payload returns to its own pool as soon as its
+offset, length and FIN have been read. A gap, stream change, FIN or
+control frame ends the run. Acknowledging two packet numbers together
+alone says nothing about the bytes between their stream offsets.
+
+Receive credit has a different lifetime. Each stream keeps its highest
+received offset, consumed offset and explicit limit together. Repeated
+access to a single stream promotes that state out of the map. Connected
+UDP receives allow the kernel to overwrite a recycled buffer before
+clearing its unused tail. Any following GRO segment must first be saved.
+HTTP/3 handlers share the connection's immutable address snapshot and get
+their own address object on first access.
+
+Run the following commands to check the boundaries and measure local costs.
+
+```sh
+go test -race ./internal/recovery ./internal/transport ./internal/flowcontrol ./internal/udpio ./http3
+go test -run '^$' -bench 'ColdFlight|AckDelivery|ConnectedHandoff' -benchmem ./internal/recovery ./internal/transport ./internal/udpio
+```
+
+The [Go GC guide](https://go.dev/doc/gc-guide) explains how the live heap
+and allocation rate affect collection frequency. Record cumulative allocations,
+retained capacity and process RSS separately. For application comparisons,
+use the same fixtures, latency recorder, warm-up and observation window on
+both sides. Keep startup effects in the reported peak.
+
 ## Checking the trade-off
 
 Run `go test -run '^$' -bench 'BenchmarkStreamReadShape|BenchmarkServerHeaders' -benchmem ./internal/transport ./http3`

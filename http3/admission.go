@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/luzhuzai/LQUIC/internal/qpack"
@@ -123,16 +124,58 @@ func (p *peerControlState) setRequestMetadata(r *http.Request, st *transport.Str
 	state := p.tlsState
 	r.TLS = &state
 	path := p.conn.ActivePath()
-	if path.Remote.IsValid() {
-		r.RemoteAddr = path.Remote.String()
-	}
 	ctx := r.Context()
 	if st.WasEarlyData() {
 		ctx = context.WithValue(ctx, earlyDataContextKey{}, true)
 	}
-	if path.Local.IsValid() {
-		ctx = context.WithValue(ctx, http.LocalAddrContextKey, net.UDPAddrFromAddrPort(path.Local))
-	}
+	ctx = p.pathContext(ctx, r, path)
 	// The newly decoded request has not been published to a handler.
 	*r = *r.WithContext(ctx)
+}
+
+// The peer caches one immutable path, never the mutable UDP address
+// returned by a handler's context. A migration replaces the snapshot
+// without changing the metadata of already admitted requests.
+type requestPath struct {
+	path   transport.Path
+	remote string
+}
+
+func (p *peerControlState) pathContext(ctx context.Context, r *http.Request, path transport.Path) context.Context {
+	snap := p.requestPath.Load()
+	if snap == nil || snap.path != path {
+		snap = &requestPath{path: path}
+		if path.Remote.IsValid() {
+			snap.remote = path.Remote.String()
+		}
+		p.requestPath.Store(snap)
+	}
+	if snap.remote != "" {
+		r.RemoteAddr = snap.remote
+	}
+	if !path.Local.IsValid() {
+		return ctx
+	}
+	return &localAddrContext{Context: ctx, snapshot: snap}
+}
+
+type localAddrContext struct {
+	context.Context
+	snapshot *requestPath
+	local    atomic.Pointer[net.UDPAddr]
+}
+
+func (c *localAddrContext) Value(key any) any {
+	if key != http.LocalAddrContextKey {
+		return c.Context.Value(key)
+	}
+	if addr := c.local.Load(); addr != nil {
+		return addr
+	}
+	// Materialize a private address only for handlers that ask for it.
+	addr := net.UDPAddrFromAddrPort(c.snapshot.path.Local)
+	if c.local.CompareAndSwap(nil, addr) {
+		return addr
+	}
+	return c.local.Load()
 }

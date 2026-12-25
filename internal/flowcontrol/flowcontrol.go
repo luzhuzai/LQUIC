@@ -25,17 +25,20 @@ type Receiver struct {
 	used          uint64
 	consumed      uint64
 	streams       map[uint64]receiveState
-	streamLimits  map[uint64]uint64
+	inlineID      uint64
+	previousID    uint64
+	inline        receiveState
 }
 
 type receiveState struct {
 	highest  uint64
 	consumed uint64
+	limit    uint64 // Zero inherits the current default. An override can only increase from it.
 	final    bool
 }
 
 func NewReceiver(maxData, maxStreamData uint64) *Receiver {
-	return &Receiver{maxData: maxData, maxStreamData: maxStreamData, streams: make(map[uint64]receiveState), streamLimits: make(map[uint64]uint64)}
+	return &Receiver{maxData: maxData, maxStreamData: maxStreamData}
 }
 
 // OnData records a received half-open byte range [offset, offset+length).
@@ -71,11 +74,11 @@ func (r *Receiver) AdmitData(streamID, end uint64, final bool, reserve func() er
 func (r *Receiver) update(streamID, end uint64, final, commit bool, reserve func() error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	state := r.streams[streamID]
+	state := r.stateLocked(streamID)
 	if state.final && (end > state.highest || final && end != state.highest) || final && end < state.highest {
 		return ErrFinalSize
 	}
-	if end > r.streamLimitLocked(streamID) {
+	if end > state.maximum(r.maxStreamData) {
 		return ErrFlowControl
 	}
 	newHighest := max(end, state.highest)
@@ -96,7 +99,7 @@ func (r *Receiver) update(streamID, end uint64, final, commit bool, reserve func
 	if final {
 		state.final = true
 	}
-	r.streams[streamID] = state
+	r.storeLocked(streamID, state, true)
 	return nil
 }
 
@@ -118,17 +121,50 @@ func (r *Receiver) Extend(maxData, maxStreamData uint64) {
 func (r *Receiver) ExtendStream(streamID, limit uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	current := r.streamLimitLocked(streamID)
-	if limit > current {
-		r.streamLimits[streamID] = limit
+	state := r.stateLocked(streamID)
+	if limit > state.maximum(r.maxStreamData) {
+		state.limit = limit
+		r.storeLocked(streamID, state, false)
 	}
 }
 
-func (r *Receiver) streamLimitLocked(streamID uint64) uint64 {
-	if limit, ok := r.streamLimits[streamID]; ok {
-		return limit
+func (s receiveState) maximum(initial uint64) uint64 {
+	if s.limit > 0 {
+		return s.limit
 	}
-	return r.maxStreamData
+	return initial
+}
+
+// An active stream can be served entirely from the receiver. Its map
+// entry, if any, only catches up when the inline slot changes owners.
+// All access, including forgetting a stream, holds the receiver lock.
+func (r *Receiver) stateLocked(id uint64) receiveState {
+	if id == r.inlineID {
+		return r.inline
+	}
+	return r.streams[id]
+}
+
+// On interleaved traffic, switching owners for every frame would just
+// replace one map write with another. Require two successive admissions
+// on the same stream before evicting a populated slot. Reads and credit
+// updates can use the slot but do not influence that decision.
+func (r *Receiver) storeLocked(id uint64, state receiveState, admitted bool) {
+	promote := admitted && id == r.previousID
+	if admitted {
+		r.previousID = id
+	}
+	if id != r.inlineID && r.inline != (receiveState{}) {
+		if r.streams == nil {
+			r.streams = make(map[uint64]receiveState)
+		}
+		if !promote {
+			r.streams[id] = state
+			return
+		}
+		r.streams[r.inlineID] = r.inline
+	}
+	r.inlineID, r.inline = id, state
 }
 
 func (r *Receiver) Limits() (maxData, maxStreamData, used uint64) {
@@ -141,14 +177,14 @@ func (r *Receiver) Limits() (maxData, maxStreamData, used uint64) {
 func (r *Receiver) StreamLimit(streamID uint64) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.streamLimitLocked(streamID)
+	return r.stateLocked(streamID).maximum(r.maxStreamData)
 }
 
 // StreamUsed returns the highest accounted receive offset for streamID.
 func (r *Receiver) StreamUsed(streamID uint64) uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.streams[streamID].highest
+	return r.stateLocked(streamID).highest
 }
 
 // Consume advances delivered or explicitly discarded credit. Unlike the
@@ -156,14 +192,14 @@ func (r *Receiver) StreamUsed(streamID uint64) uint64 {
 func (r *Receiver) Consume(id, count uint64) (connectionRemaining, streamRemaining uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	st, ok := r.streams[id]
-	if !ok || count <= st.consumed || count > st.highest {
-		return r.maxData - r.consumed, r.streamLimitLocked(id) - st.consumed
+	st := r.stateLocked(id)
+	if count <= st.consumed || count > st.highest {
+		return r.maxData - r.consumed, st.maximum(r.maxStreamData) - st.consumed
 	}
 	r.consumed += count - st.consumed
 	st.consumed = count
-	r.streams[id] = st
-	return r.maxData - r.consumed, r.streamLimitLocked(id) - count
+	r.storeLocked(id, st, false)
+	return r.maxData - r.consumed, st.maximum(r.maxStreamData) - count
 }
 
 func (r *Receiver) Consumed() uint64 {
@@ -178,7 +214,12 @@ func (r *Receiver) ForgetStream(id uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.streams, id)
-	delete(r.streamLimits, id)
+	if id == r.inlineID {
+		r.inline = receiveState{}
+	}
+	if id == r.previousID {
+		r.previousID = r.inlineID
+	}
 }
 
 // Sender accounts monotonically increasing stream offsets against peer
