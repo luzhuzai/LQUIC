@@ -299,9 +299,9 @@ or keep using `Write`.
 [TCMalloc](https://github.com/google/tcmalloc/blob/master/docs/design.md)
 transfers objects between caches in batches.
 [jemalloc](https://jemalloc.net/jemalloc.3.html) ages unused pages.
-Here the unit of reuse is a packet block. Each class keeps local batches
+Here the unit of reuse is a packet block. The 1,536-byte class keeps local batches
 of up to 32 blocks in a Go pool. Batches of 16 can move to a shared cache
-with a 2 MiB limit per class. That limit excludes active buffers and
+with a 2 MiB limit. That limit excludes active buffers and
 local batches. It does not bound total process memory.
 
 While a shared cache holds spare blocks, it tracks the lowest free count
@@ -311,6 +311,13 @@ during an entire interval and no new blocks arrived, the cache drops
 all references and stops the timer. There is no periodic per-connection
 work. Returning storage to the Go heap makes it eligible for reclamation.
 The runtime and operating system determine when RSS falls.
+
+A batch of sixteen 4 KiB blocks costs 64 KiB. On a high-throughput
+path hundreds of collections can occur within one sampling interval.
+The 4 KiB class uses a Go pool directly, so spare blocks age with GC.
+A confirmed jumbo route with a full vector of bulk data can use up to
+sixteen validated packet sizes in one turn, still subject to the
+150 microsecond fairness deadline, pacing and congestion credit.
 
 When a connection permanently stops sending application data, outstanding
 STREAM records no longer serve recovery. The connection drops those

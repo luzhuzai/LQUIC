@@ -2,6 +2,7 @@ package streams
 
 import (
 	"errors"
+	"math/bits"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -213,7 +214,13 @@ func (s *Stream) Buffer(q *SendQueue, p []byte, opts WriteOptions, waited time.D
 		data = data[k:]
 	}
 	if cap(s.sending) < queued+needed {
-		next := acquireFrames(max(queued+needed, 2*queued))
+		// The pool already rounds up to the next bucket. Doubling the
+		// occupancy of a full 18-slot array would skip the 32-slot bucket.
+		n := queued + needed
+		if n > 128 {
+			n = max(n, 2*queued)
+		}
+		next := acquireFrames(n)
 		copy(next[:queued], s.sending)
 		releaseFrames(s.sending)
 		s.sending = next[:queued]
@@ -307,7 +314,13 @@ func (q *SendQueue) Drain(emit func(wire.StreamFrame)) (depth int, since time.Ti
 // owned by recovery. Multiple 16-frame admissions before one drain grow
 // geometrically. Bound pooled arrays to 128 frames, even on very long paths.
 var singleFrames = sync.Pool{New: func() any { return new([1]wire.StreamFrame) }}
-var bulkFrames = sync.Pool{New: func() any { return new([16]wire.StreamFrame) }}
+
+// With 64-bit pointers, 16 through 18 descriptors share the same
+// 896-byte Go heap class. Fit the final fragment of a 64 KiB write on
+// 4096-byte paths without growing the array or changing admission.
+const firstBatchSlots = 16 + 2*(bits.UintSize/64)
+
+var bulkFrames = sync.Pool{New: func() any { return new([firstBatchSlots]wire.StreamFrame) }}
 
 var frames32 = sync.Pool{New: func() any { return new([32]wire.StreamFrame) }}
 var frames64 = sync.Pool{New: func() any { return new([64]wire.StreamFrame) }}
@@ -317,8 +330,8 @@ func acquireFrames(n int) []wire.StreamFrame {
 	switch {
 	case n == 1:
 		return singleFrames.Get().(*[1]wire.StreamFrame)[:]
-	case n <= 16:
-		return bulkFrames.Get().(*[16]wire.StreamFrame)[:]
+	case n <= firstBatchSlots:
+		return bulkFrames.Get().(*[firstBatchSlots]wire.StreamFrame)[:]
 	case n <= 32:
 		return frames32.Get().(*[32]wire.StreamFrame)[:]
 	case n <= 64:
@@ -335,9 +348,9 @@ func releaseFrames(frames []wire.StreamFrame) {
 	case 1:
 		clear(frames)
 		singleFrames.Put((*[1]wire.StreamFrame)(frames[:1]))
-	case 16:
+	case firstBatchSlots:
 		clear(frames)
-		bulkFrames.Put((*[16]wire.StreamFrame)(frames[:16]))
+		bulkFrames.Put((*[firstBatchSlots]wire.StreamFrame)(frames[:firstBatchSlots]))
 	case 32:
 		clear(frames)
 		frames32.Put((*[32]wire.StreamFrame)(frames[:32]))

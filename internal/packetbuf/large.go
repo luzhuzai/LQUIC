@@ -2,13 +2,18 @@
 // and UDP queues. No live buffer may be shared by two owners.
 package packetbuf
 
+import "sync"
+
 const Size = 4096
 
-var large = newBlockCache[[Size]byte]((2 << 20) / Size / transfer * transfer)
+// A full batch of jumbo payloads costs 64 KiB. Holding the peak
+// burst through a wall-clock sampling interval can retain hundreds
+// of collections worth of idle capacity. Age these blocks with the heap.
+var large = sync.Pool{New: func() any { return new([Size]byte) }}
 
 // Get transfers exclusive ownership of a zeroed large block to the caller.
 func Get() *[Size]byte {
-	b := large.get()
+	b := large.Get().(*[Size]byte)
 	clear(b[:])
 	return b
 }
@@ -17,7 +22,7 @@ func Get() *[Size]byte {
 // bytes in the spare capacity, even after a previous owner truncated a
 // STREAM for reset. Overwrite the payload once, then clear only the tail.
 func Copy(src []byte) []byte {
-	b := large.get()
+	b := large.Get().(*[Size]byte)
 	n := len(src)
 	copy(b[:n], src)
 	clear(b[n:])
@@ -27,7 +32,7 @@ func Copy(src []byte) []byte {
 // CopyParts joins two adjacent receive fragments. Only the tail past the
 // complete datagram needs clearing, even when the first fragment is short.
 func CopyParts(head, tail []byte) []byte {
-	b := large.get()
+	b := large.Get().(*[Size]byte)
 	n := len(head) + len(tail)
 	copy(b[:len(head)], head)
 	copy(b[len(head):n], tail)
@@ -37,7 +42,7 @@ func CopyParts(head, tail []byte) []byte {
 
 // Put relinquishes the entire block after all readers have finished.
 // All acquisition paths initialize every byte.
-func Put(b *[Size]byte) { large.put(b) }
+func Put(b *[Size]byte) { large.Put(b) }
 
 // OutputTarget returns a recycled buffer for a packet of exactly size
 // bytes. The builder must overwrite the complete prefix before publication.
@@ -52,7 +57,7 @@ func OutputTarget(size int) []byte {
 	if size <= PathSize {
 		dst = path.get()[:]
 	} else {
-		dst = large.get()[:]
+		dst = large.Get().(*[Size]byte)[:]
 	}
 	clear(dst[size:])
 	return dst[:0]

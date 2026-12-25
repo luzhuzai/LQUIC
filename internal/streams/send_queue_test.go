@@ -265,3 +265,70 @@ func TestSendQueueFixedPayloadCompatibility(t *testing.T) {
 		}
 	}
 }
+
+func TestFrameBatchStorageDoesNotChangeAdmission(t *testing.T) {
+	// A conservative 4096-byte path with a one-byte stream ID.
+	const framePayload = 4041
+	var q SendQueue
+	q.Start(128, framePayload+1, false, func() {}, nil)
+	m := NewManager(Config{SendMaxData: 1 << 20, SendMaxStreamData: 1 << 20})
+	s, err := m.Open(0, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := bytes.Repeat([]byte{0x79}, 64<<10)
+	first, err := s.BufferWrite(&q, payload, true, 0)
+	if err != nil || first != 16*framePayload || s.SendClosed() {
+		t.Fatal("admission", first, err)
+	}
+	n, err := s.BufferWrite(&q, payload[first:], true, 0)
+	if err != nil || first+n != len(payload) || !s.SendClosed() {
+		t.Fatal("tail", n, err)
+	}
+	wantCap := firstBatchSlots
+	if wantCap < 17 {
+		wantCap = 32
+	}
+	if len(s.sending) != 17 || cap(s.sending) != wantCap {
+		t.Fatal("descriptor slots", len(s.sending), cap(s.sending))
+	}
+	seen := 0
+	q.Drain(func(f wire.StreamFrame) {
+		defer f.ReleaseData()
+		end := seen + len(f.Data)
+		if int(f.Offset) != seen || f.Fin != (end == len(payload)) || !bytes.Equal(f.Data, payload[seen:end]) {
+			t.Fatal("frame boundary", seen, end)
+		}
+		seen = end
+	})
+	q.SetPending(0)
+	if seen != len(payload) || s.sending != nil || q.occupied.Load() != 0 {
+		t.Fatal("incomplete drain", seen)
+	}
+}
+
+func TestFrameBatchGrowth(t *testing.T) {
+	var q SendQueue
+	q.Start(128, 1201, false, func() {}, nil)
+	m := NewManager(Config{SendMaxData: 1 << 20, SendMaxStreamData: 1 << 20})
+	s, err := m.Open(0, true, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := make([]byte, 1200)
+	for i := 0; i <= firstBatchSlots; i++ {
+		if n, err := s.BufferWrite(&q, data, false, 0); err != nil || n != len(data) {
+			t.Fatal(i, n, err)
+		}
+	}
+	if cap(s.sending) != 32 {
+		t.Fatal("skipped descriptor bucket", cap(s.sending))
+	}
+	q.Drain(func(f wire.StreamFrame) { f.ReleaseData() })
+	q.SetPending(0)
+	for _, f := range s.sending[:cap(s.sending)] {
+		if f.Data != nil {
+			t.Fatal("idle descriptors retained a payload")
+		}
+	}
+}
