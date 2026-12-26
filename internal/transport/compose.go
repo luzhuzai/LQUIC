@@ -209,6 +209,9 @@ func (c *Connection) flushPendingLocked() error {
 			for _, item := range c.pending[index : index+count] {
 				c.noteScheduledFrame(item)
 			}
+		} else if f, ok := outgoingStream(q.frame); ok {
+			// Only this removal consumes the obsolete queue entry.
+			f.ReleaseData()
 		}
 		ordered -= count
 		if index == 0 {

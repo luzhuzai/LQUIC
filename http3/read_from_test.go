@@ -87,3 +87,66 @@ func TestResponseReadFromStalled(t *testing.T) {
 		t.Fatalf("stalled read = %d, %v", n, err)
 	}
 }
+
+// Alternate a tiny read and a long one. An implementation that reuses a
+// published buffer on the next read will overwrite an earlier DATA frame.
+type mixedBodyReader struct {
+	body  []byte
+	calls int
+	last  error
+}
+
+func (r *mixedBodyReader) Read(dst []byte) (int, error) {
+	r.calls++
+	if r.calls%2 == 0 {
+		dst = dst[:min(17, len(dst))]
+	}
+	n := copy(dst, r.body)
+	r.body = r.body[n:]
+	if len(r.body) == 0 {
+		return n, r.last
+	}
+	return n, nil
+}
+
+func TestReadFromMixedChunks(t *testing.T) {
+	data := make([]byte, 128<<10)
+	for i := range data {
+		data[i] = byte(i*23 + i/4096)
+	}
+	stop := errors.New("end of source")
+	tr, base := testHTTP3(t, func(w http.ResponseWriter, req *http.Request) {
+		var source io.Reader = &mixedBodyReader{body: data, last: stop}
+		want := stop
+		switch req.URL.Path {
+		case "/fixed":
+			w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+			w.WriteHeader(http.StatusOK)
+			source = io.LimitReader(bytes.NewReader(data), int64(len(data)))
+			want = nil
+		case "/partial":
+			source = io.LimitReader(source, int64(len(data)+32))
+		}
+		n, err := w.(io.ReaderFrom).ReadFrom(source)
+		if err != want || n != int64(len(data)) {
+			t.Errorf("read %d bytes, err %v, want %v", n, err, want)
+		}
+	})
+	for _, path := range []string{"fixed", "partial", "unbounded"} {
+		t.Run(path, func(t *testing.T) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/"+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := tr.RoundTrip(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			got, err := io.ReadAll(res.Body)
+			if err != nil || !bytes.Equal(got, data) {
+				t.Fatalf("body corrupted, n=%d err=%v", len(got), err)
+			}
+		})
+	}
+}

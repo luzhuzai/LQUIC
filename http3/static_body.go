@@ -86,7 +86,7 @@ type ImmutableWriter interface {
 var _ ImmutableWriter = (*responseWriter)(nil)
 
 func (w *responseWriter) WriteImmutable(p []byte) (int, error) {
-	return w.write(p[:len(p):len(p)], nil, len(p) > maxInlineBody)
+	return w.write(p[:len(p):len(p)], nil, nil, len(p) > maxInlineBody)
 }
 
 type staticSink struct{ w *responseWriter }

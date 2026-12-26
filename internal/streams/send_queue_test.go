@@ -265,3 +265,83 @@ func TestSendQueueFixedPayloadCompatibility(t *testing.T) {
 		}
 	}
 }
+
+func TestSendQueueSharesChunkAndJoinsFollowingWrite(t *testing.T) {
+	var q SendQueue
+	q.Start(16, 1025, false, func() {}, nil)
+	m := NewManager(Config{SendMaxData: 1 << 20, SendMaxStreamData: 1 << 20})
+	s, _ := m.Open(0, true, true)
+	c := wire.AcquireChunk()
+	defer c.Release()
+	p := c.Bytes()[5:1505]
+	for i := range p {
+		p[i] = byte(i)
+	}
+	if n, err := s.Buffer(&q, p, WriteOptions{Chunk: c}, 0); n != len(p) || err != nil {
+		t.Fatal(n, err)
+	}
+	if n, err := s.BufferWrite(&q, []byte{71}, true, 0); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	frames := 0
+	q.Drain(func(f wire.StreamFrame) {
+		defer f.ReleaseData()
+		switch frames {
+		case 0:
+			if len(f.Data) != 1024 || &f.Data[0] != &p[0] || f.Fin || f.Offset != 0 {
+				t.Fatal("first view copied or out of order")
+			}
+		case 1:
+			if !f.Fin || f.Offset != 1024 || len(f.Data) != 477 || !bytes.Equal(f.Data[:476], p[1024:]) || f.Data[476] != 71 || &f.Data[0] == &p[1024] {
+				t.Fatal("expected independent joined tail")
+			}
+		}
+		frames++
+	})
+	if frames != 2 {
+		t.Fatal(frames)
+	}
+}
+
+// BenchmarkBodyQueue isolates a synchronous body read, STREAM admission and
+// ownership release. There is no socket, packet protection or ACK processing.
+func BenchmarkBodyQueue(b *testing.B) {
+	for _, path := range []string{"copy", "shared"} {
+		b.Run(path, func(b *testing.B) {
+			var q SendQueue
+			q.Start(128, 1409, false, func() {}, nil)
+			m := NewManager(Config{SendMaxData: wire.MaxVarInt, SendMaxStreamData: wire.MaxVarInt})
+			s, err := m.Open(0, true, true)
+			if err != nil {
+				b.Fatal(err)
+			}
+			storage := make([]byte, 32<<10)
+			src := bytes.Repeat([]byte{71}, len(storage))
+			b.SetBytes(int64(len(src)))
+			b.ReportAllocs()
+			for b.Loop() {
+				var opts WriteOptions
+				if path == "shared" {
+					opts.Chunk = wire.AcquireChunk()
+					storage = opts.Chunk.Bytes()
+					if len(storage) != len(src) {
+						b.Fatal("read size changed")
+					}
+				}
+				copy(storage, src)
+				for data := storage; len(data) > 0; {
+					n, err := s.Buffer(&q, data, opts, 0)
+					if err != nil || n <= 0 {
+						b.Fatal(n, err)
+					}
+					data = data[n:]
+				}
+				if opts.Chunk != nil {
+					opts.Chunk.Release()
+				}
+				q.Drain(func(f wire.StreamFrame) { f.ReleaseData() })
+				q.SetPending(0)
+			}
+		})
+	}
+}

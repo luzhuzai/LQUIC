@@ -15,6 +15,7 @@ import (
 
 	"github.com/luzhuzai/LQUIC/internal/qpack"
 	"github.com/luzhuzai/LQUIC/internal/transport"
+	"github.com/luzhuzai/LQUIC/internal/wire"
 	"golang.org/x/net/http/httpguts"
 )
 
@@ -249,7 +250,7 @@ func (w *responseWriter) FlushError() error {
 func (w *responseWriter) Flush() { _ = w.FlushError() }
 
 func (w *responseWriter) Write(data []byte) (int, error) {
-	return w.write(data, nil, false)
+	return w.write(data, nil, nil, false)
 }
 
 var responseBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
@@ -258,27 +259,46 @@ var responseBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
 // a DATA header. Each successful read is submitted immediately as one stream
 // write, even if the source pauses or fails before supplying another chunk.
 func (w *responseWriter) ReadFrom(r io.Reader) (int64, error) {
-	var storage []byte
 	lr, _ := r.(*io.LimitedReader)
-	if lr != nil && lr.N <= maxInlineBody {
-		b := smallBodyBuffers.Get().(*[dataFramePrefix + maxInlineBody]byte)
-		defer smallBodyBuffers.Put(b)
-		storage = b[:]
-	} else {
-		b := responseBuffers.Get().(*[32 << 10]byte)
-		defer responseBuffers.Put(b)
-		storage = b[:]
-	}
-	buf := storage[dataFramePrefix:]
+	var small *[dataFramePrefix + maxInlineBody]byte
+	var chunk *wire.SendChunk
+	defer func() {
+		if chunk != nil {
+			chunk.Release()
+		}
+		if small != nil {
+			smallBodyBuffers.Put(small)
+		}
+	}()
+	var storage []byte
 	var total int64
 	for empty := 0; ; {
+		if storage == nil {
+			if lr != nil && lr.N <= 0 {
+				return total, nil
+			}
+			if lr != nil && lr.N <= maxInlineBody {
+				small = smallBodyBuffers.Get().(*[dataFramePrefix + maxInlineBody]byte)
+				clear(small[:])
+				storage = small[:]
+			} else {
+				chunk = wire.AcquireChunk()
+				storage = chunk.Bytes()
+			}
+		}
+		buf := storage[dataFramePrefix:]
 		n, err := r.Read(buf)
 		if n < 0 || n > len(buf) {
 			return total, errors.New("http3: invalid response body read count")
 		}
 		if n > 0 {
 			empty = 0
-			written, e := w.write(buf[:n], storage, false)
+			// Short reads do not pin an entire chunk through recovery.
+			var publish *wire.SendChunk
+			if chunk != nil && n >= len(buf)/2 {
+				publish = chunk
+			}
+			written, e := w.write(buf[:n], storage, publish, false)
 			total += int64(written)
 			if e != nil {
 				return total, e
@@ -289,6 +309,17 @@ func (w *responseWriter) ReadFrom(r io.Reader) (int64, error) {
 			if w.pending != nil && err == nil && (lr == nil || lr.N > 0) {
 				if e := w.flushPending(false); e != nil {
 					return total, e
+				}
+			}
+			if publish != nil {
+				// No reads into this storage after publication, even if
+				// the stream was only partially admitted before returning.
+				chunk, storage = nil, nil
+				publish.Release()
+				if err == nil && lr != nil && lr.N > maxInlineBody && w.req.Method != http.MethodHead {
+					if w.err = transport.WaitReadAhead(w.stream); w.err != nil {
+						return total, w.writeDeadline.err(w.err)
+					}
 				}
 			}
 		} else if err == nil {
@@ -306,7 +337,7 @@ func (w *responseWriter) ReadFrom(r io.Reader) (int64, error) {
 	}
 }
 
-func (w *responseWriter) write(data, storage []byte, static bool) (int, error) {
+func (w *responseWriter) write(data, storage []byte, chunk *wire.SendChunk, static bool) (int, error) {
 	if err := w.writeDeadline.err(w.err); err != nil {
 		return 0, err
 	}
@@ -342,6 +373,14 @@ func (w *responseWriter) write(data, storage []byte, static bool) (int, error) {
 		if int64(len(data)) < w.expected {
 			w.err = w.flushPending(false)
 		}
+	} else if chunk != nil {
+		frame := prependDataFrame(storage, len(data))
+		end := dataFramePrefix + len(data)
+		n, err := transport.WriteChunk(w.stream, chunk, end-len(frame), end)
+		w.err = err
+		n = max(0, n-(len(frame)-len(data)))
+		w.written += int64(n)
+		return n, w.writeDeadline.err(w.err)
 	} else if static {
 		var n int
 		n, w.err = writeStaticData(w.stream, data)

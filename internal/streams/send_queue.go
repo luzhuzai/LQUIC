@@ -149,6 +149,7 @@ var ErrSendQueueFull = errors.New("QUIC stream send queue is full")
 type WriteOptions struct {
 	Final     bool
 	Immutable bool
+	Chunk     *wire.SendChunk
 }
 
 // BufferWrite copies caller-owned data before returning.
@@ -221,9 +222,9 @@ func (s *Stream) Buffer(q *SendQueue, p []byte, opts WriteOptions, waited time.D
 	for range needed {
 		k := min(size, len(data))
 		frame := wire.StreamFrame{StreamID: s.id, Offset: off, Length: true}
-		if opts.Immutable {
-			// Never pool a view of a snapshot. ExtendOwned copies an
-			// unpooled prefix before appending any later application write.
+		if opts.Immutable || opts.Chunk != nil {
+			// Preserve the immutable prefix. ExtendOwned makes a private
+			// copy if a future write fills a partially occupied tail.
 			frame.Data = data[:k:k]
 		} else {
 			frame.OwnData(data[:k])
@@ -231,6 +232,10 @@ func (s *Stream) Buffer(q *SendQueue, p []byte, opts WriteOptions, waited time.D
 		s.sending = append(s.sending, frame)
 		off += uint64(k)
 		data = data[k:]
+	}
+	if opts.Chunk != nil && needed > 0 {
+		// No fragment is visible to the engine until s.mu is released.
+		opts.Chunk.Bind(s.sending[queued:])
 	}
 	if fin && n == requested {
 		s.sending[len(s.sending)-1].Fin = true

@@ -85,6 +85,7 @@ func (c *Connection) resetSendLocked(st *streams.Stream, code uint64, size *uint
 				return v
 			}
 			if f.Offset >= reliable || len(f.Data) == 0 {
+				f.ReleaseData()
 				return nil
 			}
 			f.Data = f.Data[:min(uint64(len(f.Data)), reliable-f.Offset)]

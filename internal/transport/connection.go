@@ -2544,6 +2544,12 @@ func WriteStatic(s *Stream, p []byte) (int, error) {
 	return s.write(p, streams.WriteOptions{Immutable: true})
 }
 
+// WriteChunk submits initialized bytes of a transport-owned chunk.
+// The producer keeps its reference until this method returns.
+func WriteChunk(s *Stream, c *wire.SendChunk, start, end int) (int, error) {
+	return s.write(c.Bytes()[start:end:end], streams.WriteOptions{Chunk: c})
+}
+
 func (s *Stream) write(p []byte, opts streams.WriteOptions) (int, error) {
 	if len(p) > 0 && s.conn.earlySubmission(s.ID()) {
 		return 0, streams.ErrStreamClosed

@@ -72,6 +72,13 @@ func (f *StreamFrame) ExtendOwned(b []byte) {
 // Pooled data may be shortened at its end for a reset. Detach before
 // changing the slice base or sharing a tail with another queued frame.
 func (f *StreamFrame) ReleaseData() {
+	if f.chunk != nil {
+		c := f.chunk
+		f.chunk = nil
+		f.Data = nil
+		c.Release()
+		return
+	}
 	if !f.pooled {
 		return
 	}
@@ -80,8 +87,11 @@ func (f *StreamFrame) ReleaseData() {
 	f.Data = nil
 }
 
+// Detach edits a copy of the frame. The original owner might still be in
+// recovery, so do not return either kind of borrowed storage here.
 func (f *StreamFrame) Detach() {
-	if f.pooled {
+	if f.pooled || f.chunk != nil {
+		f.chunk = nil
 		f.Data = append([]byte(nil), f.Data...)
 		f.pooled = false
 	}

@@ -159,6 +159,7 @@ type StreamFrame struct {
 	Data             []byte
 	Fin, Length      bool
 	pooled           bool
+	chunk            *SendChunk
 }
 
 func (f StreamFrame) FrameType() uint64 {

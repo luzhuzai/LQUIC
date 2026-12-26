@@ -319,3 +319,55 @@ kept for replay. Other owners may still reference the same storage. This
 step leaves the final congestion counters, RTT and close response intact.
 Holding a closed connection for its statistics therefore does not pin a
 cached resource through the packet history.
+
+## File reads and retransmission storage
+
+An HTTP/3 handler can stream an ordinary file using `http.ServeContent`
+or `io.CopyN`. When the destination's `ReadFrom` is selected, the reader
+fills an exclusive 32 KiB chunk with five bytes of headroom for a DATA
+header. For reads filling at least half the available payload, a managed
+writer can publish the initialized range directly. Short reads use the
+copying path to avoid keeping a whole chunk alive for a small fragment.
+A known final kilobyte can use the small response pool. The regular
+`Write` contract and the public stream API are unchanged.
+
+[Netty's retained slices](https://netty.io/wiki/reference-counted-objects.html)
+and [Quinn's send buffer](https://github.com/quinn-rs/quinn/blob/main/quinn-proto/src/connection/send_buffer.rs)
+illustrate two costs of sharing storage. Views need independent lifetimes,
+and one outstanding byte can keep a larger allocation alive. Each LQUIC
+admission registers all new views in one operation under the stream lock.
+The producer holds a reference across partial admissions. A loss moves
+the same reference to the repair queue. A probe copies its own data.
+An MTU split detaches before releasing the original. ACK, reset and
+obsolete-frame removal each consume their own references. Abandoned
+connections can leave storage to the garbage collector. Before another
+reader sees the storage, the entire chunk is cleared.
+
+This removes a body copy at the application and stream boundary. Packet
+assembly, protection, short reads and joining a partially occupied tail can
+still copy bytes. The extra owner pointer also enlarges ordinary STREAM
+descriptors. Measure both throughput and memory on mixed traffic.
+
+### When to pull another chunk
+
+[picoquic](https://www.privateoctopus.com/picoquic/managing-memory-copies.html)
+defers requesting bytes until transmission needs them.
+[Cloudflare](https://blog.cloudflare.com/http-2-prioritization-with-nginx/)
+describes the effect of limiting queued output on scheduling. LQUIC gives
+the first read immediate access. For a limited reader with more than a
+kilobyte left, it can delay the next read after releasing the producer
+reference. No source read or spare chunk is held by the waiting loop.
+
+On confirmed, managed NewReno paths with a minimum RTT up to 2 ms, the
+threshold is the greater of eight scheduler turns and the most recent
+delivery estimate from the bulk scheduler. This compares bytes in flight
+with delivered bytes over two minimum RTTs plus one millisecond. It is a
+read-ahead heuristic. It does not measure heap ownership, enforce a hard
+memory cap or change congestion credit. Explicit stream priorities,
+multipath and path validation bypass it. One 2 ms allowance covers every
+notification during a wait. A write deadline or a stop can end it sooner.
+
+Run `go test -run '^$' -bench BenchmarkBodyQueue -benchmem ./internal/streams`
+to isolate admission and release. That test omits the socket, recovery and
+the OS file system. Measure the application separately before drawing a
+conclusion about CPU, RSS or latency.

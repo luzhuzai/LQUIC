@@ -224,7 +224,11 @@ func (c *Connection) fitStreamLocked(i int) {
 	if len(f.Data) <= n {
 		return
 	}
+	// Splitting replaces the queued owner. A probe, in contrast,
+	// detaches a copy and leaves the original in recovery.
+	old := f
 	f.Detach()
+	old.ReleaseData()
 	tail := f
 	tail.Offset += uint64(n)
 	tail.Data = f.Data[n:]
