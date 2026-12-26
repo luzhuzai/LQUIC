@@ -219,19 +219,26 @@ func (s *Stream) Buffer(q *SendQueue, p []byte, opts WriteOptions, waited time.D
 		releaseFrames(s.sending)
 		s.sending = next[:queued]
 	}
-	for range needed {
+	for remaining := needed; remaining > 0; {
 		k := min(size, len(data))
 		frame := wire.StreamFrame{StreamID: s.id, Offset: off, Length: true}
+		copies := 1
 		if opts.Immutable || opts.Chunk != nil {
 			// Preserve the immutable prefix. ExtendOwned makes a private
 			// copy if a future write fills a partially occupied tail.
 			frame.Data = data[:k:k]
 		} else {
-			frame.OwnData(data[:k])
+			copies = frame.OwnPrefix(data, k)
 		}
-		s.sending = append(s.sending, frame)
-		off += uint64(k)
-		data = data[k:]
+		// Shared bytes still consume one queue slot and one independent
+		// retransmission obligation per frame.
+		for range copies {
+			s.sending = append(s.sending, frame)
+			frame.Offset += uint64(k)
+		}
+		remaining -= copies
+		off = frame.Offset
+		data = data[k*copies:]
 	}
 	if opts.Chunk != nil && needed > 0 {
 		// No fragment is visible to the engine until s.mu is released.

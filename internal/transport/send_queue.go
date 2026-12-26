@@ -120,10 +120,20 @@ func (c *Connection) earlySubmission(id uint64) bool {
 // goroutine when the entire message fits. It never waits for queue space
 // or flow control. Retry a short write with WriteFinal on just the suffix.
 func TryWriteFinal(s *Stream, p []byte) (int, error) {
+	return tryWrite(s, p, true)
+}
+
+// TryWritePrefix makes at most one admission without setting FIN.
+// A blocked prefix leaves the suffix for the asynchronous uploader.
+func TryWritePrefix(s *Stream, p []byte) (int, error) {
+	return tryWrite(s, p, false)
+}
+
+func tryWrite(s *Stream, p []byte, fin bool) (int, error) {
 	if !s.conn.writes.Enabled() || s.conn.earlySubmission(s.ID()) {
 		return 0, nil
 	}
-	n, err := s.inner.BufferWrite(&s.conn.writes, p, true, 0)
+	n, err := s.inner.BufferWrite(&s.conn.writes, p, fin, 0)
 	if err == streams.ErrWouldBlock || err == streams.ErrSendQueueFull {
 		return 0, nil
 	}

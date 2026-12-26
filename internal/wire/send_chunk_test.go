@@ -51,3 +51,38 @@ func TestSendChunkClearsPreviousBody(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnPrefixSharedLifetime(t *testing.T) {
+	for _, size := range []int{512, 1152, 1408, 1536, 4032, 4096} {
+		block := make([]byte, size)
+		for i := range block {
+			block[i] = byte(1 + i*13)
+		}
+		data := bytes.Repeat(block, 4)
+		data[len(data)-1] ^= 1
+		var a StreamFrame
+		if n := a.OwnPrefix(data, size); n != 3 || a.chunk == nil || len(a.Data) != cap(a.Data) {
+			t.Fatal("bad run", size, n)
+		}
+		c := a.chunk
+		b, last := a, a
+		clear(data)
+		pto := a
+		pto.Detach()
+		a.ReleaseData()
+		a.ReleaseData()
+		if c.refs.Load() != 2 || pto.chunk != nil || &pto.Data[0] == &last.Data[0] {
+			t.Fatal("probe or release changed ownership")
+		}
+		b.Data = b.Data[:size-1]
+		b.ExtendOwned([]byte{0, 1})
+		if c.refs.Load() != 1 || !bytes.Equal(last.Data, block) || !bytes.Equal(pto.Data, block) {
+			t.Fatal("truncated write corrupted sibling", size)
+		}
+		b.ReleaseData()
+		last.ReleaseData()
+		if last.chunk != nil || last.Data != nil {
+			t.Fatal("last reference not dropped")
+		}
+	}
+}

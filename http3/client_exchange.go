@@ -256,19 +256,13 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if inline != nil || !hasBody && len(req.Trailer) == 0 {
 		x.upload(nil, 0, t.ResponseHeaderTimeout, inline, nil)
 	} else if async {
-		// Send headers before any potentially blocking read of the body.
-		go func() {
-			src, e := x.uploadBody.writeHead(stream, headers)
-			if e != nil {
-				x.failUpload(e)
-				_ = stream.CancelRead(errRequestCanceled)
-				_ = stream.CancelWrite(errRequestCanceled)
-				x.closeBody()
-				x.completeHalf()
-				return
-			}
-			x.upload(nil, 0, t.ResponseHeaderTimeout, nil, src)
-		}()
+		if !x.tryMemoryUpload(headers, t.ResponseHeaderTimeout) {
+			// Send headers before any potentially blocking read of the body.
+			go func() {
+				src, e := x.uploadBody.writeHead(stream, headers)
+				x.afterUploadHead(src, e, t.ResponseHeaderTimeout)
+			}()
+		}
 	} else {
 		go x.upload(allow, wait, t.ResponseHeaderTimeout, nil, nil)
 	}
@@ -297,4 +291,83 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		b.finish(errRequestCanceled)
 	}
 	return resp, nil
+}
+
+func (x *clientExchange) afterUploadHead(src io.WriterTo, err error, timeout time.Duration) {
+	if err != nil {
+		x.failUpload(err)
+		_ = x.stream.CancelRead(errRequestCanceled)
+		_ = x.stream.CancelWrite(errRequestCanceled)
+		x.closeBody()
+		x.completeHalf()
+		return
+	}
+	x.upload(nil, 0, timeout, nil, src)
+}
+
+var errContinueUpload = errors.New("http3: resume upload asynchronously")
+
+type tryUploadSink struct {
+	stream *transport.Stream
+	size   int64
+}
+
+func (s tryUploadSink) Write(p []byte) (int, error) {
+	// The source must present all remaining bytes at once before this
+	// path may attach FIN. Otherwise resume with the ordinary upload sink.
+	if int64(len(p)) != s.size {
+		return 0, errContinueUpload
+	}
+	// At most two bounded reservations. A short write never publishes FIN.
+	total := 0
+	for range 2 {
+		n, err := transport.TryWriteFinal(s.stream, p[total:])
+		total += n
+		if err != nil || total == len(p) {
+			return total, err
+		}
+		if n == 0 {
+			break
+		}
+	}
+	return total, errContinueUpload
+}
+
+// Only the exact bytes.Reader and bytes.Buffer wrappers advance their
+// cursor on a partial WriteTo, allowing safe handoff without copying.
+// Keep streaming sources, trailers and user callbacks off this goroutine.
+func (x *clientExchange) tryMemoryUpload(block []byte, timeout time.Duration) bool {
+	if x.observer == nil || len(block) > maxInlineMessage || len(x.uploadBody.Trailer) != 0 {
+		return false
+	}
+	src := x.uploadBody.byteSource()
+	if src == nil {
+		return false
+	}
+	b, head := x.uploadBody.dataHead(block)
+	n, err := transport.TryWritePrefix(x.stream, head)
+	if err == nil && n < len(head) {
+		go func() {
+			_, e := x.stream.Write(head[n:])
+			inlineFrames.Put(b)
+			x.afterUploadHead(src, e, timeout)
+		}()
+		return true
+	}
+	inlineFrames.Put(b)
+	if err != nil {
+		x.afterUploadHead(src, err, timeout)
+		return true
+	}
+	written, err := src.WriteTo(tryUploadSink{x.stream, x.uploadBody.ContentLength})
+	if err == errContinueUpload {
+		x.uploadBody.ContentLength -= written
+		go x.upload(nil, 0, timeout, nil, src)
+		return true
+	}
+	if err == nil && written != x.uploadBody.ContentLength {
+		err = http.ErrContentLength
+	}
+	x.finishUpload(err, timeout)
+	return true
 }

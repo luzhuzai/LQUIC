@@ -522,15 +522,22 @@ func (req requestUpload) byteSource() io.WriterTo {
 	return nil
 }
 
+// dataHead is used only after byteSource verifies the body length. The
+// inline buffer reserves space for the largest DATA length varint.
+func (req requestUpload) dataHead(block []byte) (*frameBuffer, []byte) {
+	b, _ := prepareMessage(block, 0)
+	head, _ := wire.AppendVarInt(b.data[:b.n], frameData)
+	head, _ = wire.AppendVarInt(head, uint64(req.ContentLength))
+	return b, head
+}
+
 // Coalesce the DATA prefix with HEADERS before the first upload write.
 // prepareMessage reserves enough space for both frame headers, even for
 // an eight-byte DATA length. Release scratch space before writing the body.
 func (req requestUpload) writeHead(stream *transport.Stream, block []byte) (io.WriterTo, error) {
 	if len(block) <= maxInlineMessage {
 		if src := req.byteSource(); src != nil {
-			b, _ := prepareMessage(block, 0)
-			buf, _ := wire.AppendVarInt(b.data[:b.n], frameData)
-			buf, _ = wire.AppendVarInt(buf, uint64(req.ContentLength))
+			b, buf := req.dataHead(block)
 			_, err := stream.Write(buf)
 			inlineFrames.Put(b)
 			return src, err
