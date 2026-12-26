@@ -34,7 +34,14 @@ func TestTryMemoryUpload(t *testing.T) {
 				}
 			}, func(s *Server) { s.QUICConfig = &lquic.QUICConfig{InitialMaxStreamDataBidiRemote: credit} })
 			for _, src := range []io.Reader{bytes.NewBuffer(data), bytes.NewReader(data)} {
-				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				// Eight bytes of stream credit force more than 8,000
+				// MAX_STREAM_DATA updates for a 64 KiB body. Allow for
+				// instrumentation overhead while still bounding a stalled upload.
+				timeout := 3 * time.Second
+				if credit == 8 {
+					timeout = 30 * time.Second
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), timeout)
 				req, err := http.NewRequestWithContext(ctx, http.MethodPost, base, src)
 				if err != nil {
 					cancel()
@@ -43,13 +50,13 @@ func TestTryMemoryUpload(t *testing.T) {
 				res, err := tr.RoundTrip(req)
 				if err != nil {
 					cancel()
-					t.Fatal(credit, err)
+					t.Fatalf("size %d, credit %d, %T: %v", size, credit, src, err)
 				}
 				_, err = io.ReadAll(res.Body)
 				res.Body.Close()
 				cancel()
 				if err != nil {
-					t.Fatal(credit, err)
+					t.Fatalf("size %d, credit %d, %T: %v", size, credit, src, err)
 				}
 			}
 		}

@@ -145,6 +145,7 @@ type receiver struct {
 	pos, count int
 	errno      syscall.Errno
 	connected  bool
+	groSlots   uint8 // zero keeps the full vector on ordinary UDP sockets
 }
 
 func (r *receiver) recv(fd uintptr) bool {
@@ -158,14 +159,18 @@ func (r *receiver) recv(fd uintptr) bool {
 	if v.owned != nil {
 		nameLen = 0
 	}
+	slots := len(v.data)
+	if r.groSlots != 0 {
+		slots = min(slots, int(r.groSlots))
+	}
 	for {
-		for i := range v.data {
+		for i := range slots {
 			h := &v.headers[i]
 			h.Namelen = nameLen
 			h.SetControllen(len(v.control[i]))
 			h.Flags, h.dataLen = 0, 0
 		}
-		n, _, err := syscall.RawSyscall6(receiveMany, fd, uintptr(unsafe.Pointer(&v.headers[0])), uintptr(len(v.data)), unix.MSG_DONTWAIT, 0, 0)
+		n, _, err := syscall.RawSyscall6(receiveMany, fd, uintptr(unsafe.Pointer(&v.headers[0])), uintptr(slots), unix.MSG_DONTWAIT, 0, 0)
 		runtime.KeepAlive(v)
 		if err == syscall.EINTR {
 			continue
@@ -175,13 +180,37 @@ func (r *receiver) recv(fd uintptr) bool {
 			releaseVector(v)
 			return err != syscall.EAGAIN
 		}
-		if n == 0 || n > uintptr(len(v.data)) {
+		if n == 0 || n > uintptr(slots) {
 			releaseVector(v)
 			r.errno = syscall.EIO
 			return true
 		}
 		r.batch, r.pos, r.count = v, 0, int(n)
 		return true
+	}
+}
+
+// A GRO message can contain an entire transmit burst. Budget messages
+// against the number of detached datagrams, not the advertised UDP MTU.
+// Four full messages still fit one 256 KiB burst. Every entry keeps its
+// full UDP length so shrinking the vector never truncates a datagram.
+const minGROSlots = readBatch / 4
+
+func (r *receiver) observeBatch() {
+	if r.groSlots == 0 {
+		return
+	}
+	target := readBatch
+	if packets := len(r.ready); packets > r.count {
+		target = max(minGROSlots, readBatch*r.count/packets)
+	}
+	if target < int(r.groSlots) {
+		r.groSlots = uint8(target)
+	} else if r.count == int(r.groSlots) && r.count < target {
+		// Probe a wider vector only if the current one filled. This
+		// includes lighter aggregation after a burst but excludes short
+		// reads and the single-slot fallback used by concurrent readers.
+		r.groSlots++
 	}
 }
 
@@ -193,6 +222,9 @@ func (s *Socket) setupReceiver() {
 		s.rx.ready = s.rx.inline[:0]
 		s.rx.raw = s.raw
 		s.rx.connected = runtime.GOOS == "linux" && s.remote != nil
+		if s.gro {
+			s.rx.groSlots = minGROSlots
+		}
 		s.rx.read = s.rx.recv
 	}
 }
@@ -235,6 +267,7 @@ func (s *Socket) readVectorDatagram() ([]byte, *net.UDPAddr, uint8, bool, error)
 		for i := 0; i < r.count; i++ {
 			r.ready = s.appendVectorPacket(r.ready, r.batch, i)
 		}
+		r.observeBatch()
 		if inline && len(r.ready) > readBatch {
 			clear(r.inline[:])
 		}

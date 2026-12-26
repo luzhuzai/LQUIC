@@ -186,3 +186,75 @@ func TestConnectedHandoffClearsUnusedTail(t *testing.T) {
 		ReleaseDatagram(packet)
 	}
 }
+
+// The socket starts conservatively when GRO is enabled. A short read
+// or single-slot fallback must not enlarge a live vector under pressure.
+func TestVectorBudgetFollowsDetachedPackets(t *testing.T) {
+	var r receiver
+	batch := func(count, packets, want int) {
+		t.Helper()
+		r.count = count
+		r.ready = make([]receivedPacket, packets)
+		r.observeBatch()
+		if int(r.groSlots) != want {
+			t.Fatalf("%d messages/%d packets: got %d slots, want %d", count, packets, r.groSlots, want)
+		}
+	}
+	batch(readBatch, readBatch, 0)
+	r.groSlots = readBatch
+	batch(readBatch, readBatch*2, readBatch/2)
+	batch(1, 1, readBatch/2)
+	batch(8, 100, minGROSlots)
+	batch(1, 64, minGROSlots)
+	batch(2, 4, minGROSlots)
+	for n := minGROSlots; n < readBatch/2; n++ {
+		batch(n, 2*n, n+1)
+	}
+	batch(readBatch/2, readBatch, readBatch/2)
+	for n := readBatch / 2; n < readBatch; n++ {
+		batch(n, n, n+1)
+	}
+	batch(readBatch, readBatch, readBatch)
+}
+
+// Exercise the reduced width on both supported platforms. The packet
+// count is bounded, but each received message still has maxUDP capacity.
+func TestVectorBudgetPreservesDatagrams(t *testing.T) {
+	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	server, err := net.ListenUDP("udp4", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	peer, err := net.DialUDP("udp4", nil, server.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	rx := New(server)
+	if rx.rx.raw == nil {
+		t.Skip("no vector receiver")
+	}
+	rx.rx.groSlots = minGROSlots
+	if err := server.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	for i := range readBatch {
+		if _, err := peer.Write(bytes.Repeat([]byte{byte(i)}, 5000+i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range readBatch {
+		b, _, _, err := rx.ReadDatagram()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 && rx.rx.count > minGROSlots {
+			t.Fatal("first vector exceeded budget", rx.rx.count)
+		}
+		if !bytes.Equal(b, bytes.Repeat([]byte{byte(i)}, 5000+i)) {
+			t.Fatalf("packet %d corrupted or misordered, length %d", i, len(b))
+		}
+		ReleaseDatagram(b)
+	}
+}

@@ -63,7 +63,10 @@ var repeatedChunks = sync.Pool{New: func() any { return &SendChunk{repeated: new
 // returns the exact number of full frames that may share that snapshot.
 // The caller publishes all copies together before releasing the stream lock.
 func (f *StreamFrame) OwnPrefix(data []byte, n int) int {
-	if n < 512 || n > largeStreamBlockSize || len(data) < 2*n || !bytes.Equal(data[:n], data[n:2*n]) {
+	// Adjacent records often differ only in the trailer. Reject them
+	// before scanning a long equal prefix. A match still requires all bytes.
+	if n < 512 || n > largeStreamBlockSize || len(data) < 2*n ||
+		data[n-1] != data[2*n-1] || !bytes.Equal(data[:n], data[n:2*n]) {
 		f.OwnData(data[:n])
 		return 1
 	}
