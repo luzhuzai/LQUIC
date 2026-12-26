@@ -301,3 +301,72 @@ func TestRFC9204Errata8410FirstEntry(t *testing.T) {
 		t.Fatalf("relative first insertion = %x, %v", block, err)
 	}
 }
+
+func TestDecodeStreamCancellation(t *testing.T) {
+	stopped := make(chan struct{})
+	close(stopped)
+	for _, tc := range []struct {
+		name, section     string
+		ready, subscribed bool
+		unread            int
+	}{
+		{"canceled before static prefix", "0000 d1", false, false, 3},
+		{"canceled before dynamic prefix", "0200 80", true, false, 3},
+		{"canceled while subscribing", "0200 80", false, true, 1},
+		{"canceled before acknowledgment", "0200 80", true, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var feedback bytes.Buffer
+			d := NewDecoderWithLimits(&feedback, 128, 1, 1024, time.Second)
+			if tc.ready {
+				feedEncoder(t, d, vector("3f61 41 78 01 79"))
+				feedback.Reset()
+			}
+			src := bytes.NewReader(vector(tc.section))
+			n := src.Len()
+			var subscribed bool
+			_, err := d.DecodeStreamInto(nil, 4, src, uint64(n), func(wait bool) <-chan struct{} {
+				subscribed = subscribed || wait
+				if src.Len() == tc.unread {
+					return stopped
+				}
+				return nil
+			})
+			if err != ErrCanceled || subscribed != tc.subscribed || src.Len() != tc.unread || feedback.Len() != 0 {
+				t.Fatalf("err=%v subscribed=%v unread=%d feedback=%x", err, subscribed, src.Len(), feedback.Bytes())
+			}
+			if len(d.blocked)+len(d.active) != 0 {
+				t.Fatal("canceled section remained active")
+			}
+		})
+	}
+}
+
+func TestDecodeStreamLongPrefix(t *testing.T) {
+	// Encoded Insert Count 256 needs two bytes. The second is a
+	// continuation of the count, not the first byte of Delta Base.
+	d := NewDecoder(MaxTableCapacity, 1, io.Discard)
+	d.table.resize(MaxTableCapacity)
+	want := HeaderField{Name: "x", Value: "y"}
+	for range 255 {
+		if err := d.table.insert(want); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, split := range []bool{false, true} {
+		src := bytes.NewReader(vector("ff01 00 80 ee"))
+		var r io.Reader = src
+		if split {
+			r = iotest.OneByteReader(src)
+		}
+		fields, err := d.DecodeStreamInto(nil, 4, r, 4, func(wait bool) <-chan struct{} {
+			if wait {
+				t.Fatal("ready section requested a subscription")
+			}
+			return nil
+		})
+		if err != nil || len(fields) != 1 || fields[0] != want || src.Len() != 1 {
+			t.Fatalf("split=%t fields=%v err=%v unread=%d", split, fields, err, src.Len())
+		}
+	}
+}

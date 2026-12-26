@@ -168,3 +168,90 @@ func TestEqualFullStreamSegmentsRemainEqual(t *testing.T) {
 		}
 	}
 }
+
+func TestManagedBulkTurnLimits(t *testing.T) {
+	st, _ := queuedStream(t, 1<<20)
+	c := st.conn
+	c.handshakeConfirmed = true
+	c.recovery.Congestion.Window = 2 * bulkFloor
+	const short = bulkTurn / 2
+	for _, tc := range []struct {
+		name                                     string
+		limit, pending, payload, packets, budget int
+	}{
+		{"sparse", largePayload, 6, 4000, batchSlots, short},
+		{"jumbo", largePayload, 7, 4000, batchSlots, bulkTurn},
+		{"many", largePayload, 64, 4000, batchSlots, bulkTurn},
+		{"tiny", largePayload, 64, 120, batchSlots, short},
+		{"intermediate", 2048, 32, 1600, batchSlots, short},
+		{"ordinary", standardPayload, batchSlots, 1400, batchSlots, short},
+		{"double", ethernetPayload, batchSlots + 1, 1400, bulkSlots, bulkTurn},
+	} {
+		c.mtu.confirmed = tc.limit
+		c.pending = nil
+		for i := range tc.pending {
+			f := wire.StreamFrame{StreamID: 0, Offset: uint64(i * tc.payload), Data: make([]byte, tc.payload)}
+			c.pending = append(c.pending, queuedFrame{level: tlsquic.LevelApplication, frame: f})
+		}
+		if packets, budget := c.sendTurnLocked(); packets != tc.packets || budget != tc.budget {
+			t.Fatalf("%s got %d packets %d bytes", tc.name, packets, budget)
+		}
+	}
+	c.mtu.confirmed = largePayload
+	c.recovery.Congestion.Window = 2400
+	if packets, budget := c.sendTurnLocked(); packets != bulkSlots || budget != bulkTurn {
+		t.Fatal("window fallback did not use the ordinary path")
+	}
+}
+
+func TestManagedJumboTurnRespectsCreditAndResumes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, limited := range []bool{false, true} {
+			st, _ := queuedStream(t, 1<<20)
+			c := st.conn
+			c.handshakeConfirmed = true
+			c.mtu.confirmed = largePayload
+			c.recovery.Congestion.Window = 2 * bulkFloor
+			if limited {
+				c.recovery.Congestion.Window = 2 * largePayload
+			}
+			c.writes.UpdateBudget(c.streamPayloadBase())
+			width := c.streamPayload(st.ID())
+			body := bytes.Repeat([]byte{0x76}, batchSlots*width)
+			if n, err := st.WriteFinal(body); err != nil || n != len(body) {
+				t.Fatal(n, err)
+			}
+			if err := c.flushLocked(); err != nil {
+				t.Fatal(err)
+			}
+			n := len(c.out)
+			if n+len(c.pending) != batchSlots {
+				t.Fatal("lost frame", n, len(c.pending))
+			}
+			if limited {
+				if n != 2 || c.recovery.BytesInFlight() > 2*largePayload {
+					t.Fatal("ignored congestion window", n)
+				}
+				c.recovery.Congestion.Window = 2 * bulkFloor
+			} else {
+				size := c.recovery.BytesInFlight()
+				if n < 1 || n >= batchSlots || c.pacingDue.IsZero() || size >= bulkTurn {
+					t.Fatal("ignored pacing", n, c.pacingDue, size)
+				}
+			}
+			for len(c.pending) > 0 {
+				prev := len(c.pending)
+				time.Sleep(time.Second)
+				if err := c.flushLocked(); err != nil || len(c.pending) >= prev {
+					t.Fatal("stalled", len(c.pending), err)
+				}
+			}
+			for i := range batchSlots {
+				ackManagedPacket(t, c, uint64(i))
+			}
+			if c.recovery.BytesInFlight() != 0 || st.inner.NeedsData(0, uint64(len(body)), true) {
+				t.Fatal("retained after delivery")
+			}
+		}
+	})
+}

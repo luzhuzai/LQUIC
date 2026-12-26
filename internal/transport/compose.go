@@ -88,6 +88,25 @@ func (c *Connection) composeLocked(index, ordered int, frames []wire.Frame) ([]w
 	return frames, count, ack
 }
 
+// sendTurnLocked budgets a sustained stream by bytes as well as packets.
+// A 24 KiB turn splits a jumbo burst after only a few packets, leaving
+// queued plaintext live across extra scheduler wakeups. Use one bulk
+// turn on a confirmed jumbo path, still capped at one packet vector.
+// The send loop checks time, congestion and pacing independently.
+func (c *Connection) sendTurnLocked() (packets, budget int) {
+	const shortTurn = bulkTurn / 2
+	if len(c.pending) > shortTurn/largePayload {
+		limit := c.packetLimit()
+		switch {
+		case limit == largePayload && c.bulkPending():
+			return batchSlots, bulkTurn
+		case limit <= ethernetPayload && len(c.pending) > batchSlots && c.bulkPending():
+			return bulkSlots, bulkTurn
+		}
+	}
+	return batchSlots, shortTurn
+}
+
 func (c *Connection) flushPendingLocked() error {
 	if c.holdBulkLocked() {
 		return nil
@@ -107,13 +126,7 @@ func (c *Connection) flushPendingLocked() error {
 		c.perf.QueueDelay.record(start.Sub(c.queuedAt))
 		c.queuedAt = time.Time{}
 	}
-	// A full stream creates a sequence of equally sized datagrams. Allow
-	// two batches in one scheduler turn on ordinary paths. Keep the
-	// short turn for sparse writes and the 150 us fairness deadline.
-	packets, budget := batchSlots, 24<<10
-	if len(c.pending) > packets && c.packetLimit() <= ethernetPayload && c.bulkPending() {
-		packets, budget = bulkSlots, 48<<10
-	}
+	packets, budget := c.sendTurnLocked()
 	sent, bytes, ordered := 0, 0, 0
 	for len(c.pending) > 0 {
 		if c.scheduler != nil && (sent >= packets || bytes >= budget || sent > 0 && time.Since(start) >= 150*time.Microsecond) {

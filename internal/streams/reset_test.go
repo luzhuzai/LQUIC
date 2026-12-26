@@ -218,3 +218,30 @@ func TestFINWaitsForFullReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRemoveCompleteReliablePrefix(t *testing.T) {
+	m := NewManager(Config{ReceiveMaxData: 16, ReceiveMaxStreamData: 16})
+	st, err := m.Open(0, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ResetAt(9, 0, 3); err != nil {
+		t.Fatal(err)
+	}
+	if m.RemoveComplete(0, st) {
+		t.Fatal("removed before the reliable prefix arrived")
+	}
+	if err := st.Receive(0, []byte("abc"), false); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := st.Read(make([]byte, 3)); n != 3 || err != nil {
+		t.Fatal(n, err)
+	}
+	got, ok := RetireComplete(m, 0, st)
+	if !ok || got != (FinalState{FinalSize: 9, Reset: true, ResetCode: 0}) {
+		t.Fatal(got, ok)
+	}
+	if m.RemoveComplete(0, st) {
+		t.Fatal("removed twice")
+	}
+}

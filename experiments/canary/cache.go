@@ -28,6 +28,10 @@ type module [3]artifact
 func manifest(cache string) ([]module, error) {
 	dir := os.DirFS(cache)
 	var modules []module
+	// WalkDir invokes the callback synchronously. Each hash consumes the
+	// bytes before the next file opens, so even a large cache needs only
+	// one scratch buffer.
+	scratch := make([]byte, 16<<10)
 	err := fs.WalkDir(dir, ".", func(file string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -44,7 +48,7 @@ func manifest(cache string) ([]module, error) {
 		base := strings.TrimSuffix(file, ".zip")
 		var m module
 		for i, ext := range [...]string{".info", ".mod", ".zip"} {
-			a, err := inspect(dir, base+ext)
+			a, err := inspect(dir, base+ext, scratch)
 			if err != nil {
 				return err
 			}
@@ -62,7 +66,7 @@ func manifest(cache string) ([]module, error) {
 	return modules, nil
 }
 
-func inspect(dir fs.FS, file string) (artifact, error) {
+func inspect(dir fs.FS, file string, scratch []byte) (artifact, error) {
 	stat, err := fs.Lstat(dir, file)
 	if err != nil {
 		return artifact{}, err
@@ -76,7 +80,9 @@ func inspect(dir fs.FS, file string) (artifact, error) {
 	}
 	defer f.Close()
 	h := sha256.New()
-	n, err := io.Copy(h, f)
+	// Hide os.File.WriteTo, whose generic hash fallback calls io.Copy
+	// with a new 32 KiB buffer instead of the supplied storage.
+	n, err := io.CopyBuffer(h, struct{ io.Reader }{f}, scratch)
 	if err != nil {
 		return artifact{}, err
 	}

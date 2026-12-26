@@ -2163,14 +2163,12 @@ func (c *Connection) validateClosedStreamFrameLocked(id, final, offset, length u
 // directions are terminal. A completed stream still waiting in an accept queue
 // is kept only as an object reference until the application accepts it.
 func (c *Connection) maybeReapStreamLocked(id uint64, st *streams.Stream) {
-	if st == nil || !st.Complete() {
-		return
-	}
 	queued := c.incomingQueuedLocked(id)
 	if queued && len(c.reapedIncoming) >= maxReapedIncoming {
 		return
 	}
-	if !c.streamManager.RemoveComplete(id, st) {
+	state, removed := streams.RetireComplete(c.streamManager, id, st)
+	if !removed {
 		return
 	}
 	if queued {
@@ -2179,7 +2177,7 @@ func (c *Connection) maybeReapStreamLocked(id uint64, st *streams.Stream) {
 		}
 		c.reapedIncoming[id] = st
 	}
-	c.rememberStreamLocked(id, st)
+	c.rememberStreamLocked(id, state)
 	delete(c.streamPriorities, id)
 	delete(c.streamWindows, id)
 
@@ -2424,7 +2422,9 @@ func (s *Stream) read(p, offered []byte, varint bool) (int, error) {
 				return n, err
 			}
 			s.conn.mu.Lock()
-			if n > 0 && s.conn.updateCreditLocked(s.inner, true) && s.conn.keysWrite[tlsquic.LevelApplication] != nil {
+			// A final read may need retirement alone. Consume already
+			// measured both windows while advancing the receive offsets.
+			if n > 0 && wait.Credit && s.conn.updateCreditLocked(s.inner, true) && s.conn.keysWrite[tlsquic.LevelApplication] != nil {
 				if s.conn.scheduler != nil {
 					s.conn.wakeLocked()
 				} else {
@@ -2487,6 +2487,11 @@ func ReadEnded(s *Stream) bool { return s.inner.ReadEnded() }
 
 // ReadEOF reports whether all bytes through a normal FIN were consumed.
 func ReadEOF(s *Stream) bool { return s.inner.ReadEOF() }
+
+// ReadAbortSignal only creates a subscription if the caller will wait.
+func ReadAbortSignal(s *Stream, subscribe bool) <-chan struct{} {
+	return streams.ReadAbortSignal(s.inner, subscribe)
+}
 
 // ReadDone signals EOF, cancellation, reset, or connection shutdown.
 func (s *Stream) ReadDone() <-chan struct{} { return s.inner.ReadDone() }

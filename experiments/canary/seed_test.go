@@ -142,3 +142,47 @@ func TestPublishedBlobCopyPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestRegistryMonolithicLayer(t *testing.T) {
+	cache, modules := fixtures(t)
+	seed := &seedBlobs{blobs: make(map[v1.Hash]seedBlob)}
+	f, img, err := prepareImage(cache, modules[0], 0, seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := seed.blobs[f.layer].data
+	reg := registry.New(registry.Logger(log.New(io.Discard, "", 0)), registry.WithBlobHandler(seed))
+	var uploads int
+	publisher := localRegistry{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Query().Get("digest") != f.layer.String() ||
+			r.ContentLength != int64(len(data)) || r.Header.Get("Content-Type") != "application/octet-stream" {
+			t.Fatal("unexpected layer request", r.Method, r.URL, r.ContentLength)
+		}
+		uploads++
+		reg.ServeHTTP(w, r)
+	})}
+	// Inject corruption into the staged layer before publication. Even
+	// a same-size replacement must fail verification in the registry.
+	data[0] ^= 1
+	if err := publisher.publishLayer(f, img); err == nil {
+		t.Fatal("corrupt layer accepted")
+	}
+	if _, err := seed.lookup(f.layer); err != registry.ErrNotFound {
+		t.Fatal("failed upload became visible", err)
+	}
+	data[0] ^= 1
+	if err := publisher.publishLayer(f, img); err != nil {
+		t.Fatal(err)
+	}
+	got, err := seed.lookup(f.layer)
+	if err != nil || !matches(got, f.layer) || uploads != 2 {
+		t.Fatal("unexpected layer publication", uploads, err)
+	}
+	mismatch := localRegistry{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Docker-Content-Digest", f.config.String())
+		w.WriteHeader(http.StatusCreated)
+	})}
+	if err := mismatch.publishLayer(f, img); err == nil {
+		t.Fatal("accepted mismatched digest in upload response")
+	}
+}

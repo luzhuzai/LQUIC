@@ -117,16 +117,15 @@ func (r *retiredStreams) finalSize(id uint64) (uint64, bool) {
 	return 0, false
 }
 
-func (c *Connection) rememberStreamLocked(id uint64, st *streams.Stream) {
+func (c *Connection) rememberStreamLocked(id uint64, state streams.FinalState) {
 	// Both directions are terminal. Keep the final offset for late frames.
 	// Connection flow-control totals remain cumulative.
-	final, _ := st.ReceiveFinalSize()
-	if old, evicted := c.retiredStreams.add(id, final); evicted {
+	if old, evicted := c.retiredStreams.add(id, state.FinalSize); evicted {
 		delete(c.resetCodes, old)
 	}
 	c.streamManager.ForgetReceiveStream(id)
-	if code, ok := st.ResetCode(); ok {
-		_ = c.recordResetCodeLocked(id, code)
+	if state.Reset {
+		_ = c.recordResetCodeLocked(id, state.ResetCode)
 	}
 }
 

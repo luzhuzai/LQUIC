@@ -164,15 +164,17 @@ func (*seedReader) Close() error { return nil }
 // Preserve the original bytes.Reader.WriteTo call for every destination
 // without support for borrowing immutable data.
 func (r *seedReader) WriteTo(w io.Writer) (int64, error) {
-	if sink, ok := w.(interface{ WriteImmutable([]byte) (int, error) }); ok {
-		return r.Reader.WriteTo(immutableSink{sink.WriteImmutable})
+	if sink, ok := w.(immutableWriter); ok {
+		return r.Reader.WriteTo(immutableSink{sink})
 	}
 	return r.Reader.WriteTo(w)
 }
 
-type immutableSink struct{ write func([]byte) (int, error) }
+type immutableWriter interface{ WriteImmutable([]byte) (int, error) }
 
-func (s immutableSink) Write(p []byte) (int, error) { return s.write(p[:len(p):len(p)]) }
+type immutableSink struct{ immutableWriter }
+
+func (s immutableSink) Write(p []byte) (int, error) { return s.WriteImmutable(p[:len(p):len(p)]) }
 
 func (s *seedBlobs) stage(h v1.Hash, data []byte) {
 	s.mu.Lock()
@@ -222,6 +224,42 @@ func (s *seedBlobs) Put(_ context.Context, _ string, h v1.Hash, r io.ReadCloser)
 	return nil
 }
 
+// publishLayer uses the registry's monolithic blob upload for an image
+// layer whose size and digest are already known. A PATCH upload would
+// assemble a second copy of the complete TAR before the final PUT.
+// The registry still reads and verifies every byte through seedBlobs.Put.
+// The subsequent remote.Write discovers the uploaded layer via HEAD.
+func (s localRegistry) publishLayer(f fixture, img v1.Image) error {
+	layer, err := img.LayerByDigest(f.layer)
+	if err != nil {
+		return err
+	}
+	size, err := layer.Size()
+	if err != nil {
+		return err
+	}
+	path := "https://" + registryName + "/v2/" + f.ref.Context().RepositoryStr() + "/blobs/uploads/?digest=" + url.QueryEscape(f.layer.String())
+	req, err := http.NewRequest(http.MethodPost, path, nil)
+	if err != nil {
+		return err
+	}
+	req.Body, err = layer.Compressed()
+	if err != nil {
+		return err
+	}
+	req.ContentLength = size
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := s.RoundTrip(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated || resp.Header.Get("Docker-Content-Digest") != f.layer.String() {
+		return fmt.Errorf("registry layer upload failed for %s (status %d)", f.layer, resp.StatusCode)
+	}
+	return nil
+}
+
 func buildRegistry(cache string, modules []module) (http.Handler, error) {
 	seed := &seedBlobs{blobs: make(map[v1.Hash]seedBlob)}
 	reg := registry.New(registry.Logger(log.New(io.Discard, "", 0)), registry.WithBlobHandler(seed))
@@ -231,7 +269,11 @@ func buildRegistry(cache string, modules []module) (http.Handler, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := remote.Write(f.ref, img, remote.WithTransport(localRegistry{reg})); err != nil {
+		publisher := localRegistry{reg}
+		if err := publisher.publishLayer(f, img); err != nil {
+			return nil, err
+		}
+		if err := remote.Write(f.ref, img, remote.WithTransport(publisher)); err != nil {
 			return nil, err
 		}
 		p := "/v2/" + f.ref.Context().RepositoryStr()

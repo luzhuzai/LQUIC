@@ -85,23 +85,38 @@ func (m *Manager) Get(id uint64) (*Stream, bool) {
 	return s, ok
 }
 
-// RemoveComplete drops the in-memory stream object once both directions have
-// reached their terminal state. The transport saves the final offset and
-// calls ForgetReceiveStream after retirement. Connection totals remain cumulative. Per-stream sender state is no
-// longer needed because stream IDs cannot be reused; connection-level send
-// usage remains cumulative in the sender.
+// FinalState contains the receive metadata retained for late frames.
+type FinalState struct {
+	FinalSize uint64
+	ResetCode uint64
+	Reset     bool
+}
+
+// RemoveComplete drops the stream after both directions reach their
+// terminal state. Connection-level credit remains cumulative.
 func (m *Manager) RemoveComplete(id uint64, expected *Stream) bool {
-	if expected == nil || !expected.Complete() {
-		return false
+	_, removed := RetireComplete(m, id, expected)
+	return removed
+}
+
+// RetireComplete snapshots completion and the final receive state together.
+// Never hold the stream lock while taking the manager lock.
+func RetireComplete(m *Manager, id uint64, expected *Stream) (FinalState, bool) {
+	if expected == nil {
+		return FinalState{}, false
+	}
+	state, done := expected.completion()
+	if !done {
+		return FinalState{}, false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.streams[id] != expected {
-		return false
+		return FinalState{}, false
 	}
 	delete(m.streams, id)
 	m.sender.ForgetStream(id)
-	return true
+	return state, true
 }
 
 // UpdateSendLimits applies peer MAX_DATA and MAX_STREAM_DATA values.
@@ -386,7 +401,9 @@ func (s *Stream) ReadWithCredit(p []byte, connWindow, streamWindow uint64) (int,
 type ReadWaitState struct {
 	// VarInt limits a read to the first encoded integer. After a partial
 	// delivery the reader must use ordinary reads for the remaining bytes.
-	VarInt   bool
+	VarInt bool
+	// Credit indicates a window update may be needed after a successful read.
+	Credit   bool
 	Ready    <-chan struct{}
 	Deadline time.Time
 }
@@ -464,7 +481,11 @@ func ReadOrWait(s *Stream, p, offered []byte, connWindow, streamWindow uint64, w
 		}
 		s.buffer = nil
 	}
-	return n, nil, s.readEnded.Load() && (!s.canWrite || s.sendClosed && s.delivery.complete(s.sendOffset)) || connLeft <= connWindow/2 || (!s.hasFinalSize && streamLeft <= streamWindow/2)
+	credit := connLeft <= connWindow/2 || !s.hasFinalSize && streamLeft <= streamWindow/2
+	if wait != nil {
+		wait.Credit = credit
+	}
+	return n, nil, credit || s.readEnded.Load() && (!s.canWrite || s.sendClosed && s.delivery.complete(s.sendOffset))
 }
 
 // Reset is a peer reset with no reliable prefix.
@@ -507,11 +528,23 @@ func (s *Stream) StopSending(applicationCode uint64) error {
 // terminal. Reliable bytes must be delivered in both directions, including
 // any remaining prefix after a RESET_STREAM_AT.
 func (s *Stream) Complete() bool {
+	_, done := s.completion()
+	return done
+}
+
+func (s *Stream) completion() (FinalState, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	readDone := !s.canRead || (s.hasFinalSize && (s.readCanceled || s.readOffset == s.finalSize || (s.resetCode != nil && s.readOffset >= s.reliableSize)))
 	writeDone := !s.canWrite || s.sendClosed && s.delivery.complete(s.sendOffset)
-	return readDone && writeDone
+	if !readDone || !writeDone {
+		return FinalState{}, false
+	}
+	state := FinalState{FinalSize: s.finalSize}
+	if s.resetCode != nil {
+		state.Reset, state.ResetCode = true, *s.resetCode
+	}
+	return state, true
 }
 
 // Write reserves peer flow-control credit and returns the accepted offset and
@@ -685,10 +718,14 @@ func (m *Manager) AbortReads() {
 	}
 }
 
-func (s *Stream) ReadAborted() <-chan struct{} {
+func (s *Stream) ReadAborted() <-chan struct{} { return ReadAbortSignal(s, true) }
+
+// ReadAbortSignal returns the current signal without allocating one for a
+// poll. abortReadLocked installs a closed channel even without a subscriber.
+func ReadAbortSignal(s *Stream, subscribe bool) <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.readAborted == nil {
+	if subscribe && s.readAborted == nil {
 		s.readAborted = make(chan struct{})
 	}
 	return s.readAborted

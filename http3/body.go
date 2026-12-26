@@ -99,7 +99,9 @@ func (p *peerControlState) nextMessageFrame(stream *transport.Stream, first *uin
 }
 
 func (p *peerControlState) readFields(stream *transport.Stream, n uint64, scratch []qpack.HeaderField) ([]qpack.HeaderField, error) {
-	fields, err := p.decoder.DecodeInto(scratch, stream.ID(), stream, n, stream.ReadAborted())
+	fields, err := p.decoder.DecodeStreamInto(scratch, stream.ID(), stream, n, func(subscribe bool) <-chan struct{} {
+		return transport.ReadAbortSignal(stream, subscribe)
+	})
 	if err != nil {
 		return nil, p.fieldError(stream, err)
 	}

@@ -40,6 +40,27 @@ short stream or work carrying explicit priorities. ACK-only packets and PTO
 probes have independent send paths. Multipath, caller-driven packet loops and
 the other congestion controllers do not use this policy.
 
+## Limiting work in a single turn
+
+The [packet composer](../internal/transport/compose.go) applies a second
+limit inside each turn. A confirmed 4096-byte path used to reach its 24 KiB
+budget after about six full datagrams. When more than six frames are queued
+and the existing bulk detector finds adjacent large frames on the same
+stream, the scheduler can now spend 48 KiB in one turn. The 16-packet cap
+and 150 microsecond time check still apply. The scheduler checks these
+limits between packets, so one final packet can cross the byte threshold.
+It never waits to assemble a batch. Other path sizes retain their budgets.
+
+The scheduling turn and the UDP batch are separate decisions.
+[QUIC Steps](https://arxiv.org/abs/2505.09222) examines the effect of
+timers and operating system scheduling on pacing.
+[Cloudflare's UDP experiments](https://blog.cloudflare.com/accelerating-udp-packet-transmission-for-quic/)
+describe the syscall savings of batching. Here the aim is to drain more
+already eligible STREAM bytes per wakeup. Every datagram still passes the
+existing congestion and pacing checks. A shorter pending queue may increase
+in-flight bytes. Compare total RSS, queue depth, flight size and latency
+together, including on paths with loss and competing streams.
+
 ## Design sources and differences
 
 [Copa](https://www.usenix.org/conference/nsdi18/presentation/arun),

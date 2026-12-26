@@ -28,6 +28,7 @@ type Decoder struct {
 	blockedTimeout       time.Duration
 	changed              chan struct{}
 	closed               bool
+	instructionBuf       [10]byte
 	feedback             io.Writer
 	feedbackMu           sync.Mutex
 	reported             uint64 // decoder stream insert count, including implicit ACKs
@@ -139,7 +140,7 @@ func (d *Decoder) instruction(r reader, b byte) error {
 	if count <= d.reported {
 		return nil
 	}
-	err = d.writeFeedback(appendInt(nil, 0, 6, count-d.reported))
+	err = d.writeFeedbackLocked(0, 6, count-d.reported)
 	if err == nil {
 		d.reported = count
 	}
@@ -158,7 +159,10 @@ var (
 	ErrTruncatedFrame = errors.New("qpack: premature FIN within field section frame")
 )
 
-func (d *Decoder) writeFeedback(data []byte) error {
+// feedbackMu covers encoding and the entire synchronous write. A 62-bit
+// instruction needs one prefix byte and at most nine continuation bytes.
+func (d *Decoder) writeFeedbackLocked(pattern byte, bits uint, value uint64) error {
+	data := appendInt(d.instructionBuf[:0], pattern, bits, value)
 	if err := writeAll(d.feedback, data); err != nil {
 		return fmt.Errorf("%w: %w", ErrFeedback, err)
 	}
@@ -179,7 +183,7 @@ func (d *Decoder) Cancel(streamID uint64) error {
 	d.mu.Unlock()
 	d.feedbackMu.Lock()
 	defer d.feedbackMu.Unlock()
-	return d.writeFeedback(appendInt(nil, 0x40, 6, streamID))
+	return d.writeFeedbackLocked(0x40, 6, streamID)
 }
 
 // Decode processes a complete in-memory field section.
@@ -192,7 +196,8 @@ func (d *Decoder) Decode(streamID uint64, block []byte, canceled <-chan struct{}
 // within this frame. No decoder lock is held while reading the transport.
 type fieldReader struct {
 	io.LimitedReader
-	one    [1]byte
+	prefix [2]byte
+	second bool
 	fields *bufio.Reader
 	abort  chan struct{}
 }
@@ -202,8 +207,12 @@ type fieldReader struct {
 var fieldReaders = sync.Pool{New: func() any { return new(fieldReader) }}
 
 func (r *fieldReader) ReadByte() (byte, error) {
-	_, err := io.ReadFull(&r.LimitedReader, r.one[:])
-	return r.one[0], err
+	if r.second {
+		r.second = false
+		return r.prefix[1], nil
+	}
+	_, err := io.ReadFull(&r.LimitedReader, r.prefix[:1])
+	return r.prefix[0], err
 }
 
 func aborted(signal <-chan struct{}) bool {
@@ -224,7 +233,14 @@ func (d *Decoder) DecodeFrom(streamID uint64, src io.Reader, length uint64, canc
 
 // DecodeInto uses caller-owned scratch for the decoded section. The returned
 // fields may alias scratch. The decoder never keeps that slice after return.
-func (d *Decoder) DecodeInto(scratch []HeaderField, streamID uint64, src io.Reader, length uint64, canceled <-chan struct{}) (_ []HeaderField, err error) {
+func (d *Decoder) DecodeInto(scratch []HeaderField, streamID uint64, src io.Reader, length uint64, canceled <-chan struct{}) ([]HeaderField, error) {
+	return d.DecodeStreamInto(scratch, streamID, src, length, func(bool) <-chan struct{} { return canceled })
+}
+
+// DecodeStreamInto polls for cancellation before reading and before a
+// Section Acknowledgment. Only a blocked section needs a live subscription.
+// A poll must return a closed channel if cancellation already occurred.
+func (d *Decoder) DecodeStreamInto(scratch []HeaderField, streamID uint64, src io.Reader, length uint64, signal func(subscribe bool) <-chan struct{}) (_ []HeaderField, err error) {
 	// 30-bit Huffman codes can make a valid literal larger on the wire
 	// than its uncompressed size. The extra allowance covers the prefix.
 	if length > 4*d.fieldLimit+20 {
@@ -248,18 +264,21 @@ func (d *Decoder) DecodeInto(scratch []HeaderField, streamID uint64, src io.Read
 			}
 		}
 	}()
-	if aborted(canceled) {
+	if aborted(signal(false)) {
 		return nil, ErrCanceled
 	}
+	// Every section prefix occupies at least two bytes. Fetch both in
+	// one read, without consuming field lines before a possible wait.
+	// The second byte can also continue a long Required Insert Count.
+	if _, err = io.ReadFull(&r.LimitedReader, r.prefix[:]); err != nil {
+		return nil, err
+	}
+	r.second = true
+	encoded, err := readInt(r, r.prefix[0], 8)
+	if err != nil {
+		return nil, err
+	}
 	b, err := r.ReadByte()
-	if err != nil {
-		return nil, err
-	}
-	encoded, err := readInt(r, b, 8)
-	if err != nil {
-		return nil, err
-	}
-	b, err = r.ReadByte()
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +329,7 @@ func (d *Decoder) DecodeInto(scratch []HeaderField, streamID uint64, src io.Read
 			d.mu.Unlock()
 		}()
 		if required > d.table.inserted {
-			err = d.waitLocked(streamID, required, abort, canceled)
+			err = d.waitLocked(streamID, required, abort, signal)
 			if err != nil {
 				d.mu.Unlock()
 				return nil, err
@@ -338,10 +357,10 @@ func (d *Decoder) DecodeInto(scratch []HeaderField, streamID uint64, src io.Read
 		d.feedbackMu.Lock()
 		defer d.feedbackMu.Unlock()
 		// Never emit a Section Ack after a concurrent Stream Cancellation.
-		if aborted(abort) || aborted(canceled) {
+		if aborted(abort) || aborted(signal(false)) {
 			return nil, ErrCanceled
 		}
-		if err = d.writeFeedback(appendInt(nil, 0x80, 7, streamID)); err != nil {
+		if err = d.writeFeedbackLocked(0x80, 7, streamID); err != nil {
 			return nil, err
 		}
 		d.reported = max(d.reported, required)
@@ -351,7 +370,7 @@ func (d *Decoder) DecodeInto(scratch []HeaderField, streamID uint64, src io.Read
 
 // waitLocked returns with d.mu held. Count only genuinely blocked streams;
 // a goroutine signaled by an insertion might not have resumed yet.
-func (d *Decoder) waitLocked(id, required uint64, abort, canceled <-chan struct{}) error {
+func (d *Decoder) waitLocked(id, required uint64, abort <-chan struct{}, signal func(bool) <-chan struct{}) error {
 	var waiting uint64
 	for _, target := range d.blocked {
 		if target > d.table.inserted {
@@ -369,12 +388,16 @@ func (d *Decoder) waitLocked(id, required uint64, abort, canceled <-chan struct{
 		defer timer.Stop()
 		deadline = timer.C
 	}
+	var canceled <-chan struct{}
 	for required > d.table.inserted {
 		if d.closed {
 			return ErrCanceled
 		}
 		changed := d.changed
 		d.mu.Unlock()
+		if canceled == nil {
+			canceled = signal(true)
+		}
 		select {
 		case <-changed:
 			d.mu.Lock()

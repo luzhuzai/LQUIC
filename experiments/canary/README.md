@@ -15,6 +15,14 @@ Both stacks and the rollback server use the same offline fixture builder.
 It hashes the pinned ZIP while streaming it into a pre-sized USTAR layer.
 The publisher and the local registry share immutable bytes through
 [the upstream blob handler interface](https://pkg.go.dev/github.com/google/go-containerregistry@v0.22.1/pkg/registry#BlobPutHandler).
+Before listening, the publisher uses an
+[OCI single-POST upload](https://github.com/opencontainers/distribution-spec/blob/main/spec.md#pushing-a-blob-monolithically)
+for each layer of known size and digest. This avoids a temporary second TAR
+in the registry's chunk assembler. The pinned registry must confirm creation
+and return the expected digest. The upstream image writer then finds the
+layer via HEAD and publishes the configuration and manifest. Replay keeps
+all four GETs per pull. Cache scanning reuses one 16 KiB hash buffer.
+
 Staging a digest does not publish it. The upstream HTTP handler receives
 the actual upload and checks its digest as the store consumes the body
 through EOF. Only then may readers access it. Each GET uses a new reader.

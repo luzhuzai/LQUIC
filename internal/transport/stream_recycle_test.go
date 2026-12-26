@@ -114,3 +114,29 @@ func TestPeerUnidirectionalResetRecyclesMAXStreams(t *testing.T) {
 		t.Fatal("reset unidirectional stream object was not reclaimed")
 	}
 }
+
+func TestReadFinalCreditThreshold(t *testing.T) {
+	for _, size := range []int{3, 4} {
+		c := resetConnection()
+		c.cfg.Role = Client
+		c.cfg.TransportParameters.InitialMaxData = 8
+		c.streamManager = streams.NewManager(streams.Config{ReceiveMaxData: 8, ReceiveMaxStreamData: 8})
+		inner, err := c.streamManager.Open(0, true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := &Stream{conn: c, inner: inner}
+		if err := inner.Receive(0, make([]byte, size), true); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := s.Read(make([]byte, size)); err != nil || n != size {
+			t.Fatal(n, err)
+		}
+		if final, ok := c.retiredStreams.finalSize(0); !ok || final != uint64(size) {
+			t.Fatal("final read failed to retire the stream")
+		}
+		if size == 3 && len(c.pending) != 0 || size == 4 && (len(c.pending) != 1 || c.pending[0].frame != (wire.MaxDataFrame{Maximum: 12})) {
+			t.Fatalf("size %d, unexpected credit frames %v", size, c.pending)
+		}
+	}
+}

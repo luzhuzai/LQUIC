@@ -275,3 +275,25 @@ func TestReadOrWaitVarIntPacketOffset(t *testing.T) {
 		t.Fatal(n, err)
 	}
 }
+
+func TestReadAbortSignal(t *testing.T) {
+	for _, subscribe := range []bool{false, true} {
+		m := NewManager(Config{ReceiveMaxData: 8, ReceiveMaxStreamData: 8})
+		s, err := m.Open(0, true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ReadAbortSignal(s, false) != nil {
+			t.Fatal("poll created a subscription")
+		}
+		if subscribe && ReadAbortSignal(s, true) != s.ReadAborted() {
+			t.Fatal("subscribers saw different signals")
+		}
+		s.CancelRead()
+		select {
+		case <-ReadAbortSignal(s, false):
+		default:
+			t.Fatal("poll missed cancellation")
+		}
+	}
+}
