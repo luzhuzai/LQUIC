@@ -139,3 +139,18 @@ func TestBulkBatchOwnership(t *testing.T) {
 		t.Fatal("synchronous return lost state or pinned a full turn")
 	}
 }
+
+func TestLateWriterAfterAbortDropsSpare(t *testing.T) {
+	c := &Connection{state: StateClosing, spareBatch: make([]OutboundDatagram, 0, 16)}
+	c.abortStreamsLocked()
+	if c.spareBatch != nil {
+		t.Fatal("retained spare batch after abort")
+	}
+	for _, state := range []ConnState{StateClosing, StateDraining, StateClosed} {
+		c.state = state
+		ReleaseBatch(c, make([]OutboundDatagram, 1, 4))
+		if c.spareBatch != nil {
+			t.Fatal("late write pinned a fresh spare", state)
+		}
+	}
+}

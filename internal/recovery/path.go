@@ -3,6 +3,7 @@ package recovery
 import (
 	"sort"
 	"time"
+	"weak"
 
 	"github.com/luzhuzai/LQUIC/internal/congestion"
 )
@@ -224,6 +225,7 @@ func (c *Controller) SetMaxAckDelay(delay time.Duration) {
 // ranges remain valid for delayed ACKs. The caller can reschedule the frames
 // returned below, without charging the old path's losses to the new one.
 func (c *Controller) ResetPath(now time.Time) []LossEvent {
+	c.idleFlight = weak.Pointer[[]SentPacket]{}
 	var events []LossEvent
 	for i := range c.spaces {
 		d := &c.spaces[i]

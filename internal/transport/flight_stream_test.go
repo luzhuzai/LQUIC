@@ -108,11 +108,27 @@ func TestManagedReliableResetKeepsPrefix(t *testing.T) {
 	if !ok || len(p.Frames) != 1 {
 		t.Fatal("missing prefix")
 	}
+	owner, ok := p.Frames[0].(*flightStream)
+	if !ok || &owner.single[0] != &p.Frames[0] {
+		t.Fatal("reset discarded the managed prefix carrier")
+	}
 	f := mustStream(p.Frames[0])
 	if f.Fin || !bytes.Equal(f.Data, data[:keep]) {
 		t.Fatal("lost reliable prefix")
 	}
 	ackManagedPacket(t, c, 0)
+}
+
+func TestManagedFINPreservesCarrier(t *testing.T) {
+	f := newFlightStream(wire.StreamFrame{StreamID: 4, Offset: 8, Data: []byte("body"), Length: true})
+	defer f.release()
+	q := []queuedFrame{{level: tlsquic.LevelApplication, frame: f}}
+	if !mergePendingFIN(q, 4, 12) || !f.Fin || q[0].frame != f {
+		t.Fatal("standalone FIN discarded the managed carrier")
+	}
+	if mergePendingFIN(q, 4, 12) {
+		t.Fatal("merged FIN twice")
+	}
 }
 
 func mustStream(v any) wire.StreamFrame {

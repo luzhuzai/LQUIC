@@ -220,6 +220,7 @@ func (c *Connection) abortStreamsLocked() {
 	// every path. Never recycle aliased frames. Closing only retransmits
 	// closeFrame, using the original RTT and congestion state.
 	c.pending, c.order, c.ackScratch = nil, nil, nil
+	c.spareBatch = nil
 	c.earlyRequests, c.earlyFrames = nil, nil
 	if c.recovery != nil {
 		c.recovery.EndStreamRecovery()

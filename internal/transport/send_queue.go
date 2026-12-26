@@ -78,8 +78,14 @@ func mergePendingFIN(pending []queuedFrame, id, off uint64) bool {
 			continue
 		}
 		if pending[i].level == tlsquic.LevelApplication && !prev.Fin && prev.Offset+uint64(len(prev.Data)) == off {
-			prev.Fin = true
-			pending[i].frame = prev
+			if owner, ok := pending[i].frame.(*flightStream); ok {
+				// Managed frames belong exclusively to pending until sent.
+				// Keep the carrier and its inline recovery slot for FIN.
+				owner.Fin = true
+			} else {
+				prev.Fin = true
+				pending[i].frame = prev
+			}
 			return true
 		}
 		break

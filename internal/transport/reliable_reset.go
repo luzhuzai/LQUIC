@@ -90,6 +90,12 @@ func (c *Connection) resetSendLocked(st *streams.Stream, code uint64, size *uint
 			}
 			f.Data = f.Data[:min(uint64(len(f.Data)), reliable-f.Offset)]
 			f.Fin = false
+			if owner, ok := v.(*flightStream); ok {
+				// Keep the prefix on its original carrier. PTO copies are
+				// detached values and are trimmed separately.
+				owner.StreamFrame = f
+				return owner
+			}
 			return f
 		}
 		switch f := v.(type) {

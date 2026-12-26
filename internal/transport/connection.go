@@ -2439,17 +2439,19 @@ func (s *Stream) read(p, offered []byte, varint bool) (int, error) {
 		if s.conn.perf != nil {
 			start = time.Now()
 		}
+		var closed bool
 		select {
 		case _, open := <-wait.Ready:
-			if !open && s.inner.ReadEnded() && s.conn.State() >= StateClosing {
-				return 0, s.conn.closedError()
-			}
+			closed = !open && s.inner.ReadEnded() && s.conn.State() >= StateClosing
 		case <-deadlineTimer(wait.Deadline):
 		case <-s.conn.closed:
-			return 0, s.conn.closedError()
+			closed = true
 		}
 		if s.conn.perf != nil {
 			s.conn.recordWait(start, false)
+		}
+		if closed {
+			return 0, s.conn.closedError()
 		}
 	}
 }
@@ -2607,11 +2609,23 @@ func (s *Stream) write(p []byte, opts streams.WriteOptions) (int, error) {
 		if s.conn.perf != nil {
 			start = time.Now()
 		}
+		var aborted, closed bool
 		select {
 		case <-wait:
 		case <-changed:
 		case <-deadlineTimer(at):
 		case <-s.WriteAborted():
+			aborted = true
+		case <-s.conn.closed:
+			closed = true
+		}
+		if s.conn.perf != nil {
+			s.conn.recordWait(start, true)
+		}
+		if closed {
+			return total, s.conn.closedError()
+		}
+		if aborted {
 			if _, stopped := s.StopCode(); stopped {
 				return total, streams.ErrStopped
 			}
@@ -2619,12 +2633,6 @@ func (s *Stream) write(p []byte, opts streams.WriteOptions) (int, error) {
 				return total, s.conn.closedError()
 			}
 			return total, streams.ErrStreamClosed
-
-		case <-s.conn.closed:
-			return total, s.conn.closedError()
-		}
-		if s.conn.perf != nil {
-			s.conn.recordWait(start, true)
 		}
 	}
 	return total, nil

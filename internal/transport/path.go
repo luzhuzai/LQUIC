@@ -342,7 +342,8 @@ func recyclePackets(batch []OutboundDatagram) []OutboundDatagram {
 }
 
 func (c *Connection) keepBatchLocked(batch []OutboundDatagram) {
-	if len(batch) > 0 && cap(batch) <= 256 && cap(batch) > cap(c.spareBatch) {
+	// A queued writer can finish after abortStreamsLocked drops the spare.
+	if c.state < StateClosing && len(batch) > 0 && cap(batch) <= 256 && cap(batch) > cap(c.spareBatch) {
 		c.spareBatch = batch[:0]
 	} else if cap(batch) == batchSlots {
 		clear(batch[len(batch):cap(batch)])

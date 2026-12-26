@@ -1,8 +1,10 @@
 package recovery
 
 import (
+	"runtime"
 	"testing"
 	"time"
+	"weak"
 )
 
 func TestFlightPrefixReclamation(t *testing.T) {
@@ -72,4 +74,72 @@ func TestFlightAtHalfCapacityKeepsStorage(t *testing.T) {
 			t.Fatal(round, len(acked), len(lost), err)
 		}
 	}
+}
+
+func TestIdleFlightStorageBound(t *testing.T) {
+	for _, n := range []uint64{maxIdleFlight, maxIdleFlight + 1, 2048} {
+		c := New(1200, 0)
+		d := &c.spaces[Application]
+		for pn := range n {
+			send(t, c, Application, pn, epoch, NotECT)
+		}
+		var scratch []SentPacket
+		// A partial ACK must not disturb the surviving tail.
+		acked, lost, err := c.TakeAcknowledged(&scratch, Application, []Range{{Largest: n - 2}}, 0, nil, epoch.Add(time.Millisecond))
+		if err != nil || len(lost) != 0 || len(acked) != int(n-1) || len(d.sent) != 1 || cap(d.storage) < int(n) {
+			t.Fatal(n, err, "partial ACK")
+		}
+		clear(acked)
+		acked, lost, err = c.TakeAcknowledged(&scratch, Application, []Range{{Smallest: n - 1, Largest: n - 1}}, 0, nil, epoch.Add(2*time.Millisecond))
+		if err != nil || len(acked) != 1 || len(lost) != 0 || c.BytesInFlight() != 0 || len(d.sent) != 0 {
+			t.Fatal(n, err, "final ACK")
+		}
+		if n > maxIdleFlight {
+			if d.storage != nil || d.sent != nil {
+				t.Fatal(n, "oversized flight retained")
+			}
+		} else if cap(d.storage) != int(n) {
+			t.Fatal(n, "normal flight lost its storage")
+		}
+		if acked[0].Number != n-1 || acked[0].Frames[0] != n-1 {
+			t.Fatal("borrowed prefix changed")
+		}
+		clear(acked)
+		send(t, c, Application, n, epoch.Add(3*time.Millisecond), NotECT)
+		if len(d.sent) != 1 || d.sent[0].Number != n || c.BytesInFlight() != 1200 {
+			t.Fatal(n, "could not resume sending")
+		}
+	}
+}
+
+func TestLossCanReuseLargeFlight(t *testing.T) {
+	c := New(1200, 0)
+	d := &c.spaces[Application]
+	const n = maxIdleFlight + 2
+	for pn := range uint64(n - 1) {
+		send(t, c, Application, pn, epoch, NotECT)
+	}
+	send(t, c, Application, n-1, epoch.Add(9*time.Millisecond), NotECT)
+	before := cap(d.storage)
+	_, lost, err := c.OnAckReceived(Application, []Range{{Smallest: n - 1, Largest: n - 1}}, 0, epoch.Add(10*time.Millisecond))
+	if err != nil || len(lost) != n-1 || len(d.sent) != 0 || cap(d.storage) != before {
+		t.Fatal(err, len(lost), cap(d.storage))
+	}
+}
+
+// Hold the empty header live to exercise a cache hit deterministically.
+// A missing hint follows the same path as the first packet on a connection.
+func TestLargeFlightReuse(t *testing.T) {
+	c := New(1200, 0)
+	buf := make([]SentPacket, 0, maxIdleFlight+1)
+	c.idleFlight = weak.Make(&buf)
+	send(t, c, Handshake, 0, epoch, NotECT)
+	if cap(c.spaces[Handshake].storage) >= cap(buf) {
+		t.Fatal("handshake took application storage")
+	}
+	send(t, c, Application, 0, epoch, NotECT)
+	if &c.spaces[Application].sent[0] != &buf[:1][0] || c.idleFlight.Value() != nil {
+		t.Fatal("application did not consume its storage hint")
+	}
+	runtime.KeepAlive(&buf)
 }

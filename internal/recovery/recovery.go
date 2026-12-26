@@ -10,6 +10,7 @@ import (
 	"math/bits"
 	"sort"
 	"time"
+	"weak"
 
 	"github.com/luzhuzai/LQUIC/internal/congestion"
 	"github.com/luzhuzai/LQUIC/internal/protocol"
@@ -100,6 +101,7 @@ type Controller struct {
 	RTT                        RTTStats
 	Congestion                 Congestion
 	spaces                     [3]detector
+	idleFlight                 weak.Pointer[[]SentPacket] // reusable application storage, never packet state
 	maxAckDelay                time.Duration
 	granularity                time.Duration
 	handshakeConfirmed         bool
@@ -282,7 +284,7 @@ func (c *Controller) OnPacketSent(space Space, p SentPacket) error {
 	// number in a range and provide its RTT sample (RFC 9002 §5.1).
 	if p.InFlight {
 		if len(d.sent) == cap(d.sent) {
-			d.makeRoom()
+			c.makeRoom(d)
 		}
 		d.sent = append(d.sent, p)
 		// Prefer the last packet on equal timestamps. ACKs that consume
@@ -487,6 +489,17 @@ func (c *Controller) acknowledge(scratch *[]SentPacket, borrow bool, space Space
 	if advances {
 		c.processECN(d, ecn, newlyMarked, largestSentAt, now, flight)
 	}
+	// Retire an oversized history only after an ACK drains the flight.
+	// A loss about to refill it must keep its storage. A borrowed prefix
+	// remains valid through the caller's slice even after detaching here.
+	if len(d.sent) == 0 && cap(d.storage) > maxIdleFlight && len(acked) != 0 && space == Application {
+		// Keep a connection-private hint for the next burst, without a
+		// strong reference from an idle connection. The slice header lives
+		// separately so a collected hint can never revive a stale array.
+		idle := d.storage[:0]
+		c.idleFlight = weak.Make(&idle)
+		d.sent, d.storage = nil, nil
+	}
 	lost = c.detectLost(space, d, now, flight)
 	if len(acked) > 0 && c.bbr == nil {
 		c.onCongestionAck(acked, now, flight)
@@ -504,6 +517,10 @@ func (c *Controller) acknowledge(scratch *[]SentPacket, borrow bool, space Space
 // MaxAckScratch is the number of acknowledged packets that the transport
 // can retain as empty scratch between calls.
 const MaxAckScratch = 128
+
+// The 256 -> 384 -> 576 growth step crosses the Go large-object
+// threshold on 64-bit targets. Keep ordinary flights reusable.
+const maxIdleFlight = 384
 
 // The eligible packets are already in return order. Cap the view at the
 // new head so even append on the borrowed prefix cannot touch a live packet.
@@ -640,7 +657,11 @@ func (c *Controller) detectLost(space Space, d *detector, now time.Time, flight 
 		p := d.sent[end]
 		end++
 		if d.largestAcked-p.Number >= 3 || now.Sub(p.SentAt) >= delay {
-			lost = append(lost, p)
+			// Pack past a time-threshold hole without overwriting
+			// unvisited packets. An ordered loss run needs no writes.
+			if len(kept) != 0 {
+				d.sent[end-1-len(kept)] = p
+			}
 		} else {
 			kept = append(kept, p)
 			if !d.lossPending || p.SentAt.Before(d.earliestLoss) {
@@ -649,8 +670,12 @@ func (c *Controller) detectLost(space Space, d *detector, now time.Time, flight 
 			}
 		}
 	}
-	d.consume(end, kept)
-	if len(lost) > 0 {
+	if n := end - len(kept); n > 0 {
+		// Loss transfers ownership to the caller. Copy the packed prefix
+		// once before consume clears it and restores the surviving holes.
+		lost = make([]SentPacket, n)
+		copy(lost, d.sent[:n])
+		d.consume(end, kept)
 		if c.auto != nil && c.autoEligible(space, flight, now) {
 			c.auto.noteLoss(lost, now)
 		}
@@ -776,8 +801,17 @@ func (c *Controller) LossTime(space Space) time.Time {
 // Keep a contiguous ACK prefix without retaining a second flight of
 // headroom. Reclaim a consumed quarter before growing. A prefix
 // slide copies at most three live entries per newly available slot.
-func (d *detector) makeRoom() {
+func (c *Controller) makeRoom(d *detector) {
 	n, capacity := len(d.sent), cap(d.storage)
+	if capacity == 0 && d == &c.spaces[Application] && c.idleFlight != (weak.Pointer[[]SentPacket]{}) {
+		idle := c.idleFlight.Value()
+		c.idleFlight = weak.Pointer[[]SentPacket]{}
+		if idle != nil {
+			d.storage = *idle
+			d.sent = d.storage[:0]
+			return
+		}
+	}
 	if capacity > 0 && n <= capacity*3/4 {
 		copy(d.storage[:n], d.sent)
 		// consume already cleared the dead prefix. Only duplicate live
@@ -793,8 +827,8 @@ func (d *detector) makeRoom() {
 		case capacity < 256:
 			size = max(16, 2*n)
 		}
-		d.storage = make([]SentPacket, n, size)
-		copy(d.storage, d.sent)
+		d.storage = make([]SentPacket, 0, size)
+		copy(d.storage[:n], d.sent)
 	}
 	d.sent = d.storage[:n]
 }
@@ -996,14 +1030,15 @@ func (c *Controller) ProbePacket(space Space) (SentPacket, bool) {
 	if d == nil {
 		return SentPacket{}, false
 	}
-	var oldest SentPacket
-	found := false
-	for _, p := range d.sent {
-		if p.Retransmittable && len(p.Frames) > 0 && (!found || p.Number < oldest.Number) {
-			oldest, found = p, true
+	// Sent packet numbers are strictly increasing, including after
+	// compaction. A single eligible packet decides the probe.
+	for i := range d.sent {
+		p := &d.sent[i]
+		if p.Retransmittable && len(p.Frames) > 0 {
+			return *p, true
 		}
 	}
-	return oldest, found
+	return SentPacket{}, false
 }
 
 // EndStreamRecovery detaches the application packet history after the
@@ -1011,13 +1046,19 @@ func (c *Controller) ProbePacket(space Space) (SentPacket, bool) {
 // final congestion and RTT measurements intact for diagnostics and close
 // timing. Detached records can share payloads with probes or queued data.
 func (c *Controller) EndStreamRecovery() {
-	c.spaces[Application].clearFlight()
+	c.idleFlight = weak.Pointer[[]SentPacket]{}
+	d := &c.spaces[Application]
+	d.clearFlight()
+	// Once the endpoint stops processing application ACKs, its late
+	// feedback history no longer contributes delivery or RTT samples.
+	d.auxiliary, d.auxMax = nil, 0
 }
 
 // RejectEarlyData releases the 0-RTT flight before replay at 1-RTT. Invoke
 // on TLS rejection before sending a 1-RTT packet. Unlike discarding Initial
 // keys, this preserves the Application packet number history.
 func (c *Controller) RejectEarlyData() {
+	c.idleFlight = weak.Pointer[[]SentPacket]{}
 	d := c.state(Application)
 	c.dropFlight(Application, d)
 	d.lastAckElicit = time.Time{}
@@ -1233,6 +1274,11 @@ func (c *Controller) RewriteFrames(space Space, edit func(any) any) {
 			}
 		}
 		clear(p.Frames[len(kept):])
+		if len(kept) == 0 {
+			// The slice can point inside a STREAM carrier. Even an empty
+			// slice would keep its former data alive until ACK or loss.
+			kept = nil
+		}
 		p.Frames, p.Retransmittable = kept, len(kept) > 0
 		d.sent[pn] = p
 	}
