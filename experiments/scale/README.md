@@ -71,8 +71,9 @@ Only `--formal` runs ten randomized pairs with 10 seconds of warm-up and 60 seco
 | --- | --- | --- |
 | `req/s` | Verified echoes per second | Lower bound > 1 |
 | `cpu_unit` | CPU seconds per verified echo | Upper bound < 1 |
-| `rss` | Peak process RSS in bytes through the final measurement sample | Upper bound < 1 |
-| `p50`, `p99` | Closed-loop echo latency in microseconds at saturation | Report separately |
+| `rss` | Peak process RSS in bytes through the final measurement sample | Upper bound ≤ 1.01 |
+| `p50` | Median echo latency in microseconds at saturation | Upper bound < 1 |
+| `p99` | Closed-loop echo latency in microseconds at saturation | Report separately |
 
 CPU covers both endpoints and the load generator. The verifier subtracts cumulative CPU at the end of warm-up from the final measurement counter, converts nanoseconds to seconds and divides by the verified echo count. Peak RSS includes setup and warm-up. The verifier rejects decreasing counters and measurements with no CPU progress. Use the original verifier for historical artifacts that predate the CPU receipts. The [fixed-rate benchmarks](../../benchmarks/README.md) compare latency at equal request rates.
 

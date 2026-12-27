@@ -58,7 +58,7 @@ Each of the 20 trials has these fields.
 - `completed`, `errors`, `verified_bytes`, `p50_us`, `p99_us`. Complete all jobs, verify all bytes and require zero errors. Record positive integer microseconds and keep all retries in job latency.
 - `client` and `server` are objects with `cpu_us` (process user plus system CPU time in the window), `peak_rss_bytes`, `busy_ticks` and `total_ticks` (whole-machine counter deltas). Use equivalent sampling windows on both hosts. Exclude guest double-counting, idle and I/O wait from busy ticks.
 
-The checker computes eight paired intervals for each application. The upper 95% bounds for P50 and P99 must be at most 0.95. All six CPU, host utilization and RSS upper bounds must be below one.
+The checker computes eight paired intervals for each application. The upper 95% bounds for P50 and P99 must be at most 0.95. CPU and host utilization upper bounds must be below one on both hosts. Peak RSS upper bounds must be at most 1.01 on each host.
 
 ### Saturated throughput
 

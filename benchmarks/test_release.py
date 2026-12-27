@@ -119,7 +119,7 @@ class BusinessTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "overlaps"):
             release.application_intervals(self.record, dict(self.canary, rollback=dict(end=120)))
 
-    def test_no_resource_or_latency_ties(self):
+    def test_reject_resource_and_latency_regressions(self):
         for host in ("client", "server", None):
             for key in (["busy_ticks", "cpu_us", "peak_rss_bytes"] if host else ["p50_us", "p99_us"]):
                 with self.subTest(host=host, key=key):
@@ -127,7 +127,7 @@ class BusinessTest(unittest.TestCase):
                     for row in self.record["trials"]:
                         if row["side"] == "L" and row["round"] < 4:
                             sample = row[host] if host else row
-                            sample[key] = sample[key] * 100 // 95
+                            sample[key] = sample[key] * (102 if key == "peak_rss_bytes" else 100) // 95
                     with self.assertRaisesRegex(ValueError, "upper bound"):
                         self.check()
                     self.record = saved
@@ -144,7 +144,11 @@ class BusinessTest(unittest.TestCase):
         stretch = dict(throughput=dict(lower95=1.10), p50_us=dict(upper95=0.90),
                        p99_us=dict(upper95=0.90), server_rss=dict(upper95=0.999))
         self.assertEqual(release.failed_metrics(stretch, target=True), [])
-        for key in ("p50_us", "p99_us", "server_rss", "client_busy"):
+        for key in ("server_rss", "client_rss"):
+            for limit in (1, 1.01):
+                self.assertEqual(release.failed_metrics({key: dict(upper95=limit)}), [])
+            self.assertEqual(release.failed_metrics({key: dict(upper95=1.010001)}), [key])
+        for key in ("p50_us", "p99_us", "client_cpu", "client_busy"):
             result = {key: dict(upper95=0.951 if key.startswith("p") else 1)}
             self.assertEqual(release.failed_metrics(result), [key])
         # The median passes. The lower confidence bound must still block release.

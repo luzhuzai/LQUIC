@@ -105,19 +105,25 @@ class ReleaseAudit(unittest.TestCase):
     def test_endpoint_regression_cannot_hide_behind_better_total(self):
         for endpoint in ("client", "server"):
             def tie(r):
-                r.update({endpoint + "_cpu_s": 10, endpoint + "_rss": 100})
-                r.update(cpu_s=r["client_cpu_s"], cpu_unit=19 / r["completed"], rss=190)
+                r.update({endpoint + "_cpu_s": 10, endpoint + "_rss": 102})
+                r.update(cpu_s=r["client_cpu_s"], cpu_unit=19 / r["completed"], rss=192)
             _, failed = self.measure(change=tie)
-            self.assertEqual(failed, {f"rpc {endpoint}_{metric} upper bound 1.000000 >= 1"
-                                      for metric in ("rss", "cpu_unit")})
+            self.assertEqual(failed, {f"rpc {endpoint}_cpu_unit upper bound 1.000000 >= 1",
+                                      f"rpc {endpoint}_rss upper bound 1.02 > 1.01"})
+
+    def test_rss_allows_one_percent_including_the_boundary(self):
+        def at_limit(r):
+            r.update(client_rss=101, server_rss=101, rss=202)
+        for rate in (0, 9000):
+            self.assertEqual(self.measure(rate=rate, change=at_limit), (set(), set()))
 
     def test_total_is_also_a_gate(self):
-        def tie(r):
+        def regression(r):
             r.update(cpu_s=10, client_cpu_s=10, server_cpu_s=10, cpu_unit=20 / r["completed"],
-                     client_rss=100, server_rss=100, rss=200)
-        _, failed = self.measure(change=tie)
+                     client_rss=102, server_rss=101, rss=203)
+        _, failed = self.measure(change=regression)
         self.assertIn("rpc cpu_unit upper bound 1.000000 >= 1", failed)
-        self.assertIn("rpc rss upper bound 1.000000 >= 1", failed)
+        self.assertIn("rpc rss upper bound 1.015 > 1.01", failed)
 
     def test_missing_or_inconsistent_load_is_invalid(self):
         for change in (lambda r: r.pop("server_cpu_s"), lambda r: r.pop("client_rss"),

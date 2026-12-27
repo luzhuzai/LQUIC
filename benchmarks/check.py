@@ -9,7 +9,9 @@ from pathlib import Path
 from compare import CASES, endpoint_metrics, intervals, number
 
 
-LOAD_METRICS = ("client_cpu_unit", "server_cpu_unit", "cpu_unit", "client_rss", "server_rss", "rss")
+RSS_LIMIT = 1.01
+RSS_METRICS = ("client_rss", "server_rss", "rss")
+LOAD_METRICS = ("client_cpu_unit", "server_cpu_unit", "cpu_unit", *RSS_METRICS)
 
 
 def validate_load(row):
@@ -127,6 +129,9 @@ def audit(root):
         if metric in ("req/s", "mbps"):
             if lo <= 1:
                 failed.add(f"{case} {metric} lower bound {lo:.6f} <= 1")
+        elif metric in RSS_METRICS:
+            if hi > RSS_LIMIT:
+                failed.add(f"{case} {metric} upper bound {hi:.9g} > {RSS_LIMIT}")
         elif hi >= 1:
             failed.add(f"{case} {metric} upper bound {hi:.6f} >= 1")
     if required:

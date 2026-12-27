@@ -32,7 +32,7 @@ def records(side="L", minutes=0, index=0, sweeps=100, mode=v.BOUNDED):
         nonlocal cpu
         cpu += verified * (20000 if side == "L" else 25000)
         r = dict(Phase=phase, Cycle=1, EchoMode=mode, Connections=10000, Verified=verified, Elapsed=elapsed,
-                 P50=1000, P99=2000, PerSecond=verified * 1e9 / elapsed,
+                 P50=900 if side == "L" else 1000, P99=2000, PerSecond=verified * 1e9 / elapsed,
                  Usage=dict(BASE, FDs=10009, Sockets=10001, CPU=cpu, PeakRSS=rss),
                  Delta=dict(FDs=0, Sockets=0, Goroutines=0, LiveHeap=0))
         if phase != "measure":
@@ -88,9 +88,14 @@ class VerifyTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "throughput lower bound"):
                 self.check()
 
-    def test_load_limits_require_a_strict_win_on_both_metrics(self):
+    def test_only_peak_rss_permits_one_percent(self):
         good = {"req/s": dict(lower95=1.1), "cpu_unit": dict(upper95=.9), "rss": dict(upper95=.9)}
-        for metric in ("cpu_unit", "rss"):
+        good["p50"] = dict(upper95=.99)
+        for high in (1, 1.01):
+            v.check_target({**good, "rss": dict(upper95=high)})
+        with self.assertRaisesRegex(ValueError, "rss"):
+            v.check_target({**good, "rss": dict(upper95=1.010001)})
+        for metric in ("cpu_unit", "p50"):
             for high in (1, 1.01):
                 with self.subTest(metric=metric, high=high), self.assertRaisesRegex(ValueError, metric):
                     v.check_target({**good, metric: dict(ratio=.8, upper95=high)})

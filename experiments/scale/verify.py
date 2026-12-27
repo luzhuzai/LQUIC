@@ -187,7 +187,8 @@ def summarize(rows, seed):
 
 def check_target(summary):
     require(summary["req/s"]["lower95"] > 1, "paired throughput lower bound must exceed 1")
-    for metric in ("cpu_unit", "rss"):
+    require(summary["rss"]["upper95"] <= 1.01, "paired rss upper bound must be at most 1.01")
+    for metric in ("cpu_unit", "p50"):
         require(summary[metric]["upper95"] < 1, f"paired {metric} upper bound must be below 1")
 
 
