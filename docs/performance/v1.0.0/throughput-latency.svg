@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="928" height="588" viewBox="0 0 928 588" role="img" aria-labelledby="title desc">
+<title id="title">Throughput and HTTP/3 latency</title>
+<desc id="desc">Bars show the median paired change relative to quic-go. Throughput improves to the right and latency improves to the left.</desc>
+<g font-family="Arial, Helvetica, sans-serif" fill="#112841">
+<rect width="928" height="588" fill="#ffffff"/>
+<text x="28" y="44" font-size="30" font-weight="700" fill="#112841" text-anchor="start">Throughput and HTTP/3 latency</text>
+<text x="900" y="41" font-size="16" font-weight="700" fill="#405670" text-anchor="end">LINUX LOOPBACK</text>
+<text x="28" y="77" font-size="19" font-weight="400" fill="#405670" text-anchor="start">LQUIC vs quic-go v0.66.0   ·   10 pairs per workload   ·   0% means equal</text>
+<text x="28" y="123" font-size="17" font-weight="700" fill="#405670" text-anchor="start">Workload</text>
+<text x="666" y="123" font-size="17" font-weight="700" fill="#405670" text-anchor="end">Median</text>
+<text x="900" y="123" font-size="17" font-weight="700" fill="#405670" text-anchor="end">95% confidence interval</text>
+<text x="235" y="123" font-size="15" font-weight="400" fill="#405670" text-anchor="middle">−40%</text>
+<path d="M235 194L235 331" stroke="#d6e1eb" stroke-width="1"/>
+<path d="M235 394L235 572" stroke="#d6e1eb" stroke-width="1"/>
+<text x="295" y="123" font-size="15" font-weight="400" fill="#405670" text-anchor="middle">−20%</text>
+<path d="M295 194L295 331" stroke="#d6e1eb" stroke-width="1"/>
+<path d="M295 394L295 572" stroke="#d6e1eb" stroke-width="1"/>
+<text x="355" y="123" font-size="15" font-weight="400" fill="#405670" text-anchor="middle">0%</text>
+<path d="M355 194L355 331" stroke="#405670" stroke-width="2"/>
+<path d="M355 394L355 572" stroke="#405670" stroke-width="2"/>
+<text x="415" y="123" font-size="15" font-weight="400" fill="#405670" text-anchor="middle">+20%</text>
+<path d="M415 194L415 331" stroke="#d6e1eb" stroke-width="1"/>
+<path d="M415 394L415 572" stroke="#d6e1eb" stroke-width="1"/>
+<text x="475" y="123" font-size="15" font-weight="400" fill="#405670" text-anchor="middle">+40%</text>
+<path d="M475 194L475 331" stroke="#d6e1eb" stroke-width="1"/>
+<path d="M475 394L475 572" stroke="#d6e1eb" stroke-width="1"/>
+<text x="535" y="123" font-size="15" font-weight="400" fill="#405670" text-anchor="middle">+60%</text>
+<path d="M535 194L535 331" stroke="#d6e1eb" stroke-width="1"/>
+<path d="M535 394L535 572" stroke="#d6e1eb" stroke-width="1"/>
+<path d="M28 139L900 139" stroke="#d6e1eb" stroke-width="1"/>
+<text x="28" y="174" font-size="19" font-weight="700" fill="#007363" text-anchor="start">Full load   /   Throughput in requests per second   /   Higher is better</text>
+<path d="M28 345L900 345" stroke="#d6e1eb" stroke-width="1"/>
+<text x="28" y="378" font-size="19" font-weight="700" fill="#245ac2" text-anchor="start">Fixed load   /   Latency in microseconds   /   Lower is better</text>
+<text x="28" y="222" font-size="19" font-weight="700" fill="#112841" text-anchor="start">QUIC  64 KiB</text>
+<path d="M355 216L561.54 216" stroke="#007363" stroke-width="17"/>
+<text x="666" y="223" font-size="21" font-weight="700" fill="#007363" text-anchor="end">+68.85%</text>
+<text x="900" y="222" font-size="18" font-weight="400" fill="#405670" text-anchor="end">+68.27% to +69.24%</text>
+<text x="28" y="268" font-size="19" font-weight="700" fill="#112841" text-anchor="start">HTTP/3  64 KiB</text>
+<path d="M355 262L512.71 262" stroke="#007363" stroke-width="17"/>
+<text x="666" y="269" font-size="21" font-weight="700" fill="#007363" text-anchor="end">+52.57%</text>
+<text x="900" y="268" font-size="18" font-weight="400" fill="#405670" text-anchor="end">+51.81% to +53.81%</text>
+<text x="28" y="314" font-size="19" font-weight="700" fill="#112841" text-anchor="start">HTTP/3  1 KiB</text>
+<path d="M355 308L451.85 308" stroke="#007363" stroke-width="17"/>
+<text x="666" y="315" font-size="21" font-weight="700" fill="#007363" text-anchor="end">+32.28%</text>
+<text x="900" y="314" font-size="18" font-weight="400" fill="#405670" text-anchor="end">+30.84% to +33.92%</text>
+<text x="28" y="425" font-size="19" font-weight="700" fill="#112841" text-anchor="start">P50   64 KiB · 480/s</text>
+<path d="M355 419L301.48 419" stroke="#245ac2" stroke-width="17"/>
+<text x="666" y="426" font-size="21" font-weight="700" fill="#245ac2" text-anchor="end">−17.84%</text>
+<text x="900" y="425" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−18.54% to −17.32%</text>
+<text x="28" y="467" font-size="19" font-weight="700" fill="#112841" text-anchor="start">P99   64 KiB · 480/s</text>
+<path d="M355 461L309.38 461" stroke="#245ac2" stroke-width="17"/>
+<text x="666" y="468" font-size="21" font-weight="700" fill="#245ac2" text-anchor="end">−15.21%</text>
+<text x="900" y="467" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−16.00% to −14.72%</text>
+<text x="28" y="515" font-size="19" font-weight="700" fill="#112841" text-anchor="start">P50   1 KiB · 9,000/s</text>
+<path d="M355 509L288.27 509" stroke="#245ac2" stroke-width="17"/>
+<text x="666" y="516" font-size="21" font-weight="700" fill="#245ac2" text-anchor="end">−22.24%</text>
+<text x="900" y="515" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−23.14% to −21.67%</text>
+<text x="28" y="557" font-size="19" font-weight="700" fill="#112841" text-anchor="start">P99   1 KiB · 9,000/s</text>
+<path d="M355 551L220.18 551" stroke="#245ac2" stroke-width="17"/>
+<text x="666" y="558" font-size="21" font-weight="700" fill="#245ac2" text-anchor="end">−44.94%</text>
+<text x="900" y="557" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−45.59% to −43.81%</text>
+</g>
+</svg>

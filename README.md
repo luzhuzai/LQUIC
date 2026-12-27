@@ -2,20 +2,21 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
+[![v1.0.0](https://img.shields.io/badge/release-v1.0.0-136F63)](https://github.com/luzhuzai/LQUIC/releases/tag/v1.0.0)
 [![Native QUIC](https://github.com/luzhuzai/LQUIC/actions/workflows/native.yml/badge.svg?branch=main)](https://github.com/luzhuzai/LQUIC/actions/workflows/native.yml)
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](go.mod)
 [![MIT License](https://img.shields.io/badge/license-MIT-238636)](LICENSE)
 
 **QUIC v1, QUIC v2 and HTTP/3 in pure Go.** Serve an existing `http.Handler` over HTTP/3, exchange streams and datagrams on the same QUIC connection, or drive the protocol directly from your UDP event loop.
 
-[Quick start](#quick-start) · [HTTP/3](#http3) · [Native QUIC](#native-quic) · [Configuration](#configuration) · [Protocol support](#protocol-support) · [Interoperability](#interoperability) · [Security](SECURITY.md)
+[Quick start](#quick-start) · [Benchmarks](#performance-against-quic-go) · [Reproduce](#reproduce-the-benchmarks) · [HTTP/3](#http3) · [Native QUIC](#native-quic) · [Configuration](#configuration) · [Protocol support](#protocol-support) · [Interoperability](#interoperability) · [Security](SECURITY.md)
 
 ## Quick start
 
 The [main module](go.mod) requires Go 1.26.0 or later and suggests Go 1.27.5. Run a client and server on loopback with an ephemeral certificate. The example verifies the server identity and needs no external service.
 
 ```sh
-git clone https://github.com/luzhuzai/LQUIC.git
+git clone --branch v1.0.0 https://github.com/luzhuzai/LQUIC.git
 cd LQUIC
 go mod download
 go run ./examples/quic-lb
@@ -35,12 +36,11 @@ go test -count=1 -v -run '^TestStreamingDuplexAndTrailers$' ./http3
 The module path is `github.com/luzhuzai/LQUIC` and the root package is `lquic`. From the root of the clone, create a sibling module for the HTTP/3 example.
 
 ```sh
-revision=$(git rev-parse HEAD)
 cd ..
 mkdir lquic-demo
 cd lquic-demo
 go mod init example.com/lquic-demo
-go get "github.com/luzhuzai/LQUIC@$revision"
+go get github.com/luzhuzai/LQUIC@v1.0.0
 mkdir server client
 ```
 
@@ -331,9 +331,82 @@ Run these checks from the repository root. The [benchmark module](benchmarks/go.
 
 The [LQUIC client configuration for XQUIC tests](xquic_interop_test.go) includes a P-256 key share for the sample server. The library uses Go's default TLS groups.
 
+## Performance against quic-go
+
+On Linux loopback, LQUIC completed **32–69% more echoes per second** at saturation. With both stacks offered the same traffic, the 1 KiB HTTP/3 P50 fell from **241 to 186.5 µs** and P99 from **1,228 to 686.5 µs**. The 64 KiB HTTP/3 P50 and P99 fell by 17.84% and 15.21%. Memory results were mixed.
+
+These numbers come from [one GitHub Actions run](https://github.com/luzhuzai/LQUIC/actions/runs/52123064825) on [`13e9644`](https://github.com/luzhuzai/LQUIC/commit/13e9644499d7fdecfd70b77e3cc970aaa9745f4f), the transport and HTTP/3 implementation shipped in v1.0.0, against **quic-go v0.66.0**. Both endpoints ran the same stack in each trial. The five tests used separate Ubuntu 24.04 amd64 runners, Go 1.27.5, one connection, 16 workers and two Go processors per endpoint. The echoes use repeated bytes. LQUIC can share identical stream blocks, so results may differ with compressed files, diverse payloads or a real network.
+
+![Paired changes in maximum echo rate and fixed-load HTTP/3 P50 and P99, with 95% intervals](docs/performance/v1.0.0/throughput-latency.svg)
+
+### Throughput and latency
+
+Throughput counts verified echoes per second at saturation. Fixed-rate latency starts at the scheduled arrival and includes queueing through response verification. A lower latency is better.
+
+| Workload | Metric | LQUIC | quic-go | Paired change | 95% interval |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HTTP/3 · 1 KiB | echoes/s | 32,040 | 24,213 | +32.28% | +30.84% to +33.92% |
+| HTTP/3 · 64 KiB | echoes/s | 2,927 | 1,920 | +52.57% | +51.81% to +53.81% |
+| QUIC stream · 64 KiB | echoes/s | 6,251 | 3,699 | +68.85% | +68.27% to +69.24% |
+| HTTP/3 · 1 KiB · 9,000/s | P50 µs | 186.5 | 241 | −22.24% | −23.14% to −21.67% |
+| HTTP/3 · 1 KiB · 9,000/s | P99 µs | 686.5 | 1,228 | −44.94% | −45.59% to −43.81% |
+| HTTP/3 · 64 KiB · 480/s | P50 µs | 884 | 1,073 | −17.84% | −18.54% to −17.32% |
+| HTTP/3 · 64 KiB · 480/s | P99 µs | 1,518 | 1,788 | −15.21% | −16.00% to −14.72% |
+
+### CPU and peak memory
+
+CPU is the sum of both processes' CPU time per verified echo. RSS sums the two **individual process peaks**, including startup and warm-up. They may occur at different times. Each cell with two values lists LQUIC first, then quic-go.
+
+| Workload | CPU µs/echo | CPU change | Peak RSS MiB | RSS change |
+| --- | ---: | ---: | ---: | ---: |
+| HTTP/3 · 1 KiB · saturated | 87.1 / 111.6 | −22.02% | 39.59 / 40.33 | −1.70% |
+| HTTP/3 · 64 KiB · saturated | 1,011.6 / 1,604.1 | −37.01% | 42.78 / 46.88 | −8.42% |
+| QUIC stream · 64 KiB · saturated | 450.7 / 759.0 | −40.69% | 42.61 / 42.28 | +0.37% |
+| HTTP/3 · 1 KiB · 9,000/s | 215.4 / 256.9 | −16.11% | 38.57 / 39.06 | −1.67% |
+| HTTP/3 · 64 KiB · 480/s | 877.9 / 1,393.3 | −37.68% | 37.90 / 38.10 | −0.25% |
+
+The combined peak RSS change for saturated QUIC streams was +0.37% (95% interval −2.48% to +2.55%). At 480 HTTP/3 requests/s the server used 1.24% more peak RSS while the client used 1.72% less. The chart separates the two endpoints so you can budget memory for each process.
+
+![Peak RSS bounds for client, server and sum across the five workloads, relative to quic-go](docs/performance/v1.0.0/peak-rss.svg)
+
+### Connections and application workloads
+
+The [10,000-connection experiment](experiments/scale/README.md) used one process per stack, four Go processors, four LQUIC packet workers and 16 echo workers. Throughput was **26,132 vs 17,748 echoes/s** (+47.02%). P50 decreased 30.77%, P99 decreased 29.69%, CPU per echo decreased 32.40% and process peak RSS decreased 22.26%. This measures throughput with 10,000 connections open and 16 concurrent 64-byte exchanges.
+
+A separate [application replay](https://github.com/luzhuzai/LQUIC/actions/runs/52123308697) completed 12,800 measured jobs across both stacks on Linux loopback. Each project alternated small and large downloads at 10 jobs/s, with 4 seconds of warm-up and 32 seconds of measurement per trial. CPU includes start and shutdown and is divided by all 360 jobs including warm-up.
+
+| Application | Mixed P50 (95% interval) | Mixed P99 | CPU/job | Sum of peak RSS |
+| --- | ---: | ---: | ---: | ---: |
+| goproxy | −10.45% (−28.83% to +9.79%) | −21.08% | −32.41% | −3.25% |
+| go-containerregistry | −9.01% (−15.57% to +1.37%) | −23.70% | −30.24% | −5.08% |
+
+Both mixed P50 intervals include zero. With 160 small and 160 large jobs, P50 can be the slowest small job when their timings do not overlap. Treat the mixed median as sensitive to that boundary. Measure cross-host capacity separately with the [two-host setup](experiments/canary/README.md).
+
+### Reproduce the benchmarks
+
+Use a clean checkout on an idle Linux amd64 machine with Go 1.27.5, Python 3.9+, Git, Bash, UDP loopback and at least four available CPUs. Allow 16,384 open files, at least 10,001 ephemeral UDP ports and about three hours for a serial run. Use a new output path outside the checkout.
+
+```sh
+git clone --branch v1.0.0 https://github.com/luzhuzai/LQUIC.git LQUIC-v1
+cd LQUIC-v1
+./scripts/reproduce-v1.sh /tmp/lquic-v1-results
+```
+
+The [script](scripts/reproduce-v1.sh) runs the [five comparisons](.github/workflows/performance.yml) and the [scale test](.github/workflows/scale-paired.yml). Each scenario runs ten pairs in randomized order with seed 9369. Each side warms up for 10 seconds and measures for 60 seconds. The tables show each stack's median separately. Changes use the median of within-pair ratios minus one, so dividing the displayed medians may give a different number. The two-sided 95% intervals use 10,000 paired bootstrap resamples. Only the RSS decision uses rounding.
+
+Keep the output even if a target fails. A nonzero exit can indicate a missed target, invalid samples or an execution error. Inspect `matrix.log` and `scale.log`. To repeat only the 1 KiB latency experiment, use a fresh directory.
+
+```sh
+python3 -B benchmarks/compare.py /tmp/lquic-rpc-9000 --split --cases rpc \
+  --rate 9000 --procs 2 --rounds 10 --warm-seconds 10 --seconds 60 --histograms
+python3 -B benchmarks/check.py /tmp/lquic-rpc-9000
+```
+
+[Recorded measurements](docs/performance/v1.0.0/metrics.json) · [Replay and audit instructions](docs/performance/v1.0.0/README.md) · [Two-host setup](experiments/canary/README.md)
+
 ## Development
 
-**v1.0.0 is the next milestone after v0.4.0.** The [two-host Linux drills](experiments/canary/README.md) cover goproxy module downloads and go-containerregistry image pulls, including monitoring and rollback. The standard throughput target is a 5% lead over quic-go. On the designated 1.61 Gbit/s link, the [fixed-link profile](docs/release-validation.md#two-host-capacity-profiles) requires a verified goodput lower bound of 1,513.4 Mbit/s, a paired throughput median ratio of at least 1 and a lower bound of at least 0.99. Each application must reduce P50 and P99 by at least 5%. At equal load, both machines must use less process CPU per job and have lower host CPU utilization. Each peak RSS ratio must have an upper 95% confidence bound of at most 1.010 after rounding half up to three decimal places. The [release checks](docs/release-validation.md) use 95% intervals and require independent security review.
+For deployment planning, use the [validation guide](docs/release-validation.md) and [two-host Linux drills](experiments/canary/README.md) to test monitoring, rollback and capacity on your own network.
 
 - Set `server.Config.PacketWorkers` to run multiple packet schedulers on a single UDP port. Zero and one select the default single worker. Watch `srv.WorkerQueueDrops()` for full queues in multi-worker mode. See [scale tests](experiments/scale/README.md).
 - See [measured controller recommendations](docs/controller-selection.md) and the [Linux test profiles](experiments/network/PROFILES.md). Set `QUICConfig.CongestionControl` on the sender. The default `newreno` halves the window on loss. The optional `reno` retains 70% before applying the minimum window.

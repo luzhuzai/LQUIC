@@ -1,6 +1,6 @@
 # Release validation
 
-**v1.0.0 is the next milestone after v0.4.0.** The planned v0.5.0 work is included in v1.0.0. Simulate both pinned applications on the same two Linux machines. Public deployment, customer traffic and a separate production observation period are outside this milestone. Use the full Git commit to identify a candidate. Only [published releases](https://github.com/luzhuzai/LQUIC/releases) mark completed milestones.
+The [v1.0.0 measurements](performance/v1.0.0/README.md) accompany the first stable release after v0.4.0. This document describes the validation protocol and its targets. Simulate both pinned applications on the same two Linux machines. Public deployment, customer traffic and a separate production observation period are outside this milestone. Use the full Git commit to identify a candidate. Only [published releases](https://github.com/luzhuzai/LQUIC/releases) mark completed milestones.
 
 ## v1.0.0 acceptance
 
@@ -70,7 +70,7 @@ python3 -B benchmarks/check_release.py --private "$PRIVATE_DIR" --matrix "$MATRI
   --sha "$sha" --capacity-profile "${CAPACITY_PROFILE:-standard}"
 ```
 
-5. Check the original reports, reviewer independence, recorded thresholds and CI provenance before accepting the candidate. Automated validation establishes record consistency only. After acceptance the maintainer sets repository variable `LQUIC_V1_ACCEPTED_SHA` to that exact commit. The [publisher](../.github/workflows/publish.yml) requires this match and successful native and performance workflows on the same commit. Keep `release/v1.0.0`, the tag, release notes and tested commit aligned. Re-evaluate any changed candidate. Never move an existing release tag.
+5. Check the original reports, reviewer independence, recorded thresholds and CI provenance before accepting the candidate. Automated validation establishes record consistency only. For the standard v1.0.0 procedure, the maintainer records the accepted commit in `LQUIC_V1_ACCEPTED_SHA` after checking these records. The [publisher](../.github/workflows/publish.yml) defines the checks for each tag. Keep `release/v1.0.0`, the tag, release notes and tested commit aligned. Re-evaluate any changed candidate. Never move an existing release tag.
 
 ## Earlier milestones
 

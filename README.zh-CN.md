@@ -2,20 +2,21 @@
 
 [English](README.md) · **简体中文**
 
+[![v1.0.0](https://img.shields.io/badge/release-v1.0.0-136F63)](https://github.com/luzhuzai/LQUIC/releases/tag/v1.0.0)
 [![Native QUIC](https://github.com/luzhuzai/LQUIC/actions/workflows/native.yml/badge.svg?branch=main)](https://github.com/luzhuzai/LQUIC/actions/workflows/native.yml)
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](go.mod)
 [![MIT License](https://img.shields.io/badge/license-MIT-238636)](LICENSE)
 
 **LQUIC 用纯 Go 实现 QUIC v1、QUIC v2 和 HTTP/3。** 你可以通过 HTTP/3 复用现有的 `http.Handler`，在同一条 QUIC 连接上收发可靠流与不可靠数据报，也可以用自己的 UDP 事件循环驱动协议栈。
 
-[快速开始](#快速开始) · [HTTP/3](#http3) · [原生 QUIC](#原生-quic) · [配置与观测](#配置与观测) · [协议支持](#协议支持) · [互操作测试](#互操作测试) · [安全策略](SECURITY.md#报告安全问题)
+[快速开始](#快速开始) · [性能对比](#与-quic-go-的性能对比) · [复现实验](#复现性能实验) · [HTTP/3](#http3) · [原生 QUIC](#原生-quic) · [配置与观测](#配置与观测) · [协议支持](#协议支持) · [互操作测试](#互操作测试) · [安全策略](SECURITY.md#报告安全问题)
 
 ## 快速开始
 
 [主模块](go.mod) 要求 Go 1.26.0 或更新版本，建议使用 Go 1.27.5。以下命令在本机回环地址启动客户端和服务端，自动生成临时证书并验证服务端身份，无需连接外部服务。
 
 ```sh
-git clone https://github.com/luzhuzai/LQUIC.git
+git clone --branch v1.0.0 https://github.com/luzhuzai/LQUIC.git
 cd LQUIC
 go mod download
 go run ./examples/quic-lb
@@ -35,12 +36,11 @@ go test -count=1 -v -run '^TestStreamingDuplexAndTrailers$' ./http3
 模块路径为 `github.com/luzhuzai/LQUIC`，根包名为 `lquic`。从仓库根目录开始，在同级目录创建 HTTP/3 示例项目。
 
 ```sh
-revision=$(git rev-parse HEAD)
 cd ..
 mkdir lquic-demo
 cd lquic-demo
 go mod init example.com/lquic-demo
-go get "github.com/luzhuzai/LQUIC@$revision"
+go get github.com/luzhuzai/LQUIC@v1.0.0
 mkdir server client
 ```
 
@@ -331,9 +331,82 @@ Go 标准库 `crypto/tls.QUICConn` 负责 TLS 1.3 握手和密钥事件。LQUIC 
 
 [与 XQUIC 互通时](xquic_interop_test.go)，LQUIC 测试客户端为适配示例服务端显式提供 P-256 密钥份额。主库沿用 Go 的默认 TLS 组配置。
 
+## 与 quic-go 的性能对比
+
+在 Linux 回环测试中，LQUIC 满载每秒完成的回显次数提高了 **32% 至 69%**。同样每秒处理 9,000 个 1 KiB HTTP/3 请求时，P50 从 **241 降至 186.5 µs**，P99 从 **1,228 降至 686.5 µs**。64 KiB HTTP/3 请求的同载 P50 和 P99 分别降低了 17.84% 和 15.21%。内存表现随负载变化。
+
+数据来自[同一轮 GitHub Actions 实验](https://github.com/luzhuzai/LQUIC/actions/runs/52123064825)。实测提交为 [`13e9644`](https://github.com/luzhuzai/LQUIC/commit/13e9644499d7fdecfd70b77e3cc970aaa9745f4f)，其传输层与 HTTP/3 实现和 v1.0.0 相同，对照版本为 **quic-go v0.66.0**。每次实验的两端使用同一套协议栈。五个场景分别在 Ubuntu 24.04 amd64 运行器上执行，使用 Go 1.27.5、单连接、16 个并发工作协程，客户端和服务端各自设置 `GOMAXPROCS=2`。回显内容由重复字节构成，LQUIC 可以共享相同的流数据块。压缩文件、内容多样的请求及真实网络可能产生不同结果。
+
+![满载吞吐、同载 P50 和 P99 相对 quic-go 的变化及 95% 置信区间](docs/performance/v1.0.0/throughput-latency.svg)
+
+### 吞吐与延迟
+
+吞吐统计满载时每秒完成并校验的回显次数，越高越好。同载延迟从计划发起时刻计算至完整响应校验结束，包含排队时间，越低越好。
+
+| 场景 | 指标 | LQUIC | quic-go | 配对变化 | 95% 置信区间 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| HTTP/3 · 1 KiB | 次/秒 | 32,040 | 24,213 | +32.28% | +30.84% 至 +33.92% |
+| HTTP/3 · 64 KiB | 次/秒 | 2,927 | 1,920 | +52.57% | +51.81% 至 +53.81% |
+| 原生 QUIC 流 · 64 KiB | 次/秒 | 6,251 | 3,699 | +68.85% | +68.27% 至 +69.24% |
+| HTTP/3 · 1 KiB · 9,000 次/秒 | P50 µs | 186.5 | 241 | −22.24% | −23.14% 至 −21.67% |
+| HTTP/3 · 1 KiB · 9,000 次/秒 | P99 µs | 686.5 | 1,228 | −44.94% | −45.59% 至 −43.81% |
+| HTTP/3 · 64 KiB · 480 次/秒 | P50 µs | 884 | 1,073 | −17.84% | −18.54% 至 −17.32% |
+| HTTP/3 · 64 KiB · 480 次/秒 | P99 µs | 1,518 | 1,788 | −15.21% | −16.00% 至 −14.72% |
+
+### CPU 与峰值内存
+
+CPU 为每次成功回显消耗的两端进程 CPU 时间之和。RSS 为两个进程**各自峰值的和**，覆盖启动与预热。两个峰值可能出现在不同时刻。表内以斜线分隔的数据依次为 LQUIC 和 quic-go。
+
+| 场景 | CPU µs/次 | CPU 变化 | 峰值 RSS MiB | RSS 变化 |
+| --- | ---: | ---: | ---: | ---: |
+| HTTP/3 · 1 KiB · 满载 | 87.1 / 111.6 | −22.02% | 39.59 / 40.33 | −1.70% |
+| HTTP/3 · 64 KiB · 满载 | 1,011.6 / 1,604.1 | −37.01% | 42.78 / 46.88 | −8.42% |
+| 原生 QUIC 流 · 64 KiB · 满载 | 450.7 / 759.0 | −40.69% | 42.61 / 42.28 | +0.37% |
+| HTTP/3 · 1 KiB · 9,000 次/秒 | 215.4 / 256.9 | −16.11% | 38.57 / 39.06 | −1.67% |
+| HTTP/3 · 64 KiB · 480 次/秒 | 877.9 / 1,393.3 | −37.68% | 37.90 / 38.10 | −0.25% |
+
+原生 QUIC 满载两端合计 RSS 的配对中位变化为 +0.37%，95% 区间为 −2.48% 至 +2.55%。64 KiB HTTP/3 同载时，服务端 RSS 增加了 1.24%，客户端降低了 1.72%。下图分别展示两个端点及合计值，便于估算单端的内存需求。
+
+![五个场景的客户端、服务端及合计峰值 RSS 相对变化和区间](docs/performance/v1.0.0/peak-rss.svg)
+
+### 万连接与业务负载
+
+[万连接实验](experiments/scale/README.md)分别为每套协议栈启动一个进程，设置 `GOMAXPROCS=4`，LQUIC 使用 4 个包处理工作协程。两端均用 16 个工作协程收发 64 字节消息。保持 10,000 条连接时，每秒回显 **26,132 次对 17,748 次**，吞吐提高 47.02%。P50 降低 30.77%，P99 降低 29.69%，每次回显的 CPU 耗时降低 32.40%，进程峰值 RSS 降低 22.26%。
+
+独立的 [Linux 业务回环实验](https://github.com/luzhuzai/LQUIC/actions/runs/52123308697)在两个项目、两套协议栈上合计完成 12,800 个测量期任务。每个项目交替下载小文件与大文件，每秒 10 个任务。每轮预热 4 秒、测量 32 秒。CPU 包含启动与退出的开销，按包含预热的 360 个任务分摊。
+
+| 项目 | 混合 P50（95% 区间） | 混合 P99 | CPU/任务 | 合计峰值 RSS |
+| --- | ---: | ---: | ---: | ---: |
+| goproxy | −10.45%（−28.83% 至 +9.79%） | −21.08% | −32.41% | −3.25% |
+| go-containerregistry | −9.01%（−15.57% 至 +1.37%） | −23.70% | −30.24% | −5.08% |
+
+两个项目的混合 P50 区间都包含零。每轮恰有 160 个小任务和 160 个大任务，两类耗时完全分离时，混合 P50 就是最慢的小任务。解读混合 P50 时需考虑这种波动。跨主机容量应通过[双机实验](experiments/canary/README.md)单独测量。
+
+### 复现性能实验
+
+在空闲的 Linux amd64 主机上准备 Go 1.27.5、Python 3.9 或更高版本、Git、Bash、UDP 回环和至少 4 个可用 CPU。文件描述符上限应能提高到 16,384，临时 UDP 端口至少 10,001 个。串行运行建议预留约 3 小时。请使用干净的 Git 工作树，输出目录应位于仓库之外且尚不存在。
+
+```sh
+git clone --branch v1.0.0 https://github.com/luzhuzai/LQUIC.git LQUIC-v1
+cd LQUIC-v1
+./scripts/reproduce-v1.sh /tmp/lquic-v1-results
+```
+
+[复现脚本](scripts/reproduce-v1.sh)依次执行[五个常规场景](.github/workflows/performance.yml)与[万连接实验](.github/workflows/scale-paired.yml)。每个场景随机安排 10 对测试的先后顺序，种子为 9369。每侧每轮预热 10 秒、测量 60 秒。表中的绝对值为各自 10 轮的中位数。百分比先计算每对 LQUIC 与 quic-go 的比值，再取中位数减一，和表中两个绝对值直接相除可能略有差异。双侧 95% 置信区间采用 10,000 次配对自助重采样。只有 RSS 判定对最终上界进行舍入。
+
+脚本保留原始记录。若退出码非零，查看 `matrix.log` 和 `scale.log`，区分执行错误、样本有效性与指标判定。只复测 1 KiB 同载延迟时，可在仓库根目录运行以下命令，指定新的输出目录。
+
+```sh
+python3 -B benchmarks/compare.py /tmp/lquic-rpc-9000 --split --cases rpc \
+  --rate 9000 --procs 2 --rounds 10 --warm-seconds 10 --seconds 60 --histograms
+python3 -B benchmarks/check.py /tmp/lquic-rpc-9000
+```
+
+[完整统计数据](docs/performance/v1.0.0/metrics.json) · [原始记录复算与图表生成](docs/performance/v1.0.0/README.md) · [双机实验配置](experiments/canary/README.md)
+
 ## 开发
 
-**v0.4.0 之后直接进入 v1.0.0。** [Linux 双机灰度](experiments/canary/README.md)分别模拟 goproxy 模块下载和 go-containerregistry 镜像拉取，覆盖监控与回滚。标准环境要求吞吐相对 quic-go 至少提高 5%。指定的 [1.61 Gbit/s 固定链路](docs/performance_plan.md#4-v100-性能和机器负载验收)要求核验净载下界至少为 1,513.4 Mbit/s，吞吐配对比值中位数至少为 1，下界至少为 0.99。每个项目同载 P50 和 P99 各至少降低 5%，两端每任务 CPU 耗时和整机 CPU 忙碌率都必须更低，峰值常驻内存比值的 95% 置信区间上界四舍五入至三位小数后均不得超过 1.010。[发布验收](docs/release-validation.md)逐项检查 95% 置信区间，正式发布还需独立安全审查。
+部署前可参照[验证指南](docs/release-validation.md)和 [Linux 双机实验](experiments/canary/README.md)，在目标网络验证监控、回滚和实际容量。
 
 - 设置 `server.Config.PacketWorkers` 可在同一个 UDP 端口上启用多个调度器。零和一均使用默认单工作协程。多工作协程模式下，用 `srv.WorkerQueueDrops()` 观察队列溢出。详见[规模测试](experiments/scale/README.md)。
 - 参阅[拥塞控制选型与实测结果](docs/controller-selection.zh-CN.md)和 [Linux 测试配置](experiments/network/PROFILES.md)。发送端用 `QUICConfig.CongestionControl` 选择算法。默认 `newreno` 每次拥塞事件将窗口减半，`reno` 保留 70%，两者都保留最小窗口。

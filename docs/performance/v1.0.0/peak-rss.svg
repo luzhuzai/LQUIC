@@ -1,0 +1,160 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="928" height="818" viewBox="0 0 928 818" role="img" aria-labelledby="title desc">
+<title id="title">Peak RSS by endpoint</title>
+<desc id="desc">Dots show the median paired change in peak resident memory with 95% intervals. Rows distinguish client, server and sum of peaks. Lower is better.</desc>
+<g font-family="Arial, Helvetica, sans-serif" fill="#112841">
+<rect width="928" height="818" fill="#ffffff"/>
+<text x="28" y="44" font-size="30" font-weight="700" fill="#112841" text-anchor="start">Peak RSS by endpoint</text>
+<text x="900" y="41" font-size="16" font-weight="700" fill="#405670" text-anchor="end">LINUX LOOPBACK</text>
+<text x="28" y="77" font-size="19" font-weight="400" fill="#405670" text-anchor="start">LQUIC vs quic-go v0.66.0   ·   10 pairs per workload   ·   0% means equal</text>
+<path d="M28 115L68 115" stroke="#245ac2" stroke-width="3"/>
+<path d="M28 109L28 121" stroke="#245ac2" stroke-width="2"/>
+<path d="M68 109L68 121" stroke="#245ac2" stroke-width="2"/>
+<circle cx="48" cy="115" r="5" fill="#245ac2"/>
+<text x="80" y="121" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Client</text>
+<path d="M186 115L226 115" stroke="#007363" stroke-width="3"/>
+<path d="M186 109L186 121" stroke="#007363" stroke-width="2"/>
+<path d="M226 109L226 121" stroke="#007363" stroke-width="2"/>
+<circle cx="206" cy="115" r="5" fill="#007363"/>
+<text x="238" y="121" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Server</text>
+<path d="M344 115L384 115" stroke="#6a41a8" stroke-width="3"/>
+<path d="M344 109L344 121" stroke="#6a41a8" stroke-width="2"/>
+<path d="M384 109L384 121" stroke="#6a41a8" stroke-width="2"/>
+<circle cx="364" cy="115" r="5" fill="#6a41a8"/>
+<text x="396" y="121" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Sum</text>
+<text x="900" y="121" font-size="18" font-weight="700" fill="#112841" text-anchor="end">Lower is better</text>
+<path d="M28 141L900 141" stroke="#d6e1eb" stroke-width="1"/>
+<text x="28" y="171" font-size="17" font-weight="700" fill="#405670" text-anchor="start">Workload</text>
+<text x="200" y="171" font-size="17" font-weight="700" fill="#405670" text-anchor="start">Peak</text>
+<text x="666" y="171" font-size="17" font-weight="700" fill="#405670" text-anchor="end">Median</text>
+<text x="900" y="171" font-size="17" font-weight="700" fill="#405670" text-anchor="end">95% confidence interval</text>
+<text x="300" y="171" font-size="16" font-weight="400" fill="#405670" text-anchor="middle">−10%</text>
+<path d="M300 184L300 751" stroke="#d6e1eb" stroke-width="1"/>
+<text x="375" y="171" font-size="16" font-weight="400" fill="#405670" text-anchor="middle">−5%</text>
+<path d="M375 184L375 751" stroke="#d6e1eb" stroke-width="1"/>
+<text x="450" y="171" font-size="16" font-weight="400" fill="#405670" text-anchor="middle">0%</text>
+<path d="M450 184L450 751" stroke="#405670" stroke-width="2"/>
+<text x="525" y="171" font-size="16" font-weight="400" fill="#405670" text-anchor="middle">+5%</text>
+<path d="M525 184L525 751" stroke="#d6e1eb" stroke-width="1"/>
+<text x="28" y="218" font-size="19" font-weight="700" fill="#112841" text-anchor="start">QUIC  64 KiB</text>
+<text x="28" y="247" font-size="18" font-weight="400" fill="#405670" text-anchor="start">Full load</text>
+<text x="200" y="214" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Client</text>
+<path d="M409.96 208L480.14 208" stroke="#245ac2" stroke-width="3"/>
+<path d="M409.96 202L409.96 214" stroke="#245ac2" stroke-width="2"/>
+<path d="M480.14 202L480.14 214" stroke="#245ac2" stroke-width="2"/>
+<circle cx="430.53" cy="208" r="5" fill="#245ac2"/>
+<text x="666" y="214" font-size="19" font-weight="700" fill="#245ac2" text-anchor="end">−1.30%</text>
+<text x="900" y="214" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−2.67% to +2.01%</text>
+<text x="200" y="247" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Server</text>
+<path d="M393.85 241L547.94 241" stroke="#007363" stroke-width="3"/>
+<path d="M393.85 235L393.85 247" stroke="#007363" stroke-width="2"/>
+<path d="M547.94 235L547.94 247" stroke="#007363" stroke-width="2"/>
+<circle cx="461.89" cy="241" r="5" fill="#007363"/>
+<text x="666" y="247" font-size="19" font-weight="700" fill="#007363" text-anchor="end">+0.79%</text>
+<text x="900" y="247" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−3.74% to +6.53%</text>
+<text x="200" y="280" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Sum</text>
+<path d="M412.74 274L488.27 274" stroke="#6a41a8" stroke-width="3"/>
+<path d="M412.74 268L412.74 280" stroke="#6a41a8" stroke-width="2"/>
+<path d="M488.27 268L488.27 280" stroke="#6a41a8" stroke-width="2"/>
+<circle cx="455.57" cy="274" r="5" fill="#6a41a8"/>
+<text x="666" y="280" font-size="19" font-weight="700" fill="#6a41a8" text-anchor="end">+0.37%</text>
+<text x="900" y="280" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−2.48% to +2.55%</text>
+<path d="M28 298L900 298" stroke="#d6e1eb" stroke-width="1"/>
+<text x="28" y="333" font-size="19" font-weight="700" fill="#112841" text-anchor="start">HTTP/3  64 KiB</text>
+<text x="28" y="362" font-size="18" font-weight="400" fill="#405670" text-anchor="start">Full load</text>
+<text x="200" y="329" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Client</text>
+<path d="M302.84 323L345.91 323" stroke="#245ac2" stroke-width="3"/>
+<path d="M302.84 317L302.84 329" stroke="#245ac2" stroke-width="2"/>
+<path d="M345.91 317L345.91 329" stroke="#245ac2" stroke-width="2"/>
+<circle cx="325.7" cy="323" r="5" fill="#245ac2"/>
+<text x="666" y="329" font-size="19" font-weight="700" fill="#245ac2" text-anchor="end">−8.29%</text>
+<text x="900" y="329" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−9.81% to −6.94%</text>
+<text x="200" y="362" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Server</text>
+<path d="M303.29 356L342.16 356" stroke="#007363" stroke-width="3"/>
+<path d="M303.29 350L303.29 362" stroke="#007363" stroke-width="2"/>
+<path d="M342.16 350L342.16 362" stroke="#007363" stroke-width="2"/>
+<circle cx="322.67" cy="356" r="5" fill="#007363"/>
+<text x="666" y="362" font-size="19" font-weight="700" fill="#007363" text-anchor="end">−8.49%</text>
+<text x="900" y="362" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−9.78% to −7.19%</text>
+<text x="200" y="395" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Sum</text>
+<path d="M309.45 389L330.49 389" stroke="#6a41a8" stroke-width="3"/>
+<path d="M309.45 383L309.45 395" stroke="#6a41a8" stroke-width="2"/>
+<path d="M330.49 383L330.49 395" stroke="#6a41a8" stroke-width="2"/>
+<circle cx="323.7" cy="389" r="5" fill="#6a41a8"/>
+<text x="666" y="395" font-size="19" font-weight="700" fill="#6a41a8" text-anchor="end">−8.42%</text>
+<text x="900" y="395" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−9.37% to −7.97%</text>
+<path d="M28 413L900 413" stroke="#d6e1eb" stroke-width="1"/>
+<text x="28" y="448" font-size="19" font-weight="700" fill="#112841" text-anchor="start">HTTP/3  1 KiB</text>
+<text x="28" y="477" font-size="18" font-weight="400" fill="#405670" text-anchor="start">Full load</text>
+<text x="200" y="444" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Client</text>
+<path d="M411.65 438L425.19 438" stroke="#245ac2" stroke-width="3"/>
+<path d="M411.65 432L411.65 444" stroke="#245ac2" stroke-width="2"/>
+<path d="M425.19 432L425.19 444" stroke="#245ac2" stroke-width="2"/>
+<circle cx="419.96" cy="438" r="5" fill="#245ac2"/>
+<text x="666" y="444" font-size="19" font-weight="700" fill="#245ac2" text-anchor="end">−2.00%</text>
+<text x="900" y="444" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−2.56% to −1.65%</text>
+<text x="200" y="477" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Server</text>
+<path d="M414.45 471L441.79 471" stroke="#007363" stroke-width="3"/>
+<path d="M414.45 465L414.45 477" stroke="#007363" stroke-width="2"/>
+<path d="M441.79 465L441.79 477" stroke="#007363" stroke-width="2"/>
+<circle cx="429.45" cy="471" r="5" fill="#007363"/>
+<text x="666" y="477" font-size="19" font-weight="700" fill="#007363" text-anchor="end">−1.37%</text>
+<text x="900" y="477" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−2.37% to −0.55%</text>
+<text x="200" y="510" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Sum</text>
+<path d="M414.96 504L429.15 504" stroke="#6a41a8" stroke-width="3"/>
+<path d="M414.96 498L414.96 510" stroke="#6a41a8" stroke-width="2"/>
+<path d="M429.15 498L429.15 510" stroke="#6a41a8" stroke-width="2"/>
+<circle cx="424.45" cy="504" r="5" fill="#6a41a8"/>
+<text x="666" y="510" font-size="19" font-weight="700" fill="#6a41a8" text-anchor="end">−1.70%</text>
+<text x="900" y="510" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−2.34% to −1.39%</text>
+<path d="M28 528L900 528" stroke="#d6e1eb" stroke-width="1"/>
+<text x="28" y="563" font-size="19" font-weight="700" fill="#112841" text-anchor="start">HTTP/3  64 KiB</text>
+<text x="28" y="592" font-size="18" font-weight="400" fill="#405670" text-anchor="start">480 req/s</text>
+<text x="200" y="559" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Client</text>
+<path d="M421.21 553L433.83 553" stroke="#245ac2" stroke-width="3"/>
+<path d="M421.21 547L421.21 559" stroke="#245ac2" stroke-width="2"/>
+<path d="M433.83 547L433.83 559" stroke="#245ac2" stroke-width="2"/>
+<circle cx="424.13" cy="553" r="5" fill="#245ac2"/>
+<text x="666" y="559" font-size="19" font-weight="700" fill="#245ac2" text-anchor="end">−1.72%</text>
+<text x="900" y="559" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−1.92% to −1.08%</text>
+<text x="200" y="592" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Server</text>
+<path d="M438.41 586L478.89 586" stroke="#007363" stroke-width="3"/>
+<path d="M438.41 580L438.41 592" stroke="#007363" stroke-width="2"/>
+<path d="M478.89 580L478.89 592" stroke="#007363" stroke-width="2"/>
+<circle cx="468.64" cy="586" r="5" fill="#007363"/>
+<text x="666" y="592" font-size="19" font-weight="700" fill="#007363" text-anchor="end">+1.24%</text>
+<text x="900" y="592" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−0.77% to +1.93%</text>
+<text x="200" y="625" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Sum</text>
+<path d="M430.62 619L455.93 619" stroke="#6a41a8" stroke-width="3"/>
+<path d="M430.62 613L430.62 625" stroke="#6a41a8" stroke-width="2"/>
+<path d="M455.93 613L455.93 625" stroke="#6a41a8" stroke-width="2"/>
+<circle cx="446.23" cy="619" r="5" fill="#6a41a8"/>
+<text x="666" y="625" font-size="19" font-weight="700" fill="#6a41a8" text-anchor="end">−0.25%</text>
+<text x="900" y="625" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−1.29% to +0.40%</text>
+<path d="M28 643L900 643" stroke="#d6e1eb" stroke-width="1"/>
+<text x="28" y="678" font-size="19" font-weight="700" fill="#112841" text-anchor="start">HTTP/3  1 KiB</text>
+<text x="28" y="707" font-size="18" font-weight="400" fill="#405670" text-anchor="start">9,000 req/s</text>
+<text x="200" y="674" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Client</text>
+<path d="M412.53 668L440.85 668" stroke="#245ac2" stroke-width="3"/>
+<path d="M412.53 662L412.53 674" stroke="#245ac2" stroke-width="2"/>
+<path d="M440.85 662L440.85 674" stroke="#245ac2" stroke-width="2"/>
+<circle cx="428.18" cy="668" r="5" fill="#245ac2"/>
+<text x="666" y="674" font-size="19" font-weight="700" fill="#245ac2" text-anchor="end">−1.45%</text>
+<text x="900" y="674" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−2.50% to −0.61%</text>
+<text x="200" y="707" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Server</text>
+<path d="M416.99 701L443.97 701" stroke="#007363" stroke-width="3"/>
+<path d="M416.99 695L416.99 707" stroke="#007363" stroke-width="2"/>
+<path d="M443.97 695L443.97 707" stroke="#007363" stroke-width="2"/>
+<circle cx="432.93" cy="701" r="5" fill="#007363"/>
+<text x="666" y="707" font-size="19" font-weight="700" fill="#007363" text-anchor="end">−1.14%</text>
+<text x="900" y="707" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−2.20% to −0.40%</text>
+<text x="200" y="740" font-size="18" font-weight="400" fill="#112841" text-anchor="start">Sum</text>
+<path d="M418.72 734L440.23 734" stroke="#6a41a8" stroke-width="3"/>
+<path d="M418.72 728L418.72 740" stroke="#6a41a8" stroke-width="2"/>
+<path d="M440.23 728L440.23 740" stroke="#6a41a8" stroke-width="2"/>
+<circle cx="424.97" cy="734" r="5" fill="#6a41a8"/>
+<text x="666" y="740" font-size="19" font-weight="700" fill="#6a41a8" text-anchor="end">−1.67%</text>
+<text x="900" y="740" font-size="18" font-weight="400" fill="#405670" text-anchor="end">−2.09% to −0.65%</text>
+<path d="M28 758L900 758" stroke="#d6e1eb" stroke-width="1"/>
+<text x="28" y="792" font-size="17" font-weight="400" fill="#405670" text-anchor="start">Sum adds the two independent process peaks. All changes are relative to quic-go.</text>
+</g>
+</svg>
