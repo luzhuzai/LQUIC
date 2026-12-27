@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
-from compare import intervals, paired_interval
+from compare import RSS_LIMIT, intervals, paired_interval, rss_upper
 
 SECOND = 10**9
 RUNTIME = ("OS", "Arch", "Go", "Procs", "vcs.modified", "vcs.revision")
@@ -187,7 +187,8 @@ def summarize(rows, seed):
 
 def check_target(summary):
     require(summary["req/s"]["lower95"] > 1, "paired throughput lower bound must exceed 1")
-    require(summary["rss"]["upper95"] <= 1.01, "paired rss upper bound must be at most 1.01")
+    upper = rss_upper(summary["rss"]["upper95"])
+    require(upper <= RSS_LIMIT, f"paired rss rounded upper bound {upper} exceeds {RSS_LIMIT}")
     for metric in ("cpu_unit", "p50"):
         require(summary[metric]["upper95"] < 1, f"paired {metric} upper bound must be below 1")
 

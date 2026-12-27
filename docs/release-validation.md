@@ -29,10 +29,12 @@ Use the median of per-pair LQUIC/quic-go ratios. Randomize order within each of 
 | --- | --- | --- |
 | Saturated capacity | 1 KiB and 64 KiB HTTP/3 echoes, 64 KiB native QUIC echo | Each requests/s lower bound > 1 |
 | Scheduled latency | 1 KiB HTTP/3 at 9,000 requests/s and 64 KiB at 480 requests/s | Each P50 and P99 upper bound < 1, from scheduled start through verified completion |
-| Resources in **all five** workloads | Separate client and server processes | For the client, server and their sums, CPU per request upper bounds < 1 and peak RSS upper bounds ≤ 1.01 |
-| [10,000 connections](../experiments/scale/README.md) | Identical bounded echo workers, one process per implementation | Throughput lower bound > 1, CPU per verified echo and P50 upper bounds < 1, peak RSS upper bound ≤ 1.01 |
+| Resources in **all five** workloads | Separate client and server processes | For the client, server and their sums, CPU per request upper bounds < 1 and peak RSS upper bounds ≤ 1.010 |
+| [10,000 connections](../experiments/scale/README.md) | Identical bounded echo workers, one process per implementation | Throughput lower bound > 1, CPU per verified echo and P50 upper bounds < 1, peak RSS upper bound ≤ 1.010 |
 | [Two-host application capacity](../tools/assurance/README.md#saturated-throughput) | Run each project separately with 16 continuous workers, alternating two fixed artifacts per cycle | Select the [capacity profile](#two-host-capacity-profiles) before testing. Use the same profile for both projects. |
-| Two-host application latency and load | Replay ten jobs per second on the same hosts, separate from the canary and capacity tests | Per project, P50 and P99 upper bounds ≤ 0.95. On both hosts CPU busy fraction and process CPU per job upper bounds < 1. Peak RSS upper bounds ≤ 1.01 |
+| Two-host application latency and load | Replay ten jobs per second on the same hosts, separate from the canary and capacity tests | Per project, P50 and P99 upper bounds ≤ 0.95. On both hosts CPU busy fraction and process CPU per job upper bounds < 1. Peak RSS upper bounds ≤ 1.010 |
+
+Only peak RSS uses a rounded decision. Round the final upper 95% bound of the LQUIC/quic-go ratio half up to three decimal places and compare it with 1.010. For example, 1.01009599 passes as 1.010 and 1.0105 fails as 1.011. Preserve the original bound. Never round samples or resampled medians before computing the interval. Throughput, latency and CPU decisions use unrounded bounds.
 
 A 10% improvement in both directions is an additional target. Report it separately when the throughput lower bound reaches 1.10 and both latency upper bounds are at most 0.90. Keep all resource and capacity requirements in force.
 

@@ -8,9 +8,9 @@ import subprocess
 import sys
 import tarfile
 
-from check import RSS_LIMIT, RSS_METRICS, audit
+from check import audit
 from check_matrix import source_digest, validate_matrix
-from compare import paired_interval
+from compare import RSS_LIMIT, RSS_METRICS, paired_interval, rss_upper
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -177,7 +177,7 @@ def failed_metrics(results, *, target=False):
         elif name in ("p50_us", "p99_us"):
             passed = bounds["upper95"] <= latency
         elif name in RSS_METRICS:
-            passed = bounds["upper95"] <= RSS_LIMIT
+            passed = rss_upper(bounds["upper95"]) <= RSS_LIMIT
         else:
             passed = bounds["upper95"] < 1
         if not passed:

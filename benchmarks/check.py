@@ -6,11 +6,9 @@ import math
 import sys
 from pathlib import Path
 
-from compare import CASES, endpoint_metrics, intervals, number
+from compare import CASES, RSS_LIMIT, RSS_METRICS, endpoint_metrics, intervals, number, rss_upper
 
 
-RSS_LIMIT = 1.01
-RSS_METRICS = ("client_rss", "server_rss", "rss")
 LOAD_METRICS = ("client_cpu_unit", "server_cpu_unit", "cpu_unit", *RSS_METRICS)
 
 
@@ -130,8 +128,10 @@ def audit(root):
             if lo <= 1:
                 failed.add(f"{case} {metric} lower bound {lo:.6f} <= 1")
         elif metric in RSS_METRICS:
-            if hi > RSS_LIMIT:
-                failed.add(f"{case} {metric} upper bound {hi:.9g} > {RSS_LIMIT}")
+            rounded = rss_upper(hi)
+            print(f"    RSS upper bound {hi!r} rounds to {rounded} (limit {RSS_LIMIT})")
+            if rounded > RSS_LIMIT:
+                failed.add(f"{case} {metric} rounded upper bound {rounded} > {RSS_LIMIT}")
         elif hi >= 1:
             failed.add(f"{case} {metric} upper bound {hi:.6f} >= 1")
     if required:

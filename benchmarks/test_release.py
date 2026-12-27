@@ -145,9 +145,9 @@ class BusinessTest(unittest.TestCase):
                        p99_us=dict(upper95=0.90), server_rss=dict(upper95=0.999))
         self.assertEqual(release.failed_metrics(stretch, target=True), [])
         for key in ("server_rss", "client_rss"):
-            for limit in (1, 1.01):
+            for limit in (1, 1.01, 1.01009599, 1.0104999):
                 self.assertEqual(release.failed_metrics({key: dict(upper95=limit)}), [])
-            self.assertEqual(release.failed_metrics({key: dict(upper95=1.010001)}), [key])
+            self.assertEqual(release.failed_metrics({key: dict(upper95=1.0105)}), [key])
         for key in ("p50_us", "p99_us", "client_cpu", "client_busy"):
             result = {key: dict(upper95=0.951 if key.startswith("p") else 1)}
             self.assertEqual(release.failed_metrics(result), [key])

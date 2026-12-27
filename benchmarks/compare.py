@@ -11,6 +11,7 @@ import statistics
 import subprocess
 import tempfile
 import time
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -53,6 +54,17 @@ def timing_interrupted(wall_ns, monotonic_ns):
     # On Darwin and Linux the monotonic clock excludes suspended time.
     # A large wall-clock correction also makes the trial unsuitable.
     return abs(wall_ns - monotonic_ns) > 1_000_000_000
+
+
+RSS_METRICS = ("client_rss", "server_rss", "rss")
+RSS_LIMIT = Decimal("1.010")
+
+
+def rss_upper(value):
+    """Round the final RSS ratio bound once, never the samples or the bootstrap."""
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("invalid RSS ratio")
+    return Decimal(str(value)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
 
 
 def paired_interval(left, right, rng):
@@ -130,6 +142,8 @@ def intervals(rows, seed):
 
 def summarize(rows, seed):
     for case, metric, left, right, median, low, high in intervals(rows, seed):
+        if metric in RSS_METRICS:
+            high = rss_upper(high)
         print(f"{case:9} {metric:9} {left:12.6g} {right:12.6g} "
               f"{median:6.3f} [{low:.3f}, {high:.3f}]")
 

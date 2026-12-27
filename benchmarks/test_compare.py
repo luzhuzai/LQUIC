@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 from check import audit
-from compare import intervals, number, timing_interrupted
+from compare import intervals, number, rss_upper, timing_interrupted
 from curve import capacities, stable
 
 
@@ -30,6 +30,14 @@ class Comparison(unittest.TestCase):
         left = dict(row("L", 1000), timing_interrupted=True)
         with self.assertRaises(ValueError):
             list(intervals([left, row("Q", 1000)], 0))
+
+    def test_rss_rounds_only_the_final_bound(self):
+        for value, want in [(1.01009599, "1.010"), (1.010499999, "1.010"),
+                            (1.0105, "1.011"), (1.01050001, "1.011")]:
+            self.assertEqual(str(rss_upper(value)), want)
+        for bad in (float("nan"), float("inf"), 0, -1):
+            with self.assertRaises(ValueError):
+                rss_upper(bad)
 
     def test_pair_order(self):
         pair = [row("Q", 40000), row("L", 50000)]
@@ -109,7 +117,7 @@ class ReleaseAudit(unittest.TestCase):
                 r.update(cpu_s=r["client_cpu_s"], cpu_unit=19 / r["completed"], rss=192)
             _, failed = self.measure(change=tie)
             self.assertEqual(failed, {f"rpc {endpoint}_cpu_unit upper bound 1.000000 >= 1",
-                                      f"rpc {endpoint}_rss upper bound 1.02 > 1.01"})
+                                      f"rpc {endpoint}_rss rounded upper bound 1.020 > 1.010"})
 
     def test_rss_allows_one_percent_including_the_boundary(self):
         def at_limit(r):
@@ -117,13 +125,21 @@ class ReleaseAudit(unittest.TestCase):
         for rate in (0, 9000):
             self.assertEqual(self.measure(rate=rate, change=at_limit), (set(), set()))
 
+    def test_rss_rounding_does_not_relax_cpu(self):
+        def close(r):
+            r.update(client_rss=102, server_rss=100, rss=202,
+                     client_cpu_s=10.0001, cpu_s=10.0001, cpu_unit=19.0001 / r["completed"])
+        _, failed = self.measure(change=close)
+        self.assertEqual(failed, {"rpc client_cpu_unit upper bound 1.000010 >= 1",
+                                  "rpc client_rss rounded upper bound 1.020 > 1.010"})
+
     def test_total_is_also_a_gate(self):
         def regression(r):
             r.update(cpu_s=10, client_cpu_s=10, server_cpu_s=10, cpu_unit=20 / r["completed"],
                      client_rss=102, server_rss=101, rss=203)
         _, failed = self.measure(change=regression)
         self.assertIn("rpc cpu_unit upper bound 1.000000 >= 1", failed)
-        self.assertIn("rpc rss upper bound 1.015 > 1.01", failed)
+        self.assertIn("rpc rss rounded upper bound 1.015 > 1.010", failed)
 
     def test_missing_or_inconsistent_load_is_invalid(self):
         for change in (lambda r: r.pop("server_cpu_s"), lambda r: r.pop("client_rss"),

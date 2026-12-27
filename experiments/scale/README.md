@@ -71,7 +71,7 @@ Only `--formal` runs ten randomized pairs with 10 seconds of warm-up and 60 seco
 | --- | --- | --- |
 | `req/s` | Verified echoes per second | Lower bound > 1 |
 | `cpu_unit` | CPU seconds per verified echo | Upper bound < 1 |
-| `rss` | Peak process RSS in bytes through the final measurement sample | Upper bound ≤ 1.01 |
+| `rss` | Peak process RSS in bytes through the final measurement sample | Upper bound ≤ 1.010 after rounding half up to three decimal places |
 | `p50` | Median echo latency in microseconds at saturation | Upper bound < 1 |
 | `p99` | Closed-loop echo latency in microseconds at saturation | Report separately |
 

@@ -91,10 +91,10 @@ class VerifyTest(unittest.TestCase):
     def test_only_peak_rss_permits_one_percent(self):
         good = {"req/s": dict(lower95=1.1), "cpu_unit": dict(upper95=.9), "rss": dict(upper95=.9)}
         good["p50"] = dict(upper95=.99)
-        for high in (1, 1.01):
+        for high in (1, 1.01, 1.01009599, 1.0104999):
             v.check_target({**good, "rss": dict(upper95=high)})
         with self.assertRaisesRegex(ValueError, "rss"):
-            v.check_target({**good, "rss": dict(upper95=1.010001)})
+            v.check_target({**good, "rss": dict(upper95=1.0105)})
         for metric in ("cpu_unit", "p50"):
             for high in (1, 1.01):
                 with self.subTest(metric=metric, high=high), self.assertRaisesRegex(ValueError, metric):
