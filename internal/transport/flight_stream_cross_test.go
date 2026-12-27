@@ -28,10 +28,10 @@ func TestFlightMTUProbeThenLoss(t *testing.T) {
 			t.Fatal(err)
 		}
 		p, ok := c.recovery.ProbePacket(recovery.Application)
-		if !ok || len(p.Frames) != 1 || p.Number != 0 {
+		if !ok || len(p.Frames.Values()) != 1 || p.Number != 0 {
 			t.Fatal("missing initial packet")
 		}
-		owner, ok := p.Frames[0].(*flightStream)
+		owner, ok := p.Frames.Values()[0].(*flightStream)
 		if !ok || !owner.Fin || !bytes.Equal(want, owner.Data) {
 			t.Fatal("expected single managed frame")
 		}
@@ -68,10 +68,10 @@ func TestFlightMTUProbeThenLoss(t *testing.T) {
 		got := bytes.Clone(want[:n])
 		for len(got) < len(want) {
 			pkt, found := c.recovery.ProbePacket(recovery.Application)
-			if !found || len(pkt.Frames) != 1 || pkt.Number < 4 {
+			if !found || len(pkt.Frames.Values()) != 1 || pkt.Number < 4 {
 				t.Fatal("missing repair", len(got))
 			}
-			f := mustStream(pkt.Frames[0])
+			f := mustStream(pkt.Frames.Values()[0])
 			if f.Offset != uint64(len(got)) || len(f.Data) == 0 || len(f.Data) > n || f.Fin != (len(got)+len(f.Data) == len(want)) {
 				t.Fatalf("bad split at %d, offset %d, len %d, FIN %v", len(got), f.Offset, len(f.Data), f.Fin)
 			}
@@ -106,10 +106,10 @@ func TestFlightPackedResetAndLoss(t *testing.T) {
 			t.Fatal(err)
 		}
 		p, ok := c.recovery.ProbePacket(recovery.Application)
-		if !ok || len(p.Frames) != 2 {
+		if !ok || len(p.Frames.Values()) != 2 {
 			t.Fatal("expected packed packet")
 		}
-		survivor, ok := p.Frames[1].(*flightStream)
+		survivor, ok := p.Frames.Values()[1].(*flightStream)
 		if !ok || survivor.StreamID != b.ID() {
 			t.Fatal("missing second stream")
 		}
@@ -117,7 +117,7 @@ func TestFlightPackedResetAndLoss(t *testing.T) {
 		if err := c.resetSendLocked(a.inner, 8, &prefix); err != nil {
 			t.Fatal(err)
 		}
-		if f := mustStream(p.Frames[0]); len(f.Data) != int(prefix) || f.Fin || p.Frames[1] != survivor {
+		if f := mustStream(p.Frames.Values()[0]); len(f.Data) != int(prefix) || f.Fin || p.Frames.Values()[1] != survivor {
 			t.Fatal("reset damaged the second stream")
 		}
 		if err := c.sendPTOProbeLocked(2); err != nil {
@@ -136,7 +136,7 @@ func TestFlightPackedResetAndLoss(t *testing.T) {
 		ackManagedPacket(t, c, 0)
 		ackManagedPacket(t, c, 4)
 		p, ok = c.recovery.ProbePacket(recovery.Application)
-		if !ok || p.Number != 5 || len(p.Frames) != 1 || p.Frames[0] != survivor || &p.Frames[0] != &survivor.single[0] || !survivor.Fin || !bytes.Equal(survivor.Data, data) {
+		if !ok || p.Number != 5 || len(p.Frames.Values()) != 1 || p.Frames.Single() != survivor || !survivor.Fin || !bytes.Equal(survivor.Data, data) {
 			t.Fatal("missing independent survivor")
 		}
 		ackManagedPacket(t, c, p.Number)
@@ -183,16 +183,16 @@ func TestFlightExtraPathPTOAndLateAck(t *testing.T) {
 		}
 		ackManagedPacket(t, c, 0)
 		p, ok := c.recovery.ProbePacket(recovery.Application)
-		if !ok || p.Number != 1 || len(p.Frames) != 1 || p.Frames[0] != owner || !owner.Fin || !bytes.Equal(owner.Data, want) {
+		if !ok || p.Number != 1 || len(p.Frames.Values()) != 1 || p.Frames.Values()[0] != owner || !owner.Fin || !bytes.Equal(owner.Data, want) {
 			t.Fatal("old path ACK retired the replacement")
 		}
 		ackManagedPacket(t, c, 1)
 		ackManagedPacket(t, c, 1)
 		p, ok = c.recovery.ProbePacket(recovery.Application)
-		if !ok || p.Number != 2 || len(p.Frames) != 1 {
+		if !ok || p.Number != 2 || len(p.Frames.Values()) != 1 {
 			t.Fatal("detached PTO packet was removed")
 		}
-		f, ok := p.Frames[0].(wire.StreamFrame)
+		f, ok := p.Frames.Values()[0].(wire.StreamFrame)
 		if !ok || !f.Fin || !bytes.Equal(f.Data, want) {
 			t.Fatal("probe no longer independent")
 		}

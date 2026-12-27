@@ -17,7 +17,7 @@ func TestOversizedAckReleasesPreviousScratch(t *testing.T) {
 	c.ackScratch = make([]recovery.SentPacket, 0, slots)
 	for i := range slots + 1 {
 		f := wire.StreamFrame{StreamID: 3, Offset: uint64(i) * 4096, Data: make([]byte, 4096), Length: true}
-		pkt := recovery.SentPacket{Number: uint64(i), Bytes: 4200, SentAt: time.Now(), AckEliciting: true, InFlight: true, Retransmittable: true, Frames: []any{f}}
+		pkt := recovery.SentPacket{Number: uint64(i), Bytes: 4200, SentAt: time.Now(), AckEliciting: true, InFlight: true, Retransmittable: true, Frames: recovery.OneFrame(f)}
 		if err := c.recovery.OnPacketSent(recovery.Application, pkt); err != nil {
 			t.Fatal(err)
 		}
@@ -29,7 +29,7 @@ func TestOversizedAckReleasesPreviousScratch(t *testing.T) {
 	}
 	var retained int
 	for _, pkt := range c.ackScratch[:cap(c.ackScratch)] {
-		for _, v := range pkt.Frames {
+		for _, v := range pkt.Frames.Values() {
 			retained += len(v.(wire.StreamFrame).Data)
 		}
 	}

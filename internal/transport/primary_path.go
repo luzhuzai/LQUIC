@@ -68,7 +68,7 @@ func (c *Connection) closePrimaryLocked(local bool, code uint64) error {
 	c.queueAppLocked(wire.PathAbandonFrame{PathID: 0, ErrorCode: code})
 	for _, ev := range c.recovery.ResetPath(now) {
 		for _, p := range ev.Packets {
-			c.requeueLocked(2, p.Frames)
+			c.requeueLocked(2, p.Frames.Values())
 		}
 	}
 	return nil

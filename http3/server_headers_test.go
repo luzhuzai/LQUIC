@@ -29,12 +29,12 @@ func TestRequestPseudoHeaderPresence(t *testing.T) {
 }
 
 func TestServerFieldNames(t *testing.T) {
-	if len(serverCanonicalNames) != len(serverWireNames) {
+	if len(commonCanonicalNames) != len(commonWireNames) {
 		t.Fatal("mismatched number of canonical and wire names")
 	}
-	for wire, key := range serverCanonicalNames {
+	for wire, key := range commonCanonicalNames {
 		if !validFieldName(wire) || isForbiddenHeader(wire) || wire == "host" ||
-			key != http.CanonicalHeaderKey(wire) || serverWireNames[key] != wire {
+			key != http.CanonicalHeaderKey(wire) || commonWireNames[key] != wire {
 			t.Errorf("invalid server field names %q / %q", wire, key)
 		}
 	}

@@ -30,7 +30,7 @@ func TestTerminalStreamFlight(t *testing.T) {
 				t.Fatal(err)
 			}
 			flight, ok := c.recovery.ProbePacket(recovery.Application)
-			if !ok || &mustStream(flight.Frames[0]).Data[0] != &snapshot[0] {
+			if !ok || &mustStream(flight.Frames.Values()[0]).Data[0] != &snapshot[0] {
 				t.Fatal("no outstanding snapshot")
 			}
 			submit(snapshot[1024:2048])
@@ -68,7 +68,7 @@ func TestTerminalStreamFlight(t *testing.T) {
 				t.Fatal("shutdown changed delivery statistics")
 			}
 			// A detached recovery record may still have another reader.
-			if !bytes.Equal(mustStream(flight.Frames[0]).Data, snapshot[:1024]) {
+			if !bytes.Equal(mustStream(flight.Frames.Values()[0]).Data, snapshot[:1024]) {
 				t.Fatal("modified borrowed data")
 			}
 		})
@@ -85,7 +85,7 @@ func TestTerminalReplayCopies(t *testing.T) {
 	c.earlyRequests = []EarlyStream{{Data: data}}
 	c.earlyFrames = []wire.Frame{frame}
 	for _, cc := range []*recovery.Controller{c.recovery, extra} {
-		p := recovery.SentPacket{SentAt: time.Now(), Bytes: 1100, AckEliciting: true, InFlight: true, Retransmittable: true, Early: cc == c.recovery, Frames: []any{frame}}
+		p := recovery.SentPacket{SentAt: time.Now(), Bytes: 1100, AckEliciting: true, InFlight: true, Retransmittable: true, Early: cc == c.recovery, Frames: recovery.OneFrame(frame)}
 		if err := cc.OnPacketSent(recovery.Application, p); err != nil {
 			t.Fatal(err)
 		}

@@ -74,7 +74,7 @@ func TestRecoveryAfterRepeatedServerInitialLoss(t *testing.T) {
 		for i := range 2 {
 			probe(recovery.Handshake)
 			p, ok := c.recovery.ProbePacket(recovery.Initial)
-			if !ok || p.Frames[0].(wire.CryptoFrame).Offset != uint64(900*i) {
+			if !ok || p.Frames.Values()[0].(wire.CryptoFrame).Offset != uint64(900*i) {
 				t.Fatalf("Handshake PTO %d did not advance Initial CRYPTO, cwnd=%d flight=%d pending=%d",
 					i, c.recovery.Congestion.Window, c.recovery.BytesInFlight(), len(c.pending))
 			}

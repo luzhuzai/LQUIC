@@ -201,7 +201,7 @@ func (p *peerControlState) readResponse(stream *transport.Stream, req *http.Requ
 }
 
 func contentLength(h http.Header) (int64, error) {
-	values := h.Values("Content-Length")
+	values := h["Content-Length"]
 	if len(values) == 0 {
 		return -1, nil
 	}
@@ -243,7 +243,7 @@ func parseTrailerDeclaration(value string, trailers http.Header) bool {
 
 func declaredTrailers(h http.Header) (http.Header, error) {
 	trailers := make(http.Header)
-	for _, v := range h.Values("Trailer") {
+	for _, v := range h["Trailer"] {
 		if !parseTrailerDeclaration(v, trailers) {
 			return nil, errors.New("http3: invalid trailer declaration")
 		}
@@ -395,7 +395,12 @@ func isTrailersTE(v string) bool {
 }
 
 func validValue(v string) bool {
-	return strings.Trim(v, " \t") == v && httpguts.ValidHeaderFieldValue(v)
+	// OWS is forbidden only at the edges. Interior tabs and obs-text
+	// still use the ordinary HTTP field value rules.
+	if len(v) > 0 && (v[0] == ' ' || v[0] == '\t' || v[len(v)-1] == ' ' || v[len(v)-1] == '\t') {
+		return false
+	}
+	return httpguts.ValidHeaderFieldValue(v)
 }
 
 func (p *peerControlState) writeTrailers(stream *transport.Stream, h http.Header) error {

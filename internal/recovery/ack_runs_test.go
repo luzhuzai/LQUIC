@@ -32,7 +32,7 @@ func TestAcknowledgedRuns(t *testing.T) {
 			if rng.Intn(4) == 0 {
 				continue
 			}
-			p := SentPacket{Number: uint64(i), Frames: []any{i}, SentAt: epoch.Add(time.Duration(i)), AckEliciting: true}
+			p := SentPacket{Number: uint64(i), Frames: OneFrame(i), SentAt: epoch.Add(time.Duration(i)), AckEliciting: true}
 			d.latest, d.latestPN = p.SentAt, p.Number
 			d.sent = append(d.sent, p)
 			if in {
@@ -51,7 +51,7 @@ func TestAcknowledgedRuns(t *testing.T) {
 				t.Fatalf("trial %d: got %d packets, want %d", trial, len(got), len(want))
 			}
 			for i, p := range got {
-				if p.Number != uint64(want[i]) || len(p.Frames) != 1 || p.Frames[0] != want[i] {
+				if p.Number != uint64(want[i]) || len(p.Frames.Values()) != 1 || p.Frames.Values()[0] != want[i] {
 					t.Fatalf("trial %d: slot %d changed: got %v want %d", trial, i, p, want[i])
 				}
 			}
@@ -62,7 +62,7 @@ func TestAcknowledgedRuns(t *testing.T) {
 			t.Fatalf("trial %d: latest send time changed", trial)
 		}
 		for i, p := range storage[:len(acked)] {
-			if p.Frames != nil || !p.SentAt.IsZero() {
+			if p.Frames.Values() != nil || !p.SentAt.IsZero() {
 				t.Fatalf("trial %d: consumed slot %d retained metadata", trial, i)
 			}
 		}
@@ -88,7 +88,7 @@ func TestCumulativeAckScratchCapacity(t *testing.T) {
 func TestPartialAckScratch(t *testing.T) {
 	c := New(1472, 0)
 	for pn := range uint64(512) {
-		if err := c.OnPacketSent(Application, SentPacket{Number: pn, Bytes: 1440, SentAt: epoch, AckEliciting: true, InFlight: true, Frames: []any{pn}}); err != nil {
+		if err := c.OnPacketSent(Application, SentPacket{Number: pn, Bytes: 1440, SentAt: epoch, AckEliciting: true, InFlight: true, Frames: OneFrame(pn)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -103,7 +103,7 @@ func TestPartialAckScratch(t *testing.T) {
 			t.Fatal("small ACK reallocated scratch")
 		}
 		for _, p := range acked {
-			if p.Number != next || p.Frames[0] != next {
+			if p.Number != next || p.Frames.Values()[0] != next {
 				t.Fatalf("packet %d missing", next)
 			}
 			next++

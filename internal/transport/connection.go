@@ -735,7 +735,7 @@ func (c *Connection) OnTimer(now time.Time) error {
 			if c.trace != nil {
 				c.trace.Packet("recovery:packet_lost", lostPacketType(space, packet), packet.Number, 0, packet.Bytes)
 			}
-			c.requeueLocked(space, packet.Frames)
+			c.requeueLocked(space, packet.Frames.Values())
 		}
 		if probe {
 			if err := c.sendPTOProbeLocked(space); err != nil && !errors.Is(err, errAmplificationBlocked) {
@@ -1799,7 +1799,8 @@ func (c *Connection) writeRouteLocked(level tlsquic.EncryptionLevel, frames []wi
 	}
 	ackEliciting := false
 	hasPadding := len(plain) > plainLen
-	var retrans []any
+	var retrans recovery.FrameSet
+	var packed []any
 	for i, f := range frames {
 		if f.FrameType() == 0 {
 			hasPadding = true
@@ -1809,16 +1810,17 @@ func (c *Connection) writeRouteLocked(level tlsquic.EncryptionLevel, frames []wi
 			switch f.(type) {
 			case wire.DatagramFrame, wire.PingFrame, wire.PathResponseFrame, wire.PathChallengeFrame:
 			default:
-				// Most packets start with an ACK. Only reserve recovery
-				// storage for the suffix that might need retransmission.
-				if retrans == nil {
-					if carrier, ok := f.(*flightStream); ok && i+1 == len(frames) {
-						retrans = carrier.single[:0]
-					} else {
-						retrans = make([]any, 0, len(frames)-i)
+				// Keep the first obligation on the packet. Only a
+				// second one needs storage for a packed suffix.
+				if retrans.Empty() {
+					retrans = recovery.OneFrame(f)
+				} else {
+					if packed == nil {
+						packed = retrans.Expand(len(frames) - i + 1)
 					}
+					packed[0] = f
+					packed = packed[1:]
 				}
-				retrans = append(retrans, f)
 			}
 		}
 	}
@@ -1875,7 +1877,7 @@ func (c *Connection) writeRouteLocked(level tlsquic.EncryptionLevel, frames []wi
 		cc.SetAppLimited(len(c.pending) <= consumed && cc.BytesInFlight()+size < cc.Congestion.Window/2)
 	}
 	sentAt := time.Now()
-	if err := cc.OnPacketSent(recovery.Space(space), recovery.SentPacket{Early: level == tlsquic.LevelEarly, MTUProbe: c.mtu.sending, ECN: mark, Number: pn, SentAt: sentAt, Bytes: len(packet), AckEliciting: ackEliciting, InFlight: inFlight, Retransmittable: len(retrans) > 0, Frames: retrans}); err != nil {
+	if err := cc.OnPacketSent(recovery.Space(space), recovery.SentPacket{Early: level == tlsquic.LevelEarly, MTUProbe: c.mtu.sending, ECN: mark, Number: pn, SentAt: sentAt, Bytes: len(packet), AckEliciting: ackEliciting, InFlight: inFlight, Retransmittable: !retrans.Empty(), Frames: retrans}); err != nil {
 		return err
 	}
 	ps.next++
@@ -2880,7 +2882,7 @@ func (c *Connection) handleAckLocked(level tlsquic.EncryptionLevel, space int, x
 		if c.trace != nil {
 			c.trace.Packet("recovery:packet_lost", lostPacketType(space, lp), lp.Number, qlogPath(r), lp.Bytes)
 		}
-		c.requeueLocked(space, lp.Frames)
+		c.requeueLocked(space, lp.Frames.Values())
 	}
 	return nil
 }

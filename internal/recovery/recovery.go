@@ -39,7 +39,7 @@ type Range = protocol.PacketRange
 // Frames is opaque to this package and is returned when the packet is lost.
 type SentPacket struct {
 	SentAt          time.Time
-	Frames          []any
+	Frames          FrameSet
 	Number          uint64
 	historyID       uint64
 	Bytes           int
@@ -293,7 +293,7 @@ func (c *Controller) OnPacketSent(space Space, p SentPacket) error {
 			d.latest, d.latestPN = p.SentAt, p.Number
 		}
 	} else {
-		p.Frames = nil
+		p.Frames = FrameSet{}
 		d.remember(p)
 	}
 	return nil
@@ -1034,7 +1034,7 @@ func (c *Controller) ProbePacket(space Space) (SentPacket, bool) {
 	// compaction. A single eligible packet decides the probe.
 	for i := range d.sent {
 		p := &d.sent[i]
-		if p.Retransmittable && len(p.Frames) > 0 {
+		if p.Retransmittable && !p.Frames.Empty() {
 			return *p, true
 		}
 	}
@@ -1267,19 +1267,8 @@ func (c *Controller) RewriteFrames(space Space, edit func(any) any) {
 		if !p.Retransmittable {
 			continue
 		}
-		kept := p.Frames[:0]
-		for _, f := range p.Frames {
-			if v := edit(f); v != nil {
-				kept = append(kept, v)
-			}
-		}
-		clear(p.Frames[len(kept):])
-		if len(kept) == 0 {
-			// The slice can point inside a STREAM carrier. Even an empty
-			// slice would keep its former data alive until ACK or loss.
-			kept = nil
-		}
-		p.Frames, p.Retransmittable = kept, len(kept) > 0
+		p.Frames.rewrite(edit)
+		p.Retransmittable = !p.Frames.Empty()
 		d.sent[pn] = p
 	}
 }

@@ -32,10 +32,10 @@ func sendTestChunk(t *testing.T, s *Stream, b *wire.SendChunk, want []byte) {
 func checkChunkPacket(t *testing.T, c *Connection, pn uint64, off int, want []byte, fin bool) recovery.SentPacket {
 	t.Helper()
 	p, ok := c.recovery.ProbePacket(recovery.Application)
-	if !ok || p.Number != pn || len(p.Frames) != 1 {
-		t.Fatalf("expected one STREAM in packet %d, got packet %d with %d frames", pn, p.Number, len(p.Frames))
+	if !ok || p.Number != pn || len(p.Frames.Values()) != 1 {
+		t.Fatalf("expected one STREAM in packet %d, got packet %d with %d frames", pn, p.Number, len(p.Frames.Values()))
 	}
-	f := mustStream(p.Frames[0])
+	f := mustStream(p.Frames.Values()[0])
 	if f.Offset != uint64(off) || f.Fin != fin || !bytes.Equal(f.Data, want) {
 		t.Fatalf("bad STREAM in packet %d: offset %d, length %d, FIN %v", pn, f.Offset, len(f.Data), f.Fin)
 	}
@@ -106,7 +106,7 @@ func TestWriteChunkPTO(t *testing.T) {
 		ackManagedPacket(t, c, 0)
 		p := checkChunkPacket(t, c, 1, 0, want, true)
 		// The producer still holds a reference, so comparing addresses is safe.
-		if &mustStream(p.Frames[0]).Data[0] == &b.Bytes()[0] {
+		if &mustStream(p.Frames.Values()[0]).Data[0] == &b.Bytes()[0] {
 			t.Fatal("probe aliases the original chunk")
 		}
 		ackManagedPacket(t, c, 1)
@@ -187,7 +187,7 @@ func TestWriteChunkReliableReset(t *testing.T) {
 		ackManagedPacket(t, c, 1)
 		p, ok := c.recovery.ProbePacket(recovery.Application)
 		reset := wire.ResetStreamAtFrame{StreamID: s.ID(), ErrorCode: 7, FinalSize: uint64(len(want)), ReliableSize: uint64(keep)}
-		if !ok || p.Number != 3 || len(p.Frames) != 1 || p.Frames[0] != reset {
+		if !ok || p.Number != 3 || len(p.Frames.Values()) != 1 || p.Frames.Values()[0] != reset {
 			t.Fatal("discarded suffix survived or reset was incorrect")
 		}
 		ackManagedPacket(t, c, 2)

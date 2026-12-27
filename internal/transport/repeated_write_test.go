@@ -57,10 +57,10 @@ func TestRepeatedWriteLateAck(t *testing.T) {
 		ackManagedPacket(t, c, 0)
 		ackManagedPacket(t, c, 2)
 		p, ok := c.recovery.ProbePacket(recovery.Application)
-		if !ok || p.Number != 4 || len(p.Frames) != 1 {
+		if !ok || p.Number != 4 || len(p.Frames.Values()) != 1 {
 			t.Fatal("missing retransmission")
 		}
-		f := mustStream(p.Frames[0])
+		f := mustStream(p.Frames.Values()[0])
 		if f.Offset != 0 || f.Fin || !bytes.Equal(f.Data, block) {
 			t.Fatal("sibling or late ACK changed first fragment")
 		}
@@ -85,10 +85,10 @@ func TestRepeatedWriteReliableReset(t *testing.T) {
 		}
 		for i, want := range [][]byte{block, block[:31]} {
 			p, ok := c.recovery.ProbePacket(recovery.Application)
-			if !ok || p.Number != uint64(i) || len(p.Frames) != 1 {
+			if !ok || p.Number != uint64(i) || len(p.Frames.Values()) != 1 {
 				t.Fatal("missing reliable prefix", i)
 			}
-			f := mustStream(p.Frames[0])
+			f := mustStream(p.Frames.Values()[0])
 			if f.Offset != uint64(i*len(block)) || f.Fin || !bytes.Equal(f.Data, want) {
 				t.Fatal("corrupted reliable prefix", i)
 			}

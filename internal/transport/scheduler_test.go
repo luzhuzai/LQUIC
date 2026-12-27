@@ -132,7 +132,7 @@ func TestCoalescedFINAndAck(t *testing.T) {
 		t.Fatal("combined packet", err)
 	}
 	p, ok := c.recovery.ProbePacket(recovery.Application)
-	if !ok || len(p.Frames) != 1 || !p.Frames[0].(wire.StreamFrame).Fin {
+	if !ok || len(p.Frames.Values()) != 1 || !p.Frames.Values()[0].(wire.StreamFrame).Fin {
 		t.Fatal(p)
 	}
 }

@@ -20,7 +20,7 @@ func TestBorrowedAckPrefix(t *testing.T) {
 			for _, c := range []*Controller{a, b} {
 				p := SentPacket{Number: start + i, SentAt: at.Add(time.Duration(i / 8)), Bytes: 1440, InFlight: inFlight, AckEliciting: inFlight}
 				if inFlight {
-					p.Frames = []any{i}
+					p.Frames = OneFrame(i)
 				}
 				if err := c.OnPacketSent(Application, p); err != nil {
 					t.Fatal(err)
@@ -52,7 +52,7 @@ func TestBorrowedAckPrefix(t *testing.T) {
 			t.Fatal("flight did not drain")
 		}
 		for i, p := range d.storage[:cap(d.storage)] {
-			if p.Frames != nil || !p.SentAt.IsZero() {
+			if p.Frames.Values() != nil || !p.SentAt.IsZero() {
 				t.Fatalf("retained packet %d", i)
 			}
 		}
@@ -66,7 +66,7 @@ func TestBorrowedAckWithHole(t *testing.T) {
 	const n = MaxAckScratch
 	scratch := make([]SentPacket, 0, n)
 	for i := range n + 2 {
-		p := SentPacket{Number: uint64(i), SentAt: epoch, Bytes: 1440, InFlight: true, AckEliciting: true, Frames: []any{i}}
+		p := SentPacket{Number: uint64(i), SentAt: epoch, Bytes: 1440, InFlight: true, AckEliciting: true, Frames: OneFrame(i)}
 		if err := c.OnPacketSent(Application, p); err != nil {
 			t.Fatal(err)
 		}
@@ -77,13 +77,13 @@ func TestBorrowedAckWithHole(t *testing.T) {
 		t.Fatal(err, len(lost), len(got), cap(scratch))
 	}
 	for i, p := range scratch[:cap(scratch)] {
-		if p.Frames != nil || got[i].Frames[0] != i {
+		if p.Frames.Values() != nil || got[i].Frames.Values()[0] != i {
 			t.Fatalf("scratch slot %d", i)
 		}
 	}
 	clear(got)
 	gap := c.spaces[Application].sent
-	if len(gap) != 1 || gap[0].Frames[0] != n || c.BytesInFlight() != 1440 {
+	if len(gap) != 1 || gap[0].Frames.Values()[0] != n || c.BytesInFlight() != 1440 {
 		t.Fatal("changed gap")
 	}
 	got, lost, err = c.TakeAcknowledged(&scratch, Application, []Range{{Largest: n + 1}}, 0, nil, epoch.Add(2*time.Millisecond))
@@ -126,7 +126,7 @@ func TestLatestPacketWithEqualSendTimes(t *testing.T) {
 func BenchmarkColdFlight(b *testing.B) {
 	for _, n := range []int{1, 4, 16, 32, 128, 733} {
 		b.Run(strconv.Itoa(n), func(b *testing.B) {
-			frames := []any{123}
+			frames := OneFrame(123)
 			b.ReportAllocs()
 			for b.Loop() {
 				c := New(1472, 0)
@@ -160,13 +160,13 @@ func BenchmarkColdFlight(b *testing.B) {
 func TestBorrowedAckOversizedScratch(t *testing.T) {
 	c := New(1472, 0)
 	for i := range uint64(2) {
-		if err := c.OnPacketSent(Application, SentPacket{Number: i, SentAt: epoch, Bytes: 1200, InFlight: true, AckEliciting: true, Frames: []any{i}}); err != nil {
+		if err := c.OnPacketSent(Application, SentPacket{Number: i, SentAt: epoch, Bytes: 1200, InFlight: true, AckEliciting: true, Frames: OneFrame(i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	scratch := make([]SentPacket, 0, MaxAckScratch+1)
 	got, lost, err := c.TakeAcknowledged(&scratch, Application, []Range{{Smallest: 1, Largest: 1}}, 0, nil, epoch.Add(time.Millisecond))
-	if err != nil || len(lost) != 0 || len(got) != 1 || got[0].Number != 1 || len(got[0].Frames) != 1 || got[0].Frames[0] != uint64(1) || c.BytesInFlight() != 1200 || cap(scratch) > MaxAckScratch {
+	if err != nil || len(lost) != 0 || len(got) != 1 || got[0].Number != 1 || len(got[0].Frames.Values()) != 1 || got[0].Frames.Values()[0] != uint64(1) || c.BytesInFlight() != 1200 || cap(scratch) > MaxAckScratch {
 		t.Fatalf("out-of-order ACK: got %v, lost %v, flight %d, cap %d, err %v", got, lost, c.BytesInFlight(), cap(scratch), err)
 	}
 	clear(got)

@@ -159,10 +159,7 @@ func (r *receiver) recv(fd uintptr) bool {
 	if v.owned != nil {
 		nameLen = 0
 	}
-	slots := len(v.data)
-	if r.groSlots != 0 {
-		slots = min(slots, int(r.groSlots))
-	}
+	slots := r.vectorWidth(len(v.data))
 	for {
 		for i := range slots {
 			h := &v.headers[i]
@@ -190,26 +187,44 @@ func (r *receiver) recv(fd uintptr) bool {
 	}
 }
 
-// A GRO message can contain an entire transmit burst. Budget messages
-// against the number of detached datagrams, not the advertised UDP MTU.
-// Four full messages still fit one 256 KiB burst. Every entry keeps its
-// full UDP length so shrinking the vector never truncates a datagram.
-const minGROSlots = readBatch / 4
+// recvmmsg may see a new peer or a very different aggregation ratio
+// immediately after a run of ordinary packets. Limit the first burst as
+// well as subsequent reads. Keep maxUDP bytes per slot even at the limit.
+const (
+	baseGROSlots  = readBatch / 4
+	maxGROSlots   = readBatch / 2
+	groByteBudget = 2 * (maxUDP + 1)
+)
 
+func (r *receiver) vectorWidth(available int) int {
+	if r.groSlots == 0 {
+		return available
+	}
+	return min(available, int(r.groSlots), maxGROSlots)
+}
+
+// Fan-out bounds the ordinary packet count. A large coalesced read can
+// exceed the same memory budget with far fewer packets, so also project
+// its observed wire bytes onto the next batch. Leave at least two slots
+// to distinguish a full read from a contended one-slot fallback.
 func (r *receiver) observeBatch() {
 	if r.groSlots == 0 {
 		return
 	}
-	target := readBatch
+	target := maxGROSlots
 	if packets := len(r.ready); packets > r.count {
-		target = max(minGROSlots, readBatch*r.count/packets)
+		target = min(target, max(baseGROSlots, readBatch*r.count/packets))
+		bytes := 0
+		for i := range r.count {
+			bytes += int(min(r.batch.headers[i].dataLen, maxUDP))
+		}
+		if bytes > 0 {
+			target = min(target, max(2, groByteBudget*r.count/bytes))
+		}
 	}
 	if target < int(r.groSlots) {
 		r.groSlots = uint8(target)
 	} else if r.count == int(r.groSlots) && r.count < target {
-		// Probe a wider vector only if the current one filled. This
-		// includes lighter aggregation after a burst but excludes short
-		// reads and the single-slot fallback used by concurrent readers.
 		r.groSlots++
 	}
 }
@@ -223,7 +238,7 @@ func (s *Socket) setupReceiver() {
 		s.rx.raw = s.raw
 		s.rx.connected = runtime.GOOS == "linux" && s.remote != nil
 		if s.gro {
-			s.rx.groSlots = minGROSlots
+			s.rx.groSlots = baseGROSlots
 		}
 		s.rx.read = s.rx.recv
 	}

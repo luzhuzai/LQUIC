@@ -23,11 +23,11 @@ func sendManagedFrame(t *testing.T) (*Stream, []byte) {
 		t.Fatal(err)
 	}
 	p, ok := c.recovery.ProbePacket(recovery.Application)
-	if !ok || len(p.Frames) != 1 || p.Number != 0 {
+	if !ok || len(p.Frames.Values()) != 1 || p.Number != 0 {
 		t.Fatal("missing first transmission")
 	}
-	f, ok := p.Frames[0].(*flightStream)
-	if !ok || &f.single[0] != &p.Frames[0] || !bytes.Equal(f.Data, data) || !f.Fin {
+	f, ok := p.Frames.Values()[0].(*flightStream)
+	if !ok || p.Frames.Single() != f || !bytes.Equal(f.Data, data) || !f.Fin {
 		t.Fatal("expected a single owned frame")
 	}
 	return st, data
@@ -51,14 +51,14 @@ func TestManagedPTOHasIndependentStorage(t *testing.T) {
 			}
 			ackManagedPacket(t, c, first)
 			p, ok := c.recovery.ProbePacket(recovery.Application)
-			if !ok || p.Number != 1-first || len(p.Frames) != 1 {
+			if !ok || p.Number != 1-first || len(p.Frames.Values()) != 1 {
 				t.Fatal(first, "missing other transmission")
 			}
-			_, owned := p.Frames[0].(*flightStream)
+			_, owned := p.Frames.Values()[0].(*flightStream)
 			if owned != (first == 1) {
 				t.Fatal("probe must be a separate value")
 			}
-			f := mustStream(p.Frames[0])
+			f := mustStream(p.Frames.Values()[0])
 			if !f.Fin || !bytes.Equal(f.Data, data) {
 				t.Fatal("ACK invalidated the remaining transmission")
 			}
@@ -75,7 +75,7 @@ func TestManagedLossTransfersOwnership(t *testing.T) {
 		st, data := sendManagedFrame(t)
 		c := st.conn
 		original, _ := c.recovery.ProbePacket(recovery.Application)
-		owner := original.Frames[0]
+		owner := original.Frames.Values()[0]
 		for i := 0; i < 3; i++ {
 			if err := c.sendPacketLocked(tlsquic.LevelApplication, []wire.Frame{wire.PingFrame{}}, false, c.paths.active, true); err != nil {
 				t.Fatal(err)
@@ -90,7 +90,7 @@ func TestManagedLossTransfersOwnership(t *testing.T) {
 		}
 		ackManagedPacket(t, c, 0)
 		p, ok := c.recovery.ProbePacket(recovery.Application)
-		if !ok || p.Number != 4 || len(p.Frames) != 1 || p.Frames[0] != owner || !bytes.Equal(mustStream(p.Frames[0]).Data, data) {
+		if !ok || p.Number != 4 || len(p.Frames.Values()) != 1 || p.Frames.Values()[0] != owner || !bytes.Equal(mustStream(p.Frames.Values()[0]).Data, data) {
 			t.Fatal("late ACK invalidated replacement transmission")
 		}
 		ackManagedPacket(t, c, 4)
@@ -105,14 +105,14 @@ func TestManagedReliableResetKeepsPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, ok := c.recovery.ProbePacket(recovery.Application)
-	if !ok || len(p.Frames) != 1 {
+	if !ok || len(p.Frames.Values()) != 1 {
 		t.Fatal("missing prefix")
 	}
-	owner, ok := p.Frames[0].(*flightStream)
-	if !ok || &owner.single[0] != &p.Frames[0] {
+	owner, ok := p.Frames.Values()[0].(*flightStream)
+	if !ok || p.Frames.Single() != owner {
 		t.Fatal("reset discarded the managed prefix carrier")
 	}
-	f := mustStream(p.Frames[0])
+	f := mustStream(p.Frames.Values()[0])
 	if f.Fin || !bytes.Equal(f.Data, data[:keep]) {
 		t.Fatal("lost reliable prefix")
 	}

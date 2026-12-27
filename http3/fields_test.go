@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/luzhuzai/LQUIC/internal/qpack"
+	"golang.org/x/net/http/httpguts"
 )
 
 func section(pairs ...string) []qpack.HeaderField {
@@ -359,5 +360,102 @@ func TestInterimResponseLimit(t *testing.T) {
 	}
 	if count != maxInterimResponses || !strings.Contains(err.Error(), "informational") {
 		t.Fatalf("%d interim responses: %v", count, err)
+	}
+}
+
+func TestSharedFieldNamesPreserveSemantics(t *testing.T) {
+	req, err := http.NewRequest("POST", "https://example.org/", strings.NewReader("body"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header["Content-Length"] = []string{"123"}
+	req.Header["Content-Type"] = []string{"text/plain"}
+	req.Header["X-oThEr"] = []string{"a", "b"}
+	fields, err := requestFields(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeRequest(fields)
+	if err != nil || got.ContentLength != 4 || got.Header.Get("Content-Type") != "text/plain" || strings.Join(got.Header.Values("X-Other"), ",") != "a,b" {
+		t.Fatalf("request %+v, err %v", got, err)
+	}
+	resp, err := decodeResponse(req, section(":status", "200", "content-type", "text/plain", "set-cookie", "a=1", "set-cookie", "b=2"))
+	if err != nil || resp.Status != "200 OK" || strings.Join(resp.Header.Values("Set-Cookie"), ",") != "a=1,b=2" {
+		t.Fatalf("response %+v, err %v", resp, err)
+	}
+	for _, bad := range [][]string{
+		{"Content-Type", "text/plain"}, {"content-type", " text/plain"}, {"cookie", "a\nb"}, {"capsule-protocol", "?1"},
+	} {
+		if _, err := decodeResponse(req, append(section(":status", "200"), section(bad...)...)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	req.Header["CaPsUlE-pRoToCoL"] = []string{"?1"}
+	if _, err := requestFields(req); err == nil {
+		t.Fatal("accepted capsule metadata on POST")
+	}
+}
+
+func TestHTTPFieldOctets(t *testing.T) {
+	for n := range 256 {
+		octet := string([]byte{byte(n)})
+		for _, value := range []string{octet + "a", "a" + octet, "a" + octet + "b"} {
+			want := strings.Trim(value, " \t") == value && httpguts.ValidHeaderFieldValue(value)
+			if validValue(value) != want {
+				t.Fatalf("unexpected field value validation for %q", value)
+			}
+		}
+	}
+	for _, name := range []string{"Key", "Hoſt", "X-\xff", "X-名", ":status", "", "X Test", "X\tTest"} {
+		req, _ := http.NewRequest("GET", "https://example.org/", nil)
+		req.Header[name] = []string{"v"}
+		if _, err := requestFields(req); err == nil {
+			t.Errorf("encoded invalid request field %q", name)
+		}
+		if _, err := responseFields(req.Header, 200, nil); err == nil {
+			t.Errorf("encoded invalid response field %q", name)
+		}
+		if _, err := decodeResponse(req, section(":status", "200", name, "v")); err == nil {
+			t.Errorf("decoded invalid response field %q", name)
+		}
+		if _, err := decodeRequest(section(":method", "GET", ":scheme", "https", ":authority", "example.org", ":path", "/", name, "v")); err == nil {
+			t.Errorf("decoded invalid request field %q", name)
+		}
+	}
+}
+
+func TestHTTPFieldRoundTripIsolation(t *testing.T) {
+	tr, base := testHTTP3(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Cookie") != "a=1; b=2" || req.Header.Get("Te") != "trailers" || req.Header.Get("X-Label") != "café\t1" {
+			t.Errorf("request headers %v", req.Header)
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header()["Set-Cookie"] = []string{"a=1", "b=2"}
+		w.Header().Set("X-Label", req.Header.Get("X-Label"))
+		w.Header().Set("Trailer", "X-Final")
+		_, _ = w.Write([]byte("done"))
+		w.Header().Set("X-Final", "yes")
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for range 3 {
+		req, _ := http.NewRequestWithContext(ctx, "GET", base+"/", nil)
+		req.Header["Cookie"] = []string{"a=1", "b=2"}
+		req.Header["TE"] = []string{"trailers"}
+		req.Header["X-lABel"] = []string{"café\t1"}
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || string(body) != "done" || strings.Join(resp.Header.Values("Set-Cookie"), ",") != "a=1,b=2" ||
+			resp.Header.Get("X-Label") != "café\t1" || resp.Trailer.Get("X-Final") != "yes" {
+			t.Fatalf("headers %v, trailer %v, body %q, err %v", resp.Header, resp.Trailer, body, err)
+		}
+		// The next exchange may reuse QPACK entries but cannot share
+		// mutable slices or maps with this response.
+		resp.Header["Set-Cookie"][0] = "changed"
+		resp.Trailer.Set("X-Final", "changed")
 	}
 }

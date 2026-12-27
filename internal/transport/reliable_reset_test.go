@@ -109,7 +109,7 @@ func TestResetTrimsPTOAndPendingUntilAcknowledged(t *testing.T) {
 		t.Fatal(err)
 	}
 	frame := wire.StreamFrame{StreamID: 3, Data: data, Fin: true, Length: true}
-	packet := recovery.SentPacket{Number: 0, Bytes: 1200, AckEliciting: true, InFlight: true, SentAt: time.Now(), Retransmittable: true, Frames: []any{frame}}
+	packet := recovery.SentPacket{Number: 0, Bytes: 1200, AckEliciting: true, InFlight: true, SentAt: time.Now(), Retransmittable: true, Frames: recovery.OneFrame(frame)}
 	if err = c.recovery.OnPacketSent(recovery.Application, packet); err != nil {
 		t.Fatal(err)
 	}
@@ -131,10 +131,10 @@ func TestResetTrimsPTOAndPendingUntilAcknowledged(t *testing.T) {
 			t.Fatal(c.pending[2].frame)
 		}
 		probe, ok := c.recovery.ProbePacket(recovery.Application)
-		if !ok || len(probe.Frames) != 1 || c.recovery.BytesInFlight() != 1200 {
+		if !ok || len(probe.Frames.Values()) != 1 || c.recovery.BytesInFlight() != 1200 {
 			t.Fatal("bad PTO candidate", probe)
 		}
-		for _, v := range []any{probe.Frames[0], c.pending[0].frame} {
+		for _, v := range []any{probe.Frames.Values()[0], c.pending[0].frame} {
 			p := v.(wire.StreamFrame)
 			if !bytes.Equal(data[:n], p.Data) || p.Fin {
 				t.Fatal("untrimmed frame", p)

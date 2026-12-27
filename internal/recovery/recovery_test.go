@@ -62,7 +62,7 @@ func send(t *testing.T, c *Controller, s Space, pn uint64, at time.Time, mark EC
 	t.Helper()
 	if err := c.OnPacketSent(s, SentPacket{
 		Number: pn, Bytes: 1200, InFlight: true, AckEliciting: true,
-		SentAt: at, Retransmittable: true, Frames: []any{pn}, ECN: mark,
+		SentAt: at, Retransmittable: true, Frames: OneFrame(pn), ECN: mark,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestProbeAndRejectedEarlyData(t *testing.T) {
 			send(t, c, Application, 0, epoch, NotECT)
 			send(t, c, Application, 1, epoch, NotECT)
 			p, ok := c.ProbePacket(Application)
-			if !ok || p.Number != 0 || len(p.Frames) != 1 || c.BytesInFlight() != 3600 {
+			if !ok || p.Number != 0 || len(p.Frames.Values()) != 1 || c.BytesInFlight() != 3600 {
 				t.Fatal(p, ok, c.BytesInFlight())
 			}
 			c.RejectEarlyData()

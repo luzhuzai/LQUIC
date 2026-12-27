@@ -16,7 +16,6 @@ import (
 	"github.com/luzhuzai/LQUIC/internal/qpack"
 	"github.com/luzhuzai/LQUIC/internal/transport"
 	"github.com/luzhuzai/LQUIC/internal/wire"
-	"golang.org/x/net/http/httpguts"
 )
 
 // A handler may replace fields on its request. Keep the original values
@@ -164,7 +163,7 @@ func (w *responseWriter) writeHeader(status int, first []byte, finishing bool) {
 	if !direct {
 		h = responseSnapshot(h)
 	}
-	if w.err = checkCapsuleHeaders(w.req.connect, h, status); w.err != nil {
+	if w.err = checkCanonicalCapsuleHeaders(w.req.connect, h, status); w.err != nil {
 		return
 	}
 	if status < 200 || status == http.StatusNoContent || isTunnel(w.req.connect, status) {
@@ -517,20 +516,6 @@ func (p *peerControlState) encodeResponse(stream *transport.Stream, h http.Heade
 	return p.encodeFields(stream, fields)
 }
 
-func responseFieldName(name string) string {
-	if lower := serverWireNames[name]; lower != "" {
-		return lower
-	}
-	if !httpguts.ValidHeaderFieldName(name) {
-		return ""
-	}
-	lower := strings.ToLower(name)
-	if forbiddenLowerHeader(lower) {
-		return ""
-	}
-	return lower
-}
-
 func responseFields(h http.Header, status int, fields []qpack.HeaderField) ([]qpack.HeaderField, error) {
 	if !validStatus(status) {
 		return nil, errors.New("http3: invalid response status")
@@ -545,8 +530,8 @@ func responseFields(h http.Header, status int, fields []qpack.HeaderField) ([]qp
 	fields = append(fields, qpack.HeaderField{Name: ":status", Value: value})
 	hasDate := false
 	for name, values := range h {
-		lower := responseFieldName(name)
-		if lower == "" {
+		lower := wireHeaderName(name)
+		if lower == "" || forbiddenLowerHeader(lower) {
 			return nil, errors.New("http3: invalid response header name")
 		}
 		for _, v := range values {

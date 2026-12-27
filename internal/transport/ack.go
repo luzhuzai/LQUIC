@@ -161,7 +161,7 @@ func (c *Connection) sendPTOProbeLocked(space int) error {
 	}
 	var frame wire.Frame = wire.PingFrame{}
 	if p, ok := c.recovery.ProbePacket(recovery.Space(space)); ok {
-		for _, v := range p.Frames {
+		for _, v := range p.Frames.Values() {
 			if f, ok := v.(wire.Frame); ok {
 				if cid, ok := f.(wire.NewConnectionIDFrame); ok {
 					if _, active := c.cids.local[cid.Sequence]; !active {

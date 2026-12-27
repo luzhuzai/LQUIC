@@ -286,3 +286,64 @@ func TestDecodeIntoStorage(t *testing.T) {
 		}
 	}
 }
+
+func TestOutstandingSectionOrderAndCancellation(t *testing.T) {
+	e := NewEncoder(io.Discard)
+	if err := e.Configure(4096, 1); err != nil {
+		t.Fatal(err)
+	}
+	send := func(id uint64, value string, dynamic bool) {
+		t.Helper()
+		block, err := e.Encode(id, []HeaderField{{Name: "x-tag", Value: value}}, MaxFieldSectionSize)
+		if err != nil || (block[0] != 0) != dynamic {
+			t.Fatalf("stream %d, block %x, dynamic %t, err %v", id, block, dynamic, err)
+		}
+	}
+	ack := func(id uint64, known uint64, pending int) {
+		t.Helper()
+		if err := e.feedback(0x80, id); err != nil || e.known != known || e.sections != pending {
+			t.Fatalf("ACK %d, known %d, pending %d, err %v", id, e.known, e.sections, err)
+		}
+	}
+	send(4, "first", true)
+	if err := e.feedback(0, 1); err != nil {
+		t.Fatal(err)
+	}
+	send(4, "second", true)
+	send(4, "first", true)
+	// The unconfirmed second section occupies the only blocked-stream
+	// slot even though the oldest and newest sections are confirmed.
+	if _, ok := e.referenceLimits(8); ok {
+		t.Fatal("lost blocked section behind the queue head")
+	}
+	ack(4, 1, 2)
+	if before, _ := e.referenceLimits(8); before != 0 {
+		t.Fatal("last reference stopped protecting the oldest entry")
+	}
+	ack(4, 2, 1)
+	if before, ok := e.referenceLimits(8); before != 0 || !ok {
+		t.Fatal("blocked-stream credit or eviction limit lost")
+	}
+	send(4, "second", true)
+	send(8, "second", true)
+	ack(4, 2, 2)
+	ack(4, 2, 1)
+	if err := e.feedback(0x80, 4); err == nil {
+		t.Fatal("accepted duplicate acknowledgment")
+	}
+	for range 255 {
+		send(12, "first", true)
+	}
+	send(16, "first", false)
+	for range 2 {
+		if err := e.feedback(0x40, 12); err != nil || e.sections != 1 {
+			t.Fatalf("cancel left %d pending sections, err %v", e.sections, err)
+		}
+	}
+	send(20, "first", true)
+	ack(8, 2, 1)
+	ack(20, 2, 0)
+	if len(e.pending) != 0 {
+		t.Fatal("retained acknowledged sections")
+	}
+}

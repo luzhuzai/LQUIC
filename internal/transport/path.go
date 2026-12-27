@@ -250,7 +250,7 @@ func (c *Connection) finishPathLocked() error {
 	if old.Remote.Addr() != v.path.Remote.Addr() || old.Local.Addr() != v.path.Local.Addr() {
 		for _, ev := range c.recovery.ResetPath(time.Now()) {
 			for _, pkt := range ev.Packets {
-				c.requeueLocked(int(ev.Space), pkt.Frames)
+				c.requeueLocked(int(ev.Space), pkt.Frames.Values())
 			}
 		}
 	}

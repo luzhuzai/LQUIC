@@ -21,7 +21,7 @@ func BenchmarkAcknowledgeFlight(b *testing.B) {
 			var pn uint64
 			var rs [2]Range
 			var scratch []SentPacket
-			frames := []any{123}
+			frames := OneFrame(123)
 			t := epoch
 			b.ReportAllocs()
 			for b.Loop() {

@@ -1,11 +1,16 @@
 package http3
 
-import "net/http"
+import (
+	"net/http"
+	"strings"
+
+	"golang.org/x/net/http/httpguts"
+)
 
 // Only ordinary fields that are legal in both directions belong here.
 // Pseudo-fields, Host, TE and connection-specific fields must go through
 // the full parser. Never cache arbitrary names from peers or handlers.
-var serverCanonicalNames, serverWireNames = func() (map[string]string, map[string]string) {
+var commonCanonicalNames, commonWireNames = func() (map[string]string, map[string]string) {
 	names := [...]string{
 		"accept", "accept-encoding", "accept-language", "accept-ranges",
 		"authorization", "cache-control", "content-disposition", "content-encoding",
@@ -21,3 +26,15 @@ var serverCanonicalNames, serverWireNames = func() (map[string]string, map[strin
 	}
 	return canonical, wire
 }()
+
+// Validate the original bytes before lowercasing. Unicode case folding can
+// otherwise turn an invalid HTTP name into a valid ASCII field.
+func wireHeaderName(name string) string {
+	if lower := commonWireNames[name]; lower != "" {
+		return lower
+	}
+	if !httpguts.ValidHeaderFieldName(name) {
+		return ""
+	}
+	return strings.ToLower(name)
+}

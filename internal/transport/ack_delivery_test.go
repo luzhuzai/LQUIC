@@ -11,8 +11,7 @@ import (
 
 func deliveredPacket(id, start uint64, data []byte, fin bool) recovery.SentPacket {
 	f := newFlightStream(wire.StreamFrame{StreamID: id, Offset: start, Data: data, Fin: fin})
-	f.single[0] = f
-	return recovery.SentPacket{Frames: f.single[:]}
+	return recovery.SentPacket{Frames: recovery.OneFrame(f)}
 }
 
 func TestAckDeliveryBoundaries(t *testing.T) {
@@ -41,9 +40,11 @@ func TestAckDeliveryBoundaries(t *testing.T) {
 		a.NeedsData(0, 2, false) || a.NeedsData(3, 6, true) || b.NeedsData(2, 6, true) {
 		t.Fatal("ACKs lost a FIN, crossed a stream boundary or covered a gap")
 	}
+	packed := recovery.OneFrame(wire.HandshakeDoneFrame{})
+	packed.Expand(2)[0] = wire.StreamFrame{StreamID: 3, Offset: 2, Data: []byte("c")}
 	c.applyAcknowledgedLocked([]recovery.SentPacket{
 		deliveredPacket(7, 0, []byte("ab"), false),
-		{Frames: []any{wire.HandshakeDoneFrame{}, wire.StreamFrame{StreamID: 3, Offset: 2, Data: []byte("c")}}},
+		{Frames: packed},
 	})
 	if !a.Complete() || !b.Complete() || !c.handshakeConfirmed {
 		t.Fatal("lost a control frame or failed to fill a delivery gap")

@@ -13,7 +13,7 @@ func TestFlightPrefixReclamation(t *testing.T) {
 		d := &c.spaces[Application]
 		sendPacket := func(n uint64) {
 			t.Helper()
-			p := SentPacket{Number: n, SentAt: epoch, Bytes: 1200, AckEliciting: true, InFlight: true, Retransmittable: true, Frames: []any{n}}
+			p := SentPacket{Number: n, SentAt: epoch, Bytes: 1200, AckEliciting: true, InFlight: true, Retransmittable: true, Frames: OneFrame(n)}
 			if err := c.OnPacketSent(Application, p); err != nil {
 				t.Fatal(err)
 			}
@@ -38,13 +38,13 @@ func TestFlightPrefixReclamation(t *testing.T) {
 		}
 		for i, p := range now {
 			if i > remaining {
-				if p.Frames != nil || !p.SentAt.IsZero() {
+				if p.Frames.Values() != nil || !p.SentAt.IsZero() {
 					t.Fatal("stale reference", remaining, i)
 				}
 				continue
 			}
 			want := uint64(16 - remaining + i)
-			if p.Number != want || len(p.Frames) != 1 || p.Frames[0] != want {
+			if p.Number != want || len(p.Frames.Values()) != 1 || p.Frames.Values()[0] != want {
 				t.Fatal("changed order", remaining, i, p)
 			}
 		}
@@ -101,7 +101,7 @@ func TestIdleFlightStorageBound(t *testing.T) {
 		} else if cap(d.storage) != int(n) {
 			t.Fatal(n, "normal flight lost its storage")
 		}
-		if acked[0].Number != n-1 || acked[0].Frames[0] != n-1 {
+		if acked[0].Number != n-1 || acked[0].Frames.Values()[0] != n-1 {
 			t.Fatal("borrowed prefix changed")
 		}
 		clear(acked)

@@ -69,10 +69,10 @@ func TestOutgoingAckRecoveryAndFeedback(t *testing.T) {
 			t.Fatal(err)
 		}
 		pkt, ok := c.recovery.ProbePacket(recovery.Application)
-		if !ok || len(pkt.Frames) != 1 || len(c.out) != 1 || ps.ackPending || ps.feedback == nil || c.perf.ACKOnly != 0 || c.perf.Frames != 2 {
+		if !ok || len(pkt.Frames.Values()) != 1 || len(c.out) != 1 || ps.ackPending || ps.feedback == nil || c.perf.ACKOnly != 0 || c.perf.Frames != 2 {
 			t.Fatal("ACK not combined or retained by recovery")
 		}
-		sf, ok := outgoingStream(pkt.Frames[0])
+		sf, ok := outgoingStream(pkt.Frames.Values()[0])
 		if !ok || !sf.Fin || !bytes.Equal(sf.Data, data) {
 			t.Fatal("missing STREAM payload")
 		}

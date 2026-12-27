@@ -190,7 +190,7 @@ func TestConnectedHandoffClearsUnusedTail(t *testing.T) {
 // The socket starts conservatively when GRO is enabled. A short read
 // or single-slot fallback must not enlarge a live vector under pressure.
 func TestVectorBudgetFollowsDetachedPackets(t *testing.T) {
-	var r receiver
+	r := receiver{batch: new(receiveVector)}
 	batch := func(count, packets, want int) {
 		t.Helper()
 		r.count = count
@@ -204,17 +204,29 @@ func TestVectorBudgetFollowsDetachedPackets(t *testing.T) {
 	r.groSlots = readBatch
 	batch(readBatch, readBatch*2, readBatch/2)
 	batch(1, 1, readBatch/2)
-	batch(8, 100, minGROSlots)
-	batch(1, 64, minGROSlots)
-	batch(2, 4, minGROSlots)
-	for n := minGROSlots; n < readBatch/2; n++ {
+	batch(8, 100, baseGROSlots)
+	batch(1, 64, baseGROSlots)
+	batch(2, 4, baseGROSlots)
+	for n := baseGROSlots; n < readBatch/2; n++ {
 		batch(n, 2*n, n+1)
 	}
 	batch(readBatch/2, readBatch, readBatch/2)
-	for n := readBatch / 2; n < readBatch; n++ {
+	batch(maxGROSlots, maxGROSlots, maxGROSlots)
+
+	// The same fan-out at two MTUs should spend different byte budgets.
+	for i := range maxGROSlots {
+		setVectorLength(&r.batch.headers[i].dataLen, 12*1400)
+	}
+	batch(maxGROSlots, maxGROSlots*12, baseGROSlots)
+	for i := range maxGROSlots {
+		setVectorLength(&r.batch.headers[i].dataLen, 12*4096)
+	}
+	batch(baseGROSlots, baseGROSlots*12, 2)
+	batch(1, 1, 2)
+	for n := 2; n < maxGROSlots; n++ {
 		batch(n, n, n+1)
 	}
-	batch(readBatch, readBatch, readBatch)
+	batch(maxGROSlots, maxGROSlots, maxGROSlots)
 }
 
 // Exercise the reduced width on both supported platforms. The packet
@@ -235,7 +247,7 @@ func TestVectorBudgetPreservesDatagrams(t *testing.T) {
 	if rx.rx.raw == nil {
 		t.Skip("no vector receiver")
 	}
-	rx.rx.groSlots = minGROSlots
+	rx.rx.groSlots = baseGROSlots
 	if err := server.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -249,12 +261,29 @@ func TestVectorBudgetPreservesDatagrams(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if i == 0 && rx.rx.count > minGROSlots {
+		if i == 0 && rx.rx.count > baseGROSlots {
 			t.Fatal("first vector exceeded budget", rx.rx.count)
 		}
 		if !bytes.Equal(b, bytes.Repeat([]byte{byte(i)}, 5000+i)) {
 			t.Fatalf("packet %d corrupted or misordered, length %d", i, len(b))
 		}
 		ReleaseDatagram(b)
+	}
+}
+
+// A quiet GRO socket can abruptly receive eight full-size aggregates.
+// Assert the physical bound independently of the feedback after that read.
+func TestVectorBurstBound(t *testing.T) {
+	for _, tc := range []struct{ gro, available, want int }{
+		{0, readBatch, readBatch}, {0, 1, 1}, {readBatch, readBatch, maxGROSlots},
+		{2, readBatch, 2}, {maxGROSlots, 1, 1},
+	} {
+		r := receiver{groSlots: uint8(tc.gro)}
+		if got := r.vectorWidth(tc.available); got != tc.want {
+			t.Fatalf("%+v: got %d", tc, got)
+		}
+	}
+	if maxGROSlots*maxUDP > 512<<10 {
+		t.Fatal("first GRO burst exceeds half a MiB")
 	}
 }

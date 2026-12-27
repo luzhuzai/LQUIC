@@ -26,6 +26,15 @@ func CapsuleProtocol(h http.Header) bool {
 	return err == nil && item.Value == true
 }
 
+// Decoded sections and response snapshots already have canonical keys.
+// Unnormalized application requests still need a case-insensitive scan.
+func checkCanonicalCapsuleHeaders(req *http.Request, h http.Header, status int) error {
+	if h["Capsule-Protocol"] == nil && !isTunnel(req, status) {
+		return nil
+	}
+	return checkCapsuleHeaders(req, h, status)
+}
+
 func checkCapsuleHeaders(req *http.Request, h http.Header, status int) error {
 	enabled := CapsuleProtocol(h)
 	if !enabled && !(isTunnel(req, status) && CapsuleProtocol(req.Header)) {

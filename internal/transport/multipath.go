@@ -474,7 +474,7 @@ func (c *Connection) closeExtraLocked(r *mpRoute, local bool, code uint64) {
 	c.queueAppLocked(wire.PathAbandonFrame{PathID: r.id, ErrorCode: code})
 	for _, ev := range r.cc.ResetPath(now) {
 		for _, p := range ev.Packets {
-			c.requeueLocked(2, p.Frames)
+			c.requeueLocked(2, p.Frames.Values())
 		}
 	}
 	for seq, e := range r.ids.peer {
@@ -736,12 +736,12 @@ func (c *Connection) tickMultipathLocked(now time.Time) error {
 			if c.trace != nil {
 				c.trace.Packet("recovery:packet_lost", "1RTT", pkt.Number, uint64(r.id), pkt.Bytes)
 			}
-			c.requeueLocked(2, pkt.Frames)
+			c.requeueLocked(2, pkt.Frames.Values())
 		}
 		if probe {
 			var f wire.Frame = wire.PingFrame{}
-			if p, ok := r.cc.ProbePacket(recovery.Application); ok && len(p.Frames) > 0 {
-				if frame, ok := p.Frames[0].(wire.Frame); ok {
+			if p, ok := r.cc.ProbePacket(recovery.Application); ok && len(p.Frames.Values()) > 0 {
+				if frame, ok := p.Frames.Values()[0].(wire.Frame); ok {
 					f = frame
 				}
 			}

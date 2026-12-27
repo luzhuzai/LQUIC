@@ -195,7 +195,7 @@ func (c *Connection) promoteExtraMigrationLocked(r *mpRoute) error {
 	if old.Local.Addr() != v.path.Local.Addr() || old.Remote.Addr() != v.path.Remote.Addr() {
 		for _, ev := range r.cc.ResetPath(time.Now()) {
 			for _, pkt := range ev.Packets {
-				c.requeueLocked(2, pkt.Frames)
+				c.requeueLocked(2, pkt.Frames.Values())
 			}
 		}
 	}

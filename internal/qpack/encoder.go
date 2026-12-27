@@ -15,13 +15,20 @@ type section struct {
 	oldest uint64
 }
 
+// Most streams have one dynamic field section waiting for acknowledgment.
+// The map holds its bounds directly. Only overlapping sections need a FIFO.
+type sectionQueue struct {
+	section
+	more *[]section
+}
+
 // Encoder tracks one peer's table and outstanding field sections.
 type Encoder struct {
 	sendMu                                  sync.Mutex
 	mu                                      sync.Mutex
 	table                                   dynamicTable
 	maxEntries, maxBlocked, known           uint64
-	pending                                 map[uint64][]section
+	pending                                 map[uint64]sectionQueue
 	sections                                int
 	instructions                            io.Writer
 	capacityLimit, blockedLimit, fieldLimit uint64
@@ -36,7 +43,7 @@ func NewEncoder(instructions io.Writer) *Encoder {
 // larger one. The peer's advertised maximum still determines the modulo range.
 func NewEncoderWithLimits(instructions io.Writer, capacity, blocked, fieldSize uint64, sensitive []string) *Encoder {
 	e := &Encoder{
-		instructions: instructions, pending: make(map[uint64][]section),
+		instructions: instructions, pending: make(map[uint64]sectionQueue),
 		capacityLimit: min(capacity, MaxTableCapacity), blockedLimit: min(blocked, MaxBlockedStreams),
 		fieldLimit: min(fieldSize, MaxFieldSectionSize),
 		neverIndex: make(map[string]struct{}, len(sensitive)),
@@ -105,20 +112,32 @@ func (e *Encoder) feedback(b byte, v uint64) error {
 	defer e.mu.Unlock()
 	switch {
 	case b&0x80 != 0: // acknowledge oldest outstanding dynamic section
-		q := e.pending[v]
-		if len(q) == 0 {
+		q, ok := e.pending[v]
+		if !ok {
 			return errors.New("qpack: section acknowledgment for unknown stream")
 		}
-		e.known = max(e.known, q[0].required)
+		e.known = max(e.known, q.required)
 		e.sections--
-		if len(q) == 1 {
+		if q.more == nil {
 			delete(e.pending, v)
 		} else {
-			e.pending[v] = q[1:]
+			rest := *q.more
+			q.section = rest[0]
+			if len(rest) == 1 {
+				q.more = nil
+			} else {
+				*q.more = rest[1:]
+			}
+			e.pending[v] = q
 		}
 	case b&0x40 != 0:
-		e.sections -= len(e.pending[v])
-		delete(e.pending, v)
+		if q, ok := e.pending[v]; ok {
+			e.sections--
+			if q.more != nil {
+				e.sections -= len(*q.more)
+			}
+			delete(e.pending, v)
+		}
 	default:
 		if v == 0 || v > e.table.inserted-e.known {
 			return errors.New("qpack: invalid insert count increment")
@@ -170,11 +189,14 @@ func (e *Encoder) referenceLimits(streamID uint64) (uint64, bool) {
 	evictBefore := e.known
 	var blocked uint64
 	var alreadyBlocked bool
-	for id, queue := range e.pending {
-		isBlocked := false
-		for _, s := range queue {
-			evictBefore = min(evictBefore, s.oldest)
-			isBlocked = isBlocked || s.required > e.known
+	for id, q := range e.pending {
+		evictBefore = min(evictBefore, q.oldest)
+		isBlocked := q.required > e.known
+		if q.more != nil {
+			for _, s := range *q.more {
+				evictBefore = min(evictBefore, s.oldest)
+				isBlocked = isBlocked || s.required > e.known
+			}
 		}
 		if isBlocked {
 			blocked++
@@ -268,7 +290,16 @@ func (e *Encoder) encode(streamID uint64, fields []HeaderField) ([]byte, []byte)
 	if current.required == 0 {
 		return lines, updates
 	}
-	e.pending[streamID] = append(e.pending[streamID], current)
+	if q, ok := e.pending[streamID]; !ok {
+		e.pending[streamID] = sectionQueue{section: current}
+	} else if q.more == nil {
+		rest := make([]section, 1, 2)
+		rest[0] = current
+		q.more = &rest
+		e.pending[streamID] = q
+	} else {
+		*q.more = append(*q.more, current)
+	}
 	e.sections++
 	encoded := current.required%(2*e.maxEntries) + 1
 	if encoded < 255 && base >= current.required && base-current.required < 127 {

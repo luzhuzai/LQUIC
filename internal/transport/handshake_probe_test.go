@@ -50,7 +50,7 @@ func TestHandshakeProbeRepairsBlockedInitial(t *testing.T) {
 		t.Fatalf("sent %d probes, %d pending, %d datagrams", c.stats.PTOProbes, len(c.pending), len(c.out))
 	}
 	p, ok := c.recovery.ProbePacket(recovery.Initial)
-	if !ok || p.Bytes != 1200 || p.Frames[0].(wire.CryptoFrame).Offset != 0 ||
+	if !ok || p.Bytes != 1200 || p.Frames.Values()[0].(wire.CryptoFrame).Offset != 0 ||
 		c.pending[0].frame.(wire.CryptoFrame).Offset != 900 {
 		t.Fatalf("wrong Initial fragment or padding: %+v", p)
 	}

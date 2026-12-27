@@ -657,16 +657,16 @@ func requestFieldsInto(req *http.Request, fields []qpack.HeaderField) ([]qpack.H
 	}
 	var hasTrailer, hasContentType bool
 	for name, values := range req.Header {
-		if !httpguts.ValidHeaderFieldName(name) {
+		lower := wireHeaderName(name)
+		if lower == "" {
 			return nil, fmt.Errorf("http3: invalid request field name %q", name)
 		}
-		lower := strings.ToLower(name)
 		if lower == "host" || lower == "content-length" {
 			// The authority and length come exclusively from Request.Host,
 			// URL.Host and Request.ContentLength, as for net/http.
 			continue
 		}
-		if isForbiddenHeader(lower) && lower != "te" {
+		if forbiddenLowerHeader(lower) && lower != "te" {
 			return nil, fmt.Errorf("http3: forbidden connection-specific header %q", name)
 		}
 		if method == http.MethodTrace && (lower == "authorization" || lower == "cookie" || lower == "proxy-authorization") {
@@ -795,7 +795,7 @@ func decodeRequest(fields []qpack.HeaderField) (*http.Request, error) {
 			continue
 		}
 		regularSeen = true
-		if key := serverCanonicalNames[f.Name]; key != "" {
+		if key := commonCanonicalNames[f.Name]; key != "" {
 			values.addCanonical(header, key, f.Value, len(fields)-i)
 			continue
 		}
@@ -859,7 +859,7 @@ func decodeRequest(fields []qpack.HeaderField) (*http.Request, error) {
 	if method == http.MethodConnect && (header["Trailer"] != nil || header["Content-Length"] != nil) {
 		return nil, errors.New("http3: CONNECT body metadata is forbidden")
 	}
-	if err = checkCapsuleHeaders(req, req.Header, 0); err != nil {
+	if err = checkCanonicalCapsuleHeaders(req, req.Header, 0); err != nil {
 		return nil, err
 	}
 	req.Trailer, err = declaredTrailers(req.Header)
@@ -904,7 +904,11 @@ func decodeResponse(req *http.Request, fields []qpack.HeaderField) (*http.Respon
 			}
 		} else {
 			regularSeen = true
-			if isForbiddenHeader(f.Name) || !validFieldName(f.Name) {
+			if key := commonCanonicalNames[f.Name]; key != "" {
+				values.addCanonical(header, key, f.Value, len(fields)-i)
+				continue
+			}
+			if !validFieldName(f.Name) || forbiddenLowerHeader(f.Name) {
 				return nil, fmt.Errorf("http3: invalid or forbidden response header %q", f.Name)
 			}
 			values.add(header, f.Name, f.Value, len(fields)-i)
@@ -913,10 +917,12 @@ func decodeResponse(req *http.Request, fields []qpack.HeaderField) (*http.Respon
 	if status == 0 {
 		return nil, errors.New("http3: missing or invalid :status")
 	}
-	if phrase := http.StatusText(status); phrase != "" {
+	if status == http.StatusOK {
+		statusText = "200 OK"
+	} else if phrase := http.StatusText(status); phrase != "" {
 		statusText += " " + phrase
 	}
-	if err = checkCapsuleHeaders(req, header, status); err != nil {
+	if err = checkCanonicalCapsuleHeaders(req, header, status); err != nil {
 		return nil, err
 	}
 	if isTunnel(req, status) {

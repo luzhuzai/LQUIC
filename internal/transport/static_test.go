@@ -71,10 +71,10 @@ func TestStaticRecovery(t *testing.T) {
 				check := func(number uint64, size int, fin bool) {
 					t.Helper()
 					p, ok := c.recovery.ProbePacket(recovery.Application)
-					if !ok || len(p.Frames) != 1 || p.Number != number {
+					if !ok || len(p.Frames.Values()) != 1 || p.Number != number {
 						t.Fatal("missing transmission", number)
 					}
-					f := mustStream(p.Frames[0])
+					f := mustStream(p.Frames.Values()[0])
 					if f.Fin != fin || len(f.Data) != size || &f.Data[0] != &snapshot[0] {
 						t.Fatal("expected immutable view", number, size, f.Fin, len(f.Data))
 					}

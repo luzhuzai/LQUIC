@@ -97,7 +97,7 @@ func TestTailStreamLengthAndACKBudget(t *testing.T) {
 			t.Fatal("bad final STREAM")
 		}
 		p, ok := c.recovery.ProbePacket(recovery.Application)
-		if !ok || len(p.Frames) != 1 || !mustStream(p.Frames[0]).Length {
+		if !ok || len(p.Frames.Values()) != 1 || !mustStream(p.Frames.Values()[0]).Length {
 			t.Fatal("modified recovery copy")
 		}
 		ackManagedPacket(t, c, p.Number)

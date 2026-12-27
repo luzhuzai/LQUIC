@@ -31,7 +31,7 @@ func TestPackedLossWithYoungerHole(t *testing.T) {
 		t.Fatal("incorrect flight or pending loss time")
 	}
 	for i, pn := range []uint64{127, 130, 131} {
-		if d.sent[i].Number != pn || d.sent[i].Frames[0] != pn {
+		if d.sent[i].Number != pn || d.sent[i].Frames.Values()[0] != pn {
 			t.Fatal("lost surviving frame", pn)
 		}
 	}
@@ -43,7 +43,7 @@ func TestPackedLossWithYoungerHole(t *testing.T) {
 		if i == 127 {
 			want = 128
 		}
-		if p.Number != want || len(p.Frames) != 1 || p.Frames[0] != want {
+		if p.Number != want || len(p.Frames.Values()) != 1 || p.Frames.Values()[0] != want {
 			t.Fatal("overwritten loss", i)
 		}
 	}
@@ -61,7 +61,7 @@ func TestRewriteDropsEmptyCarrierButRetainsAccounting(t *testing.T) {
 		return v
 	})
 	d := &c.spaces[Application]
-	if d.sent[0].Frames != nil || d.sent[0].Retransmittable {
+	if d.sent[0].Frames.Values() != nil || d.sent[0].Retransmittable {
 		t.Fatal("superseded carrier still reachable")
 	}
 	p, ok := c.ProbePacket(Application)
