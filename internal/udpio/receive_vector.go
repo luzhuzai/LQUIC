@@ -146,6 +146,7 @@ type receiver struct {
 	errno      syscall.Errno
 	connected  bool
 	groSlots   uint8 // zero keeps the full vector on ordinary UDP sockets
+	groHold    uint8 // smaller messages needed to forget a large aggregate
 }
 
 func (r *receiver) recv(fd uintptr) bool {
@@ -191,14 +192,22 @@ func (r *receiver) recv(fd uintptr) bool {
 // immediately after a run of ordinary packets. Limit the first burst as
 // well as subsequent reads. Keep maxUDP bytes per slot even at the limit.
 const (
-	baseGROSlots  = readBatch / 4
-	maxGROSlots   = readBatch / 2
-	groByteBudget = 2 * (maxUDP + 1)
+	baseGROSlots        = readBatch / 4
+	maxGROSlots         = readBatch / 2
+	groByteBudget       = 2 * (maxUDP + 1)
+	burstSlots          = groByteBudget / (maxUDP + 1)
+	groRecoveryMessages = 4 * readBatch
 )
 
 func (r *receiver) vectorWidth(available int) int {
 	if r.groSlots == 0 {
 		return available
+	}
+	// A batch dominated by tiny ACKs can otherwise reopen all slots
+	// immediately before the next group of large aggregates. Bound both
+	// the kernel scratch pages and the copies waiting for the consumer.
+	if r.groHold != 0 {
+		available = min(available, burstSlots)
 	}
 	return min(available, int(r.groSlots), maxGROSlots)
 }
@@ -212,11 +221,22 @@ func (r *receiver) observeBatch() {
 		return
 	}
 	target := maxGROSlots
+	if r.groHold != 0 {
+		r.groHold -= min(r.groHold, uint8(r.count))
+	}
 	if packets := len(r.ready); packets > r.count {
 		target = min(target, max(baseGROSlots, readBatch*r.count/packets))
-		bytes := 0
+		bytes, peak := 0, 0
 		for i := range r.count {
-			bytes += int(min(r.batch.headers[i].dataLen, maxUDP))
+			n := int(min(r.batch.headers[i].dataLen, maxUDP))
+			bytes += n
+			peak = max(peak, n)
+		}
+		// A single large entry can be hidden by short ACKs in the mean.
+		// Refresh the limit until we observe four nominal vectors
+		// worth of smaller messages, including smaller GRO aggregates.
+		if peak >= groByteBudget/baseGROSlots {
+			r.groHold = groRecoveryMessages
 		}
 		if bytes > 0 {
 			target = min(target, max(2, groByteBudget*r.count/bytes))
@@ -238,7 +258,7 @@ func (s *Socket) setupReceiver() {
 		s.rx.raw = s.raw
 		s.rx.connected = runtime.GOOS == "linux" && s.remote != nil
 		if s.gro {
-			s.rx.groSlots = baseGROSlots
+			s.rx.groSlots = burstSlots
 		}
 		s.rx.read = s.rx.recv
 	}

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"hash/maphash"
+	"net"
 	"sync"
 	"sync/atomic"
 
@@ -49,6 +50,31 @@ func (s *Server) initWorkers() {
 	for i := range s.workers {
 		w := &s.workers[i]
 		w.scheduler = transport.NewScheduler()
+		w.scheduler.TryDispatch = func(c *transport.Connection, key string, st *transport.Stream) bool {
+			if len(w.input) != 0 || !w.sendMu.TryLock() {
+				return false
+			}
+			defer w.sendMu.Unlock()
+			if s.ctx == nil || s.ctx.Err() != nil || w.sender.Pending() || !s.mu.TryLock() {
+				return false
+			}
+			entry := s.active[key]
+			s.mu.Unlock()
+			if entry.conn != c {
+				return false
+			}
+			active, batch, ok := w.scheduler.TryCompose(c, st)
+			if !ok {
+				return false
+			}
+			route := writeRoute{s, active, entry.addr}
+			if addrPort(entry.addr) != active.Remote {
+				route.addr = net.UDPAddrFromAddrPort(active.Remote)
+			}
+			batch = w.sender.Submit(c, route, batch)
+			w.scheduler.FinishDispatch(c, batch)
+			return true
+		}
 		w.input = make(chan udpInput, slots)
 		if len(s.workers) > 1 {
 			w.extraLimit = int64(max(64<<10, slots*smallDatagram))

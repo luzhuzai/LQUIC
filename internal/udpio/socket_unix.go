@@ -134,6 +134,9 @@ type sendAttempt struct {
 var attempts = sync.Pool{New: func() any {
 	a := new(sendAttempt)
 	a.send = func(fd uintptr) {
+		if a.trySingle(fd) {
+			return
+		}
 		for {
 			a.n, a.err = unix.SendmsgN(int(fd), a.data, a.oob, a.addr, unix.MSG_DONTWAIT)
 			if a.err != unix.EINTR {

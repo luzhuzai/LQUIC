@@ -45,6 +45,7 @@ type SendQueue struct {
 	wake         func()
 	since        time.Time
 	timing       bool
+	deferredWake bool // only the sole ready stream may defer the first wake
 	onQueue      func(uint64, int, time.Duration)
 
 	tracing     atomic.Bool
@@ -76,6 +77,7 @@ func (q *SendQueue) Stop() {
 	q.mu.Lock()
 	q.payload.Store(0)
 	q.wake = nil
+	q.deferredWake = false
 	q.mu.Unlock()
 }
 
@@ -160,6 +162,13 @@ func (s *Stream) BufferWrite(q *SendQueue, p []byte, fin bool, waited time.Durat
 // Buffer admits at most one bounded burst. Existing tail room costs
 // no new slot. A standalone FIN can still be submitted at zero credit.
 func (s *Stream) Buffer(q *SendQueue, p []byte, opts WriteOptions, waited time.Duration) (n int, err error) {
+	return s.BufferWithClaim(q, p, opts, waited, nil)
+}
+
+// BufferWithClaim can delegate the first wake to a caller with a
+// complete one-frame write. If *claim is set and dispatch fails, the
+// caller must call q.Wake. No endpoint code runs under either lock.
+func (s *Stream) BufferWithClaim(q *SendQueue, p []byte, opts WriteOptions, waited time.Duration, claim *bool) (n int, err error) {
 	fin := opts.Final
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -269,6 +278,16 @@ func (s *Stream) Buffer(q *SendQueue, p []byte, opts WriteOptions, waited time.D
 			if q.timing {
 				q.since = time.Now()
 			}
+			if claim != nil && fin && n == requested && off == uint64(n) && needed == 1 && q.occupied.Load() == 1 {
+				q.deferredWake = true
+				*claim = true
+			} else {
+				q.wake()
+			}
+		} else if q.deferredWake {
+			// The first writer may be descheduled before dispatch. A
+			// second publication ends its exclusive turn immediately.
+			q.deferredWake = false
 			q.wake()
 		}
 		q.mu.Unlock()
@@ -285,13 +304,27 @@ func (s *Stream) Buffer(q *SendQueue, p []byte, opts WriteOptions, waited time.D
 // Drain transfers ownership of each frame to the engine. A concurrent
 // append either joins this pass under s.mu or schedules the next pass.
 func (q *SendQueue) Drain(emit func(wire.StreamFrame)) (depth int, since time.Time) {
-	q.mu.Lock()
+	return q.DrainIfAlone(nil, emit)
+}
+
+// DrainIfAlone with a non-nil owner accepts only the same complete
+// one-frame submission that deferred the wake. Check and detach under
+// one lock. Any later publication starts a new turn with its own wake.
+func (q *SendQueue) DrainIfAlone(owner *Stream, emit func(wire.StreamFrame)) (depth int, since time.Time) {
+	if owner != nil {
+		if !q.mu.TryLock() {
+			return 0, time.Time{}
+		}
+	} else {
+		q.mu.Lock()
+	}
 	work := q.ready
-	if len(work) == 0 {
+	if len(work) == 0 || owner != nil && (len(work) != 1 || work[0] != owner) {
 		q.mu.Unlock()
 		return 0, time.Time{}
 	}
 	since = q.since
+	q.deferredWake = false
 	q.ready, q.spare = q.spare, nil
 	q.mu.Unlock()
 	for _, s := range work {
@@ -360,4 +393,15 @@ func releaseFrames(frames []wire.StreamFrame) {
 		clear(frames)
 		frames128.Put((*[128]wire.StreamFrame)(frames[:128]))
 	}
+}
+
+// Wake returns the deferred notification to the current owner, unless
+// the queue was already drained or stopped in the meantime.
+func (q *SendQueue) Wake(owner *Stream) {
+	q.mu.Lock()
+	if q.deferredWake && q.ready[0] == owner {
+		q.deferredWake = false
+		q.wake()
+	}
+	q.mu.Unlock()
 }

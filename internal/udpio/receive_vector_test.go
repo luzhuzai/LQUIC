@@ -287,3 +287,44 @@ func TestVectorBurstBound(t *testing.T) {
 		t.Fatal("first GRO burst exceeds half a MiB")
 	}
 }
+
+func TestMixedGROPressure(t *testing.T) {
+	// A single large aggregate and seven small ACKs fit the projected mean
+	// budget. Treat that as a burst warning before detaching more packets.
+	r := receiver{batch: new(receiveVector), groSlots: maxGROSlots, count: maxGROSlots}
+	setVectorLength(&r.batch.headers[0].dataLen, 15*4096)
+	for i := 1; i < r.count; i++ {
+		setVectorLength(&r.batch.headers[i].dataLen, 40)
+	}
+	r.ready = make([]receivedPacket, 15+r.count-1)
+	r.observeBatch()
+	if got := r.vectorWidth(readBatch); got != 2 {
+		t.Fatalf("mixed width = %d", got)
+	}
+	if got := r.vectorWidth(1); got != 1 {
+		t.Fatal("contended fallback grew")
+	}
+	r.count = 2
+	r.ready = r.ready[:2]
+	for i := range r.count {
+		setVectorLength(&r.batch.headers[i].dataLen, 40)
+	}
+	for seen := 0; seen < groRecoveryMessages; seen += 2 {
+		if got := r.vectorWidth(readBatch); got != 2 {
+			t.Fatalf("at %d ordinary packets width=%d", seen, got)
+		}
+		r.observeBatch()
+	}
+	if r.vectorWidth(readBatch) <= 2 {
+		t.Fatal("ordinary traffic did not recover")
+	}
+	for r.vectorWidth(readBatch) < maxGROSlots {
+		r.count = r.vectorWidth(readBatch)
+		r.ready = r.ready[:r.count]
+		old := r.count
+		r.observeBatch()
+		if r.vectorWidth(readBatch) <= old {
+			t.Fatal("growth stalled")
+		}
+	}
+}

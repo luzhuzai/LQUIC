@@ -42,6 +42,8 @@ type Scheduler struct {
 	sleeping  bool
 	precision precisionAlarm
 	short     bool
+	// TryDispatch is configured by the endpoint before attaching connections.
+	TryDispatch func(*Connection, string, *Stream) bool
 }
 
 func NewScheduler() *Scheduler {
@@ -310,4 +312,46 @@ func (c *Connection) RunDue(now time.Time) error {
 		c.signalActivityLocked()
 	}
 	return err
+}
+
+// TryCompose reserves one idle connection turn while the endpoint holds
+// the writer lock. Busy or expired connections always use the worker.
+func (s *Scheduler) TryCompose(c *Connection, st *Stream) (Path, []OutboundDatagram, bool) {
+	if !c.mu.TryLock() {
+		return Path{}, nil, false
+	}
+	defer c.mu.Unlock()
+	if c.scheduler != s || st.conn != c || c.state != StateEstablished || !c.handshakeConfirmed || c.earlyIndex < c.earlyCount ||
+		c.mp != nil || c.paths.candidate != nil || c.cfg.StreamTrace != nil || c.trace != nil ||
+		len(c.pending) > 0 || len(c.out) > 0 || c.more || !c.pacingDue.IsZero() || c.activity != nil ||
+		!c.writes.Enabled() || !s.mu.TryLock() {
+		return Path{}, nil, false
+	}
+	idle := s.sleeping && c.job.index >= 0 && !c.job.ready && time.Now().Before(c.job.at)
+	s.mu.Unlock()
+	if !idle || !c.drainIfAloneLocked(st.inner) {
+		return Path{}, nil, false
+	}
+	c.driving = true
+	err := c.flushDrainedLocked()
+	c.driving = false
+	if err != nil {
+		c.closeLocked(err)
+	}
+	batch := c.out
+	c.out = nil
+	return c.paths.active, batch, true
+}
+
+// FinishDispatch returns packet ownership and timer work to the worker.
+// A synchronous send error may have closed the connection. Only the
+// worker can unregister it, so make it runnable even with no deadline.
+func (s *Scheduler) FinishDispatch(c *Connection, batch []OutboundDatagram) {
+	if state, _ := s.Finish(c, batch); state == StateClosed {
+		c.mu.Lock()
+		if c.scheduler == s {
+			c.wakeLocked()
+		}
+		c.mu.Unlock()
+	}
 }

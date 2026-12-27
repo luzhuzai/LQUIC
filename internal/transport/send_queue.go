@@ -39,11 +39,15 @@ func (c *Connection) writeAheadLimit() int {
 // Preserve the connection's single priority scheduler. Only the engine
 // sees pending and handles packetization, path limits, pacing and recovery.
 func (c *Connection) drainWritesLocked() {
+	c.drainIfAloneLocked(nil)
+}
+
+func (c *Connection) drainIfAloneLocked(owner *streams.Stream) bool {
 	// Each stream appears only once per drain. BufferWrite already folded
 	// FIN into any data in that stream's batch. Only older frames can
 	// match a standalone FIN. Save the length as append may move pending.
 	previous := len(c.pending)
-	depth, since := c.writes.Drain(func(f wire.StreamFrame) {
+	depth, since := c.writes.DrainIfAlone(owner, func(f wire.StreamFrame) {
 		if c.state >= StateClosing {
 			f.ReleaseData()
 			return
@@ -60,6 +64,7 @@ func (c *Connection) drainWritesLocked() {
 			c.queuedAt = since
 		}
 	}
+	return depth != 0
 }
 
 // FIN coalescing is optional. Empty streams have no data to merge, and
@@ -133,9 +138,29 @@ func tryWrite(s *Stream, p []byte, fin bool) (int, error) {
 	if !s.conn.writes.Enabled() || s.conn.earlySubmission(s.ID()) {
 		return 0, nil
 	}
-	n, err := s.inner.BufferWrite(&s.conn.writes, p, fin, 0)
+	n, err := s.publish(p, streams.WriteOptions{Final: fin}, 0)
 	if err == streams.ErrWouldBlock || err == streams.ErrSendQueueFull {
 		return 0, nil
+	}
+	return n, err
+}
+
+func (s *Stream) publish(p []byte, opts streams.WriteOptions, waited time.Duration) (int, error) {
+	c := s.conn
+	if !opts.Final || len(p) == 0 || len(p) > packetCapacity {
+		return s.inner.Buffer(&c.writes, p, opts, waited)
+	}
+	var claim bool
+	n, err := s.inner.BufferWithClaim(&c.writes, p, opts, waited, &claim)
+	if claim {
+		if c.mu.TryLock() {
+			sched, key := c.scheduler, c.job.key
+			c.mu.Unlock()
+			if sched != nil && sched.TryDispatch != nil && sched.TryDispatch(c, key, s) {
+				return n, err
+			}
+		}
+		c.writes.Wake(s.inner)
 	}
 	return n, err
 }

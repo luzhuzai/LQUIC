@@ -259,6 +259,23 @@ func (c *Client) drive(ctx context.Context, conn *transport.Connection) {
 			_ = c.Close()
 		}
 	}()
+	input := c.input
+	sched.TryDispatch = func(conn *transport.Connection, _ string, st *transport.Stream) bool {
+		if len(input) != 0 || !c.writer.TryLock() {
+			return false
+		}
+		defer c.writer.Unlock()
+		if ctx.Err() != nil || c.sender.Pending() {
+			return false
+		}
+		_, batch, ok := sched.TryCompose(conn, st)
+		if !ok {
+			return false
+		}
+		batch = c.sender.Submit(conn, writeRoute{c}, batch)
+		sched.FinishDispatch(conn, batch)
+		return true
+	}
 	sched.Attach(conn, "")
 	defer sched.Detach(conn)
 	for ctx.Err() == nil {

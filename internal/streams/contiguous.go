@@ -1,6 +1,7 @@
 package streams
 
 import (
+	"bytes"
 	"sync"
 
 	"github.com/luzhuzai/LQUIC/internal/packetbuf"
@@ -16,6 +17,7 @@ type receivePage struct {
 	inline   bool
 	borrowed bool
 	packet   bool
+	repeat   uint8 // extra complete copies after the first unread suffix
 	data     []byte
 }
 
@@ -38,9 +40,27 @@ var smallReceivePages = sync.Pool{New: func() any {
 var receivePages = sync.Pool{New: func() any { return new(receivePage) }}
 
 func (s *Stream) appendSequential(data []byte) {
+	// Keep complete, repeated runs in one page while a reader lags. A
+	// borrowed destination is never compared or retained in this form.
+	realign := false
+	if p := s.tail; len(data) >= packetbuf.Size*7/8 && len(data) <= packetbuf.Size && p != nil &&
+		!p.borrowed && p.hi >= packetbuf.Size*7/8 && p.repeat < 15 &&
+		bytes.Equal(p.data[p.hi-32:p.hi], data[len(data)-32:]) {
+		if int(p.hi) == len(data) {
+			if bytes.Equal(p.data[:len(data)-32], data[:len(data)-32]) {
+				p.repeat++
+				return
+			}
+		} else if int(p.hi) < len(data) {
+			// A header or an earlier write can shift the first complete run
+			// across pages. Start the next full page on the frame boundary if
+			// its predecessor already holds a matching suffix.
+			realign = bytes.Equal(p.data[:p.hi-32], data[len(data)-int(p.hi):len(data)-32])
+		}
+	}
 	for len(data) > 0 {
 		p := s.tail
-		if p != nil && int(p.hi) < len(p.data) {
+		if !realign && p != nil && p.repeat == 0 && int(p.hi) < len(p.data) {
 			n := copy(p.data[p.hi:], data)
 			p.hi += uint16(n)
 			data = data[n:]
@@ -103,7 +123,7 @@ func (s *Stream) dropHead() {
 	} else {
 		s.tail.next = head.next
 	}
-	head.next, head.lo, head.hi = nil, 0, 0
+	head.next, head.lo, head.hi, head.repeat = nil, 0, 0, 0
 	if head.inline {
 		smallReceivePages.Put(head)
 		return
@@ -130,6 +150,11 @@ func (s *Stream) readSequential(dst []byte) int {
 		total += n
 		p.lo += uint16(n)
 		if p.lo == p.hi {
+			if p.repeat != 0 {
+				p.repeat--
+				p.lo = 0
+				continue
+			}
 			s.dropHead()
 		}
 	}
@@ -148,6 +173,10 @@ func (s *Stream) indexSequential() {
 		p := s.tail.next
 		s.buffer.put(off, p.data[p.lo:p.hi])
 		off += uint64(p.hi - p.lo)
+		for range p.repeat {
+			s.buffer.put(off, p.data[:p.hi])
+			off += uint64(p.hi)
+		}
 		s.dropHead()
 	}
 }

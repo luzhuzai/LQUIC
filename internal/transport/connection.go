@@ -1532,10 +1532,18 @@ func (c *Connection) sendEarlyRequestsLocked() error {
 }
 
 func (c *Connection) flushLocked() error {
+	if c.writes.Enabled() {
+		c.drainWritesLocked()
+	}
+	return c.flushDrainedLocked()
+}
+
+// Both the worker and an idle writer enter the same packetizer after
+// detaching exactly one ready list. Never pull a second list into a turn.
+func (c *Connection) flushDrainedLocked() error {
 	c.more = false
 	c.pacingDue = time.Time{}
 	if c.writes.Enabled() {
-		c.drainWritesLocked()
 		c.writes.UpdateBudget(c.streamPayloadBase())
 		c.writes.UpdateLimit(c.writeAheadLimit())
 		defer func() { c.writes.SetPending(len(c.pending)) }()
@@ -2334,6 +2342,10 @@ func millisecondsToDuration(milliseconds uint64) time.Duration {
 func (c *Connection) Close(err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.closeLocked(err)
+}
+
+func (c *Connection) closeLocked(err error) {
 	if c.state == StateClosed {
 		return
 	}
@@ -2567,7 +2579,7 @@ func (s *Stream) write(p []byte, opts streams.WriteOptions) (int, error) {
 	var waited time.Duration
 	for len(p) > 0 {
 		if s.conn.writes.Enabled() {
-			n, err := s.inner.Buffer(&s.conn.writes, p, opts, waited)
+			n, err := s.publish(p, opts, waited)
 			if err != streams.ErrWouldBlock && err != streams.ErrSendQueueFull {
 				total += n
 				if err != nil {
