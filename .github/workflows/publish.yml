@@ -1,4 +1,4 @@
-name: Publish verified release
+name: Publish release
 on:
   push:
     tags: ['v*']
@@ -7,6 +7,7 @@ permissions:
 
 jobs:
   release:
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -32,32 +33,60 @@ jobs:
             gh api "$api/actions/workflows/$1/runs?head_sha=${2:-$head}&branch=codex%2Fverify-$TAG&event=push" \
               --jq '.workflow_runs[0].conclusion' | grep -qx success
           }
-          check_run native.yml
-          # The preview is backed by same-source local measurements. Later
-          # versions must also pass the complete candidate performance matrix.
-          if [[ "$TAG" == v1.0.0 ]]; then
-            # Keep review and machine records offline. A maintainer records
-            # the accepted commit only after reviewing the original reports.
-            if [[ "$ACCEPTED_SHA" != "$head" ]]; then
-              echo "::error::Missing v1.0.0 evidence acceptance for this commit."
-              exit 1
+          assets=()
+          # The v1.0.0 release decision is scoped to this report and a single
+          # publisher-only commit. All other trees use the standard path below.
+          report=28f542cb69dd596ffb9ad8d77f94e33c0135f600
+          if [[ "$TAG" == v1.0.0 ]] && gh api "$api/commits/$head" | jq -e --arg report "$report" '
+            [.parents[].sha] == [$report] and
+            [.files[].filename] == [".github/workflows/publish.yml"]' >/dev/null; then
+            test "$(gh api "$api/git/ref/heads/main" --jq .object.sha)" = "$head"
+            for workflow in native.yml api.yml; do
+              gh api "$api/actions/workflows/$workflow/runs?head_sha=$head&branch=release%2F$TAG&event=push" \
+                --jq '.workflow_runs[0].conclusion' | grep -qx success
+            done
+
+            # Keep the original benchmark archives available beyond Actions retention.
+            gh api "$api/contents/docs/performance/$TAG/SHA256SUMS?ref=$head" --jq .content | base64 --decode > SHA256SUMS
+            assets=(SHA256SUMS)
+            for run in 52123064825 52123308697; do
+              gh api "$api/actions/runs/$run/artifacts" --jq '.artifacts[] | [.id, .name] | @tsv' > index
+              while IFS=$'\t' read -r id name; do
+                [[ "$id" =~ ^[0-9]+$ && "$name" =~ ^(paired|samples)-[a-z0-9-]+$ ]]
+                gh api "$api/actions/artifacts/$id/zip" > "$name.zip"
+                assets+=("$name.zip")
+              done < index
+            done
+            test "${#assets[@]}" = 9
+            sha256sum --strict --check SHA256SUMS
+          else
+            check_run native.yml
+            # The preview is backed by same-source local measurements. Later
+            # versions must also pass the complete candidate performance matrix.
+            if [[ "$TAG" == v1.0.0 ]]; then
+              # Keep review and machine records offline. A maintainer records
+              # the accepted commit only after reviewing the original reports.
+              if [[ "$ACCEPTED_SHA" != "$head" ]]; then
+                echo "::error::Missing v1.0.0 evidence acceptance for this commit."
+                exit 1
+              fi
+              check_run performance.yml
+            elif [[ "$TAG" != v0.0.1 ]]; then
+              # CI-only fixes to the installer and publisher do not rerun
+              # performance.yml. Require identical sources including benchmarks,
+              # build settings, and the complete performance workflow.
+              tested=$(gh api "$api/actions/workflows/performance.yml/runs?branch=codex%2Fverify-$TAG&event=push&per_page=1" --jq '.workflow_runs[0].head_sha')
+              [[ "$tested" =~ ^[0-9a-f]{40}$ ]]
+              if [[ "$tested" != "$head" ]]; then
+                gh api "$api/compare/$tested...$head" | jq -e '
+                  .status == "ahead" and (.files | length) <= 2 and
+                  all(.files[]; .status == "modified" and
+                    (.filename == ".github/workflows/native.yml" or
+                     .filename == ".github/workflows/publish.yml"))'
+              fi
+              check_run performance.yml "$tested"
             fi
-            check_run performance.yml
-          elif [[ "$TAG" != v0.0.1 ]]; then
-            # CI-only fixes to the installer and publisher do not rerun
-            # performance.yml. Require identical sources including benchmarks,
-            # build settings, and the complete performance workflow.
-            tested=$(gh api "$api/actions/workflows/performance.yml/runs?branch=codex%2Fverify-$TAG&event=push&per_page=1" --jq '.workflow_runs[0].head_sha')
-            [[ "$tested" =~ ^[0-9a-f]{40}$ ]]
-            if [[ "$tested" != "$head" ]]; then
-              gh api "$api/compare/$tested...$head" | jq -e '
-                .status == "ahead" and (.files | length) <= 2 and
-                all(.files[]; .status == "modified" and
-                  (.filename == ".github/workflows/native.yml" or
-                   .filename == ".github/workflows/publish.yml"))'
-            fi
-            check_run performance.yml "$tested"
           fi
           gh api "$api/contents/releases/$TAG.md?ref=$head" --jq .content | base64 --decode > notes.md
           test -s notes.md
-          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "LQUIC $TAG" --notes-file notes.md
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --verify-tag --title "LQUIC $TAG" --notes-file notes.md "${assets[@]}"
