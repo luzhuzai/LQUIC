@@ -145,8 +145,9 @@ type receiver struct {
 	pos, count int
 	errno      syscall.Errno
 	connected  bool
-	groSlots   uint8 // zero keeps the full vector on ordinary UDP sockets
-	groHold    uint8 // smaller messages needed to forget a large aggregate
+	groSlots   uint8  // zero keeps the full vector on ordinary UDP sockets
+	drained    bool   // last nonblocking attempt found an empty socket
+	groHold    uint16 // smaller messages needed to forget a large aggregate
 }
 
 func (r *receiver) recv(fd uintptr) bool {
@@ -175,6 +176,9 @@ func (r *receiver) recv(fd uintptr) bool {
 		}
 		r.errno = err
 		if err != 0 {
+			if err == syscall.EAGAIN {
+				r.drained = true
+			}
 			releaseVector(v)
 			return err != syscall.EAGAIN
 		}
@@ -196,7 +200,7 @@ const (
 	maxGROSlots         = readBatch / 2
 	groByteBudget       = 2 * (maxUDP + 1)
 	burstSlots          = groByteBudget / (maxUDP + 1)
-	groRecoveryMessages = 4 * readBatch
+	groRecoveryMessages = 16 * readBatch
 )
 
 func (r *receiver) vectorWidth(available int) int {
@@ -207,6 +211,11 @@ func (r *receiver) vectorWidth(available int) int {
 	// immediately before the next group of large aggregates. Bound both
 	// the kernel scratch pages and the copies waiting for the consumer.
 	if r.groHold != 0 {
+		// A poller wake after EAGAIN is not evidence of a backlog. Touch
+		// only one full-size slot on the first read after a drain.
+		if r.drained {
+			return min(available, 1)
+		}
 		available = min(available, burstSlots)
 	}
 	return min(available, int(r.groSlots), maxGROSlots)
@@ -221,8 +230,9 @@ func (r *receiver) observeBatch() {
 		return
 	}
 	target := maxGROSlots
+	r.drained = false
 	if r.groHold != 0 {
-		r.groHold -= min(r.groHold, uint8(r.count))
+		r.groHold -= min(r.groHold, uint16(r.count))
 	}
 	if packets := len(r.ready); packets > r.count {
 		target = min(target, max(baseGROSlots, readBatch*r.count/packets))
@@ -233,9 +243,10 @@ func (r *receiver) observeBatch() {
 			peak = max(peak, n)
 		}
 		// A single large entry can be hidden by short ACKs in the mean.
-		// Refresh the limit until we observe four nominal vectors
-		// worth of smaller messages, including smaller GRO aggregates.
-		if peak >= groByteBudget/baseGROSlots {
+		// Keep the burst limit while any aggregate consumes at least
+		// one slot's share of the byte budget.
+		// Count messages, not reads, so polling does not reset the hold.
+		if peak >= groByteBudget/maxGROSlots {
 			r.groHold = groRecoveryMessages
 		}
 		if bytes > 0 {

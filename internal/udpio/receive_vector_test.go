@@ -328,3 +328,38 @@ func TestMixedGROPressure(t *testing.T) {
 		}
 	}
 }
+
+func TestGROBudgetAfterSocketDrain(t *testing.T) {
+	r := receiver{batch: new(receiveVector), groSlots: maxGROSlots, count: 1}
+	const threshold = groByteBudget / maxGROSlots
+	r.ready = make([]receivedPacket, 4)
+	setVectorLength(&r.batch.headers[0].dataLen, threshold-1)
+	r.observeBatch()
+	if r.groHold != 0 {
+		t.Fatal("small aggregate armed hold")
+	}
+	setVectorLength(&r.batch.headers[0].dataLen, threshold)
+	r.observeBatch()
+	if r.groHold != groRecoveryMessages || r.vectorWidth(readBatch) != 2 {
+		t.Fatal("full slot did not limit burst")
+	}
+	r.drained = true
+	if r.vectorWidth(readBatch) != 1 || r.vectorWidth(1) != 1 || r.vectorWidth(0) != 0 {
+		t.Fatal("poll wake should only touch the first available slot")
+	}
+	r.ready = r.ready[:1]
+	setVectorLength(&r.batch.headers[0].dataLen, 64)
+	r.observeBatch()
+	if r.drained || r.vectorWidth(readBatch) != 2 || r.groHold != groRecoveryMessages-1 {
+		t.Fatal("does not recover for a queued second read")
+	}
+	r.drained = true
+	r.groHold = 0
+	if r.vectorWidth(readBatch) < 2 {
+		t.Fatal("ordinary traffic narrowed without recent aggregation")
+	}
+	r.groSlots = 0
+	if r.vectorWidth(readBatch) != readBatch {
+		t.Fatal("changed plain UDP")
+	}
+}
