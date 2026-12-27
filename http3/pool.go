@@ -161,13 +161,28 @@ func (t *Transport) dial(ctx context.Context, addr, host string, cc *clientConn)
 		peer.awaitSettings(0)
 		<-peer.conn.Done()
 		peer.abortExchanges()
-		t.mu.Lock()
-		t.removeLocked(cc)
-		t.mu.Unlock()
 	}
-	if cl != nil {
-		_ = cl.Close()
+	if endpoint := t.finishDial(cc); endpoint != nil {
+		_ = endpoint.Close()
 	}
+}
+
+// finishDial returns the socket only to its closing owner. After a successful
+// dial, the party that removes cc from conns owns the final UDP flush.
+// Explicit eviction removes it before CloseWithError signals Done. Racing
+// that flush here could let Transport.Close return before CONNECTION_CLOSE
+// reaches the socket. A failed or unpublished dial remains the dialer's.
+func (t *Transport) finishDial(cc *clientConn) *client.Client {
+	if cc.err != nil {
+		return cc.endpoint
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, live := t.conns[cc]; !live {
+		return nil
+	}
+	t.removeLocked(cc)
+	return cc.endpoint
 }
 
 func (p *peerControlState) watchServerStreams() {
@@ -181,6 +196,9 @@ func (cc *clientConn) close() {
 	cc.cancel()
 	select {
 	case <-cc.ready:
+		if cc.err != nil {
+			return // An unpublished or failed endpoint is still owned by dial.
+		}
 		if cc.peer != nil {
 			_ = cc.peer.conn.CloseWithError(errNoError, "")
 		}
