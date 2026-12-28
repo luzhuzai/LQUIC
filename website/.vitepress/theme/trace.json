@@ -1,0 +1,178 @@
+{
+  "threshold": [
+    {
+      "Step": "sent",
+      "TimeMS": 0,
+      "Ranges": [],
+      "Flight": 143,
+      "Pending": 0,
+      "Lost": 0,
+      "Buffered": 0,
+      "Read": ""
+    },
+    {
+      "Step": "gap",
+      "TimeMS": 80,
+      "Ranges": [
+        "[4,5]",
+        "[1,2]"
+      ],
+      "Flight": 48,
+      "Pending": 0,
+      "Lost": 0,
+      "Buffered": 4,
+      "Read": "ABCD"
+    },
+    {
+      "Step": "threshold",
+      "TimeMS": 85,
+      "Ranges": [
+        "[4,6]",
+        "[1,2]"
+      ],
+      "Flight": 0,
+      "Pending": 1,
+      "Lost": 1,
+      "Buffered": 6,
+      "Read": "ABCD"
+    },
+    {
+      "Step": "repair",
+      "TimeMS": 85,
+      "Ranges": [
+        "[4,7]",
+        "[1,2]"
+      ],
+      "Flight": 24,
+      "Pending": 0,
+      "Lost": 1,
+      "Buffered": 0,
+      "Read": "ABCDEFGHIJKL"
+    },
+    {
+      "Step": "done",
+      "TimeMS": 85,
+      "Ranges": [
+        "[1,7]"
+      ],
+      "Flight": 0,
+      "Pending": 0,
+      "Lost": 1,
+      "Buffered": 0,
+      "Read": "ABCDEFGHIJKL"
+    }
+  ],
+  "timer": [
+    {
+      "Step": "sent",
+      "TimeMS": 0,
+      "Ranges": [],
+      "Flight": 143,
+      "Pending": 0,
+      "Lost": 0,
+      "Buffered": 0,
+      "Read": ""
+    },
+    {
+      "Step": "gap",
+      "TimeMS": 80,
+      "Ranges": [
+        "[4,5]",
+        "[1,2]"
+      ],
+      "Flight": 48,
+      "Pending": 0,
+      "Lost": 0,
+      "Buffered": 4,
+      "Read": "ABCD"
+    },
+    {
+      "Step": "alarm",
+      "TimeMS": 90,
+      "Ranges": [
+        "[4,5]",
+        "[1,2]"
+      ],
+      "Flight": 48,
+      "Pending": 0,
+      "Lost": 1,
+      "Buffered": 4,
+      "Read": "ABCD"
+    },
+    {
+      "Step": "repair",
+      "TimeMS": 90,
+      "Ranges": [
+        "[7,7]",
+        "[4,5]",
+        "[1,2]"
+      ],
+      "Flight": 48,
+      "Pending": 0,
+      "Lost": 1,
+      "Buffered": 0,
+      "Read": "ABCDEFGHIJ"
+    },
+    {
+      "Step": "done",
+      "TimeMS": 90,
+      "Ranges": [
+        "[1,7]"
+      ],
+      "Flight": 0,
+      "Pending": 0,
+      "Lost": 1,
+      "Buffered": 0,
+      "Read": "ABCDEFGHIJKL"
+    }
+  ],
+  "reorder": [
+    {
+      "Step": "sent",
+      "TimeMS": 0,
+      "Ranges": [],
+      "Flight": 143,
+      "Pending": 0,
+      "Lost": 0,
+      "Buffered": 0,
+      "Read": ""
+    },
+    {
+      "Step": "gap",
+      "TimeMS": 80,
+      "Ranges": [
+        "[4,5]",
+        "[1,2]"
+      ],
+      "Flight": 48,
+      "Pending": 0,
+      "Lost": 0,
+      "Buffered": 4,
+      "Read": "ABCD"
+    },
+    {
+      "Step": "late",
+      "TimeMS": 85,
+      "Ranges": [
+        "[1,5]"
+      ],
+      "Flight": 48,
+      "Pending": 0,
+      "Lost": 0,
+      "Buffered": 0,
+      "Read": "ABCDEFGHIJ"
+    },
+    {
+      "Step": "done",
+      "TimeMS": 85,
+      "Ranges": [
+        "[1,6]"
+      ],
+      "Flight": 0,
+      "Pending": 0,
+      "Lost": 0,
+      "Buffered": 0,
+      "Read": "ABCDEFGHIJKL"
+    }
+  ]
+}

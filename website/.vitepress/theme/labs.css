@@ -1,0 +1,54 @@
+.course-picker { display:flex; gap:6px; padding:5px; margin:0 0 26px; flex-wrap:wrap; background:var(--vp-c-bg-soft); border-radius:12px }
+.course-picker button { flex:1; padding:9px 12px; min-width:max-content; border-radius:9px; font-weight:550; font-size:15px; color:var(--vp-c-text-2) }
+.course-picker button[aria-pressed=true],.tools button:first-child,.matrix button[aria-pressed=true] { background:#08796f; color:white }
+.course-picker button:hover:not([aria-pressed=true]) { background:var(--vp-c-brand-soft) }
+.lessons h2.current-part { font-size:21px; flex-wrap:wrap; gap:10px }
+.current-part small { font-size:14px; font-weight:400; color:var(--vp-c-text-2) }
+.vp-doc .diagram { --line:var(--vp-c-divider); font-size:14px; line-height:1.7; margin:24px 0; padding:20px; border:1px solid var(--line); background:var(--vp-c-bg-soft); border-radius:14px }
+.diagram button:focus-visible,.course-picker button:focus-visible { outline:2px solid var(--vp-c-brand-1); outline-offset:2px }
+.inside { border:1px dashed var(--vp-c-brand-1); background:var(--vp-c-bg); padding:12px; border-radius:10px; margin-top:8px }
+.ribbon,.tools,.peers { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.ribbon { margin-top:10px }
+.ribbon span { flex:1; min-width:max-content; text-align:center; background:var(--vp-c-brand-soft); color:var(--vp-c-brand-1); border-radius:7px; font-weight:650; padding:10px 8px }
+.ribbon span:nth-child(even) { background:var(--vp-c-tip-soft); color:var(--vp-c-tip-1) }
+.diagram figcaption,.lab small { display:block; color:var(--vp-c-text-2); margin-top:10px; font-size:13px }
+.peers { justify-content:space-between }
+.flight { position:relative; display:block; width:88%; margin:auto; border-inline:1px dashed var(--vp-c-text-3); padding:8px 5px 4px; color:var(--vp-c-text-2); font-size:14px }
+.flight svg { width:100%; height:14px }
+.flight.reverse svg { transform:scaleX(-1) }
+.flight[aria-pressed=true] { color:var(--vp-c-brand-1); background:var(--vp-c-brand-soft); font-weight:650 }
+.flight i { position:absolute; bottom:6px; left:calc(100% - 14px); width:10px; height:10px; border-radius:50%; background:#e68b31; animation:move-dot 1.25s ease both }
+.flight.reverse i { animation-direction:reverse }
+@keyframes move-dot { from { left:5px } to { left:calc(100% - 14px) } }
+.caption { background:var(--vp-c-bg); padding:12px; border-left:3px solid var(--vp-c-brand-1); margin:16px 0; border-radius:4px }
+.tools button,.lab button,.lab select { border-radius:7px; padding:6px 12px; border:1px solid var(--line); background:var(--vp-c-bg); font-weight:550 }
+.tools button:disabled { opacity:.55; cursor:default }
+.lab label { display:block; margin-block:15px; font-weight:550 }
+.lab input,.lab textarea { display:block; width:100%; margin-top:6px; accent-color:var(--vp-c-brand-1) }
+.lab input { appearance:auto; cursor:pointer }
+.lab textarea { resize:vertical; padding:10px; font:13px/1.5 var(--vp-font-family-mono); background:var(--vp-c-bg); border:1px solid var(--line); border-radius:8px; word-break:break-all }
+.lab select { appearance:auto; margin-left:8px }
+.field { display:grid; grid-template-columns:48px 1fr 1.6fr; align-items:center; padding:5px 0; gap:5px; border-bottom:1px solid var(--line) }
+.field small { margin:0 }
+.field code { overflow-wrap:anywhere }
+.matrix,.mux { display:grid; grid-template-columns:repeat(8,1fr); gap:6px }
+.matrix button { padding:8px 1px }
+.mux { grid-template-columns:repeat(3,1fr) }
+.mux button { padding:10px 0 }
+.mux [data-state=缓存] { background:var(--vp-c-warning-soft); color:var(--vp-c-warning-1) }
+.mux [data-state=可读] { background:var(--vp-c-brand-soft); color:var(--vp-c-brand-1) }
+.meter { position:relative; overflow:hidden; height:12px; margin:5px 0 12px; border-radius:5px; background:var(--line) }
+.meter i,.meter b { height:100%; display:block; background:#169887; transition:width .2s }
+.meter b { position:absolute; top:0; width:3px; background:#e68b31 }
+.lab svg { display:block; width:100%; margin-top:12px }
+.lab rect { transition:height .3s, y .3s }
+@media(max-width:650px){
+  .course-picker { gap:3px }
+  .course-picker button { font-size:13px; padding:6px; flex-basis:22% }
+  .lessons h2.current-part { font-size:18px; gap:7px }
+  .vp-doc .diagram { padding:12px; font-size:13px }
+  .flight { width:96%; font-size:12px }
+  .matrix { grid-template-columns:repeat(4,1fr) }
+  .ribbon span { flex-basis:40% }
+}
+@media(prefers-reduced-motion:reduce){.flight i { animation:none; display:none }.meter i,.lab rect { transition:none }}

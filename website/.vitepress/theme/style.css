@@ -1,0 +1,108 @@
+:root {
+  --vp-c-brand-1: #08796f;
+  --vp-c-brand-2: #06645d;
+  --vp-c-brand-3: #088176;
+  --vp-c-brand-soft: #0c988415;
+  --vp-c-text-1: #152e36;
+  --vp-c-text-2: #53656c;
+  --vp-font-family-base: Inter, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --vp-nav-logo-height: 32px;
+}
+.dark { --vp-c-brand-1: #62deca; --vp-c-text-1: #edfaf8; --vp-c-text-2: #aec5c8 }
+.VPNavBarTitle .title { font-size: 21px; font-weight: 760; letter-spacing: -.6px }
+.VPNavBarMenu .VPNavBarMenuLink { font-weight: 550; font-size: 15px }
+.vp-doc p,.vp-doc li { line-height: 1.95 }
+.vp-doc h1 { line-height: 1.4 }
+.learn { --sky: #f1faf7; overflow: hidden }
+.dark .learn { --sky: #10262c }
+.shell { width: min(1096px, 86%); margin: auto }
+.hero { background: var(--sky); position:relative; overflow:hidden }
+.hero .shell { position:relative }
+.scenery { position:absolute; max-width:none; height:100%; width:calc(23% + 50vw); right: min(-7vw, 548px - 50vw); top:0; object-fit:cover; object-position: 60% 28%; mask-image:linear-gradient(to right,transparent 16%, #000 47%) }
+.dark .scenery { filter:brightness(.68) saturate(.87) }
+.intro { position:relative; padding: 68px 0 72px; width:fit-content }
+.eyebrow { display:flex; align-items:center; gap:11px; font-weight:750; font-size:13px; color:var(--vp-c-brand-1); letter-spacing:2.4px }
+.eyebrow span { width:30px; height:3px; background:currentColor }
+.intro h1 { font-size:clamp(40px,4.6vw,66px); font-weight:750; line-height:1.22; margin:13px 0 16px; letter-spacing:-.045em }
+.intro em { margin-left:.08em; letter-spacing:-.025em; color:var(--vp-c-brand-1); font-style:normal }
+.intro p { font-size:18px; line-height:1.8; color:var(--vp-c-text-2) }
+.actions { display:flex; gap:15px; margin-top:29px }
+.actions a,.primary { display:inline-flex; align-items:center; justify-content:center; gap:10px; border-radius:9px; font-size:15px; font-weight:600; padding:0 22px; min-height:46px; transition:background .15s }
+.actions a:not(.primary) { border:1px solid var(--vp-c-divider); background:var(--vp-c-bg) }
+.actions a:not(.primary):hover { color:var(--vp-c-brand-1) }
+.primary { background:#087e71; color:white }
+.primary:hover { background:#06695e }
+.learn svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex:none }
+.actions span { font-size:19px }
+.lessons { padding:45px 0 82px }
+.section-head,.status,.lessons h2,.lessons li a { display:flex; align-items:center }
+.section-head { justify-content:space-between; margin-bottom:22px }
+.lessons h2 { font-size:26px; font-weight:680; line-height:1.5; gap:14px }
+.lessons h2 span,.lab-tag,.finished { background:var(--vp-c-brand-soft); color:var(--vp-c-brand-1); font-size:13px; letter-spacing:.5px; padding:4px 10px; font-weight:600; border-radius:6px }
+.status { gap:14px; font-size:14px; color:var(--vp-c-text-2) }
+.status progress { width:126px; height:7px; border:none; border-radius:8px; background:var(--vp-c-divider); overflow:hidden }
+.status progress::-webkit-progress-bar { background:transparent }
+.status progress::-webkit-progress-value { background:var(--vp-c-brand-1) }
+.status progress::-moz-progress-bar { background:var(--vp-c-brand-1) }
+.lessons ol { border:1px solid var(--vp-c-divider); border-radius:16px; overflow:hidden; box-shadow:0 4px 16px #12343205 }
+.lessons li+li { border-top:1px solid var(--vp-c-divider) }
+.lessons li a { padding:22px 30px; gap:24px; transition:background .2s }
+.lessons li a:hover { background:var(--vp-c-brand-soft) }
+.lessons li a:focus-visible { outline-offset:-4px }
+.no { color:var(--vp-c-text-2); font:500 15px var(--vp-font-family-mono) }
+.lesson-icon { display:grid; place-items:center; width:48px; height:48px; flex:none; border-radius:13px; color:#087f75; background:#dff6ef }
+.lesson-icon svg { width:26px; height:26px; stroke-width:1.7 }
+.lesson-icon.layers,.lesson-icon.branch { color:#4069bd; background:#e5eeff }
+.lesson-icon.signal,.lesson-icon.book { color:#a56712; background:#fff1d7 }
+.lesson-icon.stack { color:#8057bc; background:#f0eaff }
+.lessons li div { flex:1; min-width:0 }
+.lessons h3 { font-size:18px; font-weight:630; line-height:1.5 }
+.lessons p { font-size:14px; margin-top:4px; color:var(--vp-c-text-2) }
+.chevron { color:var(--vp-c-text-2) }
+.lesson-end { margin-top:32px }
+.lesson-end a { color:var(--vp-c-brand-1); margin:0 4px }
+.lesson-end button { margin-right:12px }
+.lesson-end h2 { font-size:22px; font-weight:bold; margin:32px 0 12px }
+.lesson-end p { color:var(--vp-c-text-2); margin-bottom:15px }
+@media(min-width:1600px) {
+  .scenery { object-position:center 15% }
+  .intro { padding-block:95px }
+}
+@media(max-width:1100px) {
+  .scenery { width:72%; mask-image:linear-gradient(to right,transparent 22%, #000 52%); object-position:58% center }
+  .intro { padding-block:54px }
+  .intro p { font-size:16px }
+}
+@media(max-width:800px) {
+  .shell { width:90% }
+  .hero .shell { padding-bottom:48vw }
+  .scenery { top:auto; bottom:0; right:-5vw; width:100vw; height:53vw; mask-image:linear-gradient(transparent,#000 32%); object-position:70% 90% }
+  .intro { padding:35px 0 0; text-align:center; margin:auto }
+  .eyebrow,.actions { justify-content:center }
+  .eyebrow span { display:none }
+  .intro p { font-size:15px }
+  .actions { margin-top:19px; gap:10px }
+  .actions a,.primary { padding-inline:15px; font-size:14px; min-height:42px }
+  .section-head { align-items:start; flex-direction:column; gap:10px; margin-bottom:15px }
+  .lessons { padding:26px 0 44px }
+  .lessons h2 { font-size:21px; gap:9px }
+  .status { width:100%; font-size:13px }
+  .status progress { flex:1 }
+  .lessons li a { padding:16px 12px; gap:10px }
+  .lessons h3 { font-size:16px }
+  .lessons p { font-size:13px; line-height:1.6 }
+  .no,.lab-tag { display:none }
+  .lesson-icon { width:37px; height:37px; border-radius:10px }
+  .lesson-icon svg { width:21px; height:21px }
+  .finished { padding:0 4px; font-size:11px }
+}
+.vp-doc a[href*="/blob/"][href*=".go#L"] { overflow-wrap:anywhere }
+.vp-doc p:has(+ div.language-go) > a:only-child { font-family:var(--vp-font-family-mono); font-size:13px }
+.vp-doc .language-go.line-numbers-mode { padding-left:48px }
+.vp-doc .language-go .line-numbers-wrapper { width:48px; color:var(--vp-c-text-2); user-select:none }
+.vp-doc .language-go .line-number { font-size:.88em }
+
+.lessons .overview { font-size:15px; line-height:1.75; margin:-8px 0 20px }
+.course-picker button { scroll-margin-top:100px }
+.vp-doc :is(.lesson-player,.sequence,.lab,.replay) { scroll-margin-top:116px }
+.vp-doc :is(.lesson-player,.sequence,.lab,.replay):focus-visible { outline:2px solid var(--vp-c-brand-1); outline-offset:4px }
