@@ -1,28 +1,49 @@
 # LQUIC
 
-**English** · [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [Quick start](#quick-start) · [HTTP/3 example](examples/http3-quickstart/) · [Learn](https://luzhuzai.github.io/LQUIC/) · [Interactive Labs](https://luzhuzai.github.io/LQUIC/labs.html)
 
-[![v1.0.0](https://img.shields.io/badge/release-v1.0.0-136F63)](https://github.com/luzhuzai/LQUIC/releases/tag/v1.0.0)
 [![Native QUIC](https://github.com/luzhuzai/LQUIC/actions/workflows/native.yml/badge.svg?branch=main)](https://github.com/luzhuzai/LQUIC/actions/workflows/native.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/luzhuzai/LQUIC.svg)](https://pkg.go.dev/github.com/luzhuzai/LQUIC)
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Release v1.0.0](https://img.shields.io/badge/release-v1.0.0-136F63)](https://github.com/luzhuzai/LQUIC/releases/tag/v1.0.0)
 [![MIT License](https://img.shields.io/badge/license-MIT-238636)](LICENSE)
 
 **QUIC v1, QUIC v2 and HTTP/3 in pure Go.** Serve an existing `http.Handler` over HTTP/3, exchange streams and datagrams on the same QUIC connection, or drive the protocol directly from your UDP event loop.
 
-[Quick start](#quick-start) · [Benchmarks](#performance-against-quic-go) · [Reproduce](#reproduce-the-benchmarks) · [HTTP/3](#http3) · [Native QUIC](#native-quic) · [Configuration](#configuration) · [Protocol support](#protocol-support) · [Interoperability](#interoperability) · [Security](SECURITY.md)
+```sh
+go get github.com/luzhuzai/LQUIC@v1.0.0
+```
+
+**Linux loopback · repeated-byte payloads · 10 pairs per workload**
+
+For 1 KiB HTTP/3 echoes, LQUIC v1.0.0 handled **32,040 echoes/s** at saturation vs **24,213** for quic-go v0.66.0. At a fixed 9,000 requests/s, P99 latency was **686.5 µs vs 1,228 µs**. These are medians. LQUIC can share identical stream blocks, so results may differ with other payloads or networks.
+
+[Original report](https://github.com/luzhuzai/LQUIC/blob/v1.0.0/README.md#performance-against-quic-go) · [Measurements](docs/performance/v1.0.0/metrics.json) · [Reproduce](#reproduce-the-benchmarks)
+
+[![Paired changes in maximum echo rate and fixed-load HTTP/3 P50 and P99, with 95% intervals](docs/performance/v1.0.0/throughput-latency.svg)](#performance-against-quic-go)
+
+[Quick start](#quick-start) · [HTTP/3](#http3) · [Native QUIC](#native-quic) · [Configuration](#configuration) · [Protocol support](#protocol-support) · [Interoperability](#interoperability) · [Benchmarks](#performance-against-quic-go) · [Security](SECURITY.md)
 
 ## Quick start
 
-The [main module](go.mod) requires Go 1.26.0 or later and suggests Go 1.27.5. Run a client and server on loopback with an ephemeral certificate. The example verifies the server identity and needs no external service.
+The [main module](go.mod) requires Go 1.26.0 or later and suggests Go 1.27.5. The [HTTP/3 quickstart](examples/http3-quickstart/) was added after v1.0.0. Use `main` for the example and the versioned `go get` command above for the library.
 
 ```sh
-git clone --branch v1.0.0 https://github.com/luzhuzai/LQUIC.git
+git clone --branch main https://github.com/luzhuzai/LQUIC.git
 cd LQUIC
-go mod download
-go run ./examples/quic-lb
+go run ./examples/http3-quickstart
 ```
 
-The [QUIC-LB example](examples/quic-lb/server.go) checks that the Retry and Initial connection IDs route to the same server. It then rotates the connection ID five times without reconnecting. Look for `verified six stream echoes on one connection`.
+The server binds a random UDP port on `127.0.0.1`. In the same process, the client verifies the temporary certificate, requests `/hello` and checks the response. Both endpoints close automatically.
+
+```text
+HTTP/3.0 200
+Hello from LQUIC!
+```
+
+### More loopback examples
+
+Run `go run ./examples/quic-lb` to check that the Retry and Initial connection IDs route to the same server. The [QUIC-LB example](examples/quic-lb/server.go) then rotates the connection ID five times without reconnecting. Look for `verified six stream echoes on one connection`.
 
 Try two more local exchanges from the repository root. The first sends a datagram and echoes a message on a reliable QUIC v2 stream. The second starts an HTTP/3 response before the upload finishes and checks trailers in both directions.
 
@@ -336,8 +357,6 @@ The [LQUIC client configuration for XQUIC tests](xquic_interop_test.go) includes
 On Linux loopback, LQUIC completed **32–69% more echoes per second** at saturation. With both stacks offered the same traffic, the 1 KiB HTTP/3 P50 fell from **241 to 186.5 µs** and P99 from **1,228 to 686.5 µs**. The 64 KiB HTTP/3 P50 and P99 fell by 17.84% and 15.21%. Memory results were mixed.
 
 These numbers come from [one GitHub Actions run](https://github.com/luzhuzai/LQUIC/actions/runs/52123064825) on [`13e9644`](https://github.com/luzhuzai/LQUIC/commit/13e9644499d7fdecfd70b77e3cc970aaa9745f4f), the transport and HTTP/3 implementation shipped in v1.0.0, against **quic-go v0.66.0**. Both endpoints ran the same stack in each trial. The five tests used separate Ubuntu 24.04 amd64 runners, Go 1.27.5, one connection, 16 workers and two Go processors per endpoint. The echoes use repeated bytes. LQUIC can share identical stream blocks, so results may differ with compressed files, diverse payloads or a real network.
-
-![Paired changes in maximum echo rate and fixed-load HTTP/3 P50 and P99, with 95% intervals](docs/performance/v1.0.0/throughput-latency.svg)
 
 ### Throughput and latency
 
