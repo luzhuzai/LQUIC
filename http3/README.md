@@ -2,6 +2,8 @@
 
 `github.com/luzhuzai/LQUIC/http3` runs [HTTP/3](https://www.rfc-editor.org/rfc/rfc9114.html) over the repository's native QUIC endpoints. Configure the server with a certificate and use a client TLS configuration that trusts it. Both endpoints negotiate ALPN `h3`.
 
+Try the [HTTP/3 quickstart](../examples/http3-quickstart/) from the root of `main` with `go run ./examples/http3-quickstart`. It makes one verified request over loopback and closes both endpoints. The example was added after v1.0.0.
+
 ```go
 srv := http3.NewServer(handler, serverTLS, nil)
 if err := srv.ListenAndServe(":443"); err != nil && err != http.ErrServerClosed {

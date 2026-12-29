@@ -29,6 +29,18 @@
 
 这是交付顺序的简化模型，不会在浏览器里发送 UDP 包。详细假设和推演见[队头阻塞课](./basics/tcp)。
 
+## 在本机发送 HTTP/3 请求
+
+准备好 Git 和 Go 1.26 或更新版本后，用下面的命令运行 [HTTP/3 快速入门示例](https://github.com/luzhuzai/LQUIC/tree/main/examples/http3-quickstart)。示例位于 `main` 分支，v1.0.0 和课程快照都不包含它。这里单独克隆一份源码，保留后续实验使用的 `lquic-lab` 目录。
+
+```sh
+git clone --branch main https://github.com/luzhuzai/LQUIC.git lquic-quickstart
+cd lquic-quickstart
+go run ./examples/http3-quickstart
+```
+
+看到 `HTTP/3.0 200` 和 `Hello from LQUIC!`，说明客户端已验证临时证书，并通过本机 UDP 回环收到了预期响应。对照[客户端](./http3/client)和[服务端](./http3/server)两课，看看请求如何从 `http.Client` 到达 `http.Handler`。
+
 ## 本地实验环境
 
 第一次运行请按照[第一章](./basics/why#第一次运行-lquic)准备 Git、Go 和练习仓库。以下命令都在练习仓库根目录运行，使用同一份 [f22c3da 源码](https://github.com/luzhuzai/LQUIC/blob/f22c3da2f6179b71d7d61dfa765c130b24fd5639/go.mod)。`-count=1` 禁用成功结果缓存，`-v` 让你能检查是否真的运行了指定测试。

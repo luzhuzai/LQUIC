@@ -1,28 +1,49 @@
 # LQUIC
 
-[English](README.md) · **简体中文**
+[English](README.md) · **简体中文** · [快速开始](#快速开始) · [HTTP/3 示例](examples/http3-quickstart/) · [Learn 学习课程](https://luzhuzai.github.io/LQUIC/) · [Interactive Labs 交互实验](https://luzhuzai.github.io/LQUIC/labs.html)
 
-[![v1.0.0](https://img.shields.io/badge/release-v1.0.0-136F63)](https://github.com/luzhuzai/LQUIC/releases/tag/v1.0.0)
 [![Native QUIC](https://github.com/luzhuzai/LQUIC/actions/workflows/native.yml/badge.svg?branch=main)](https://github.com/luzhuzai/LQUIC/actions/workflows/native.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/luzhuzai/LQUIC.svg)](https://pkg.go.dev/github.com/luzhuzai/LQUIC)
 [![Go 1.26+](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Release v1.0.0](https://img.shields.io/badge/release-v1.0.0-136F63)](https://github.com/luzhuzai/LQUIC/releases/tag/v1.0.0)
 [![MIT License](https://img.shields.io/badge/license-MIT-238636)](LICENSE)
 
 **LQUIC 用纯 Go 实现 QUIC v1、QUIC v2 和 HTTP/3。** 你可以通过 HTTP/3 复用现有的 `http.Handler`，在同一条 QUIC 连接上收发可靠流与不可靠数据报，也可以用自己的 UDP 事件循环驱动协议栈。
 
-[快速开始](#快速开始) · [性能对比](#与-quic-go-的性能对比) · [复现实验](#复现性能实验) · [HTTP/3](#http3) · [原生 QUIC](#原生-quic) · [配置与观测](#配置与观测) · [协议支持](#协议支持) · [互操作测试](#互操作测试) · [安全策略](SECURITY.md#报告安全问题)
+```sh
+go get github.com/luzhuzai/LQUIC@v1.0.0
+```
+
+**Linux 回环（loopback）· 重复字节载荷 · 每个场景 10 组配对测试**
+
+在 1 KiB HTTP/3 回显测试中，LQUIC v1.0.0 满载时每秒完成 **32,040 次**回显，quic-go v0.66.0 为 **24,213 次**。每秒固定发起 9,000 个请求时，两者的 P99 延迟分别为 **686.5 µs 和 1,228 µs**。以上均为中位数。LQUIC 可以共享相同的流数据块，换用其他载荷或网络时结果可能不同。
+
+[原始报告](https://github.com/luzhuzai/LQUIC/blob/v1.0.0/README.zh-CN.md#与-quic-go-的性能对比) · [实测数据](docs/performance/v1.0.0/metrics.json) · [复现实验](#复现性能实验)
+
+[![满载吞吐、同载 P50 和 P99 相对 quic-go 的变化及 95% 置信区间](docs/performance/v1.0.0/throughput-latency.svg)](#与-quic-go-的性能对比)
+
+[快速开始](#快速开始) · [HTTP/3](#http3) · [原生 QUIC](#原生-quic) · [配置与观测](#配置与观测) · [协议支持](#协议支持) · [互操作测试](#互操作测试) · [性能对比](#与-quic-go-的性能对比) · [安全策略](SECURITY.md#报告安全问题)
 
 ## 快速开始
 
-[主模块](go.mod) 要求 Go 1.26.0 或更新版本，建议使用 Go 1.27.5。以下命令在本机回环地址启动客户端和服务端，自动生成临时证书并验证服务端身份，无需连接外部服务。
+[主模块](go.mod) 要求 Go 1.26.0 或更新版本，建议使用 Go 1.27.5。[HTTP/3 快速入门示例](examples/http3-quickstart/) 在 v1.0.0 发布后新增。运行示例请使用 `main` 分支，安装库请使用上方固定版本的 `go get` 命令。
 
 ```sh
-git clone --branch v1.0.0 https://github.com/luzhuzai/LQUIC.git
+git clone --branch main https://github.com/luzhuzai/LQUIC.git
 cd LQUIC
-go mod download
-go run ./examples/quic-lb
+go run ./examples/http3-quickstart
 ```
 
-[QUIC-LB 示例](examples/quic-lb/server.go) 会检查 Retry 和 Initial 的连接 ID 是否指向同一台服务器，然后在保持连接的情况下轮换 5 次连接 ID。成功时最后一行包含 `verified six stream echoes on one connection`。
+服务端在 `127.0.0.1` 上绑定随机 UDP 端口。同一进程内的客户端验证临时证书，请求 `/hello` 并检查响应。两端随后自动关闭。
+
+```text
+HTTP/3.0 200
+Hello from LQUIC!
+```
+
+### 更多回环示例
+
+运行 `go run ./examples/quic-lb`，检查 Retry 和 Initial 的连接 ID 是否指向同一台服务器。[QUIC-LB 示例](examples/quic-lb/server.go) 随后会在保持连接的情况下轮换 5 次连接 ID。成功时最后一行包含 `verified six stream echoes on one connection`。
 
 还可以在仓库根目录运行下面两个本地测试。第一个通过 QUIC v2 收发数据报和可靠流。第二个在上传结束前返回首段 HTTP/3 响应，并检查请求和响应的尾部字段。
 
@@ -336,8 +357,6 @@ Go 标准库 `crypto/tls.QUICConn` 负责 TLS 1.3 握手和密钥事件。LQUIC 
 在 Linux 回环测试中，LQUIC 满载每秒完成的回显次数提高了 **32% 至 69%**。同样每秒处理 9,000 个 1 KiB HTTP/3 请求时，P50 从 **241 降至 186.5 µs**，P99 从 **1,228 降至 686.5 µs**。64 KiB HTTP/3 请求的同载 P50 和 P99 分别降低了 17.84% 和 15.21%。内存表现随负载变化。
 
 数据来自[同一轮 GitHub Actions 实验](https://github.com/luzhuzai/LQUIC/actions/runs/52123064825)。实测提交为 [`13e9644`](https://github.com/luzhuzai/LQUIC/commit/13e9644499d7fdecfd70b77e3cc970aaa9745f4f)，其传输层与 HTTP/3 实现和 v1.0.0 相同，对照版本为 **quic-go v0.66.0**。每次实验的两端使用同一套协议栈。五个场景分别在 Ubuntu 24.04 amd64 运行器上执行，使用 Go 1.27.5、单连接、16 个并发工作协程，客户端和服务端各自设置 `GOMAXPROCS=2`。回显内容由重复字节构成，LQUIC 可以共享相同的流数据块。压缩文件、内容多样的请求及真实网络可能产生不同结果。
-
-![满载吞吐、同载 P50 和 P99 相对 quic-go 的变化及 95% 置信区间](docs/performance/v1.0.0/throughput-latency.svg)
 
 ### 吞吐与延迟
 
